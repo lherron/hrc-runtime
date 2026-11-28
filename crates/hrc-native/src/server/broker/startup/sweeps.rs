@@ -585,16 +585,6 @@ fn within(path: &str, dir: &Path) -> bool {
     let p = Path::new(path);
     p.is_absolute() && p.starts_with(dir)
 }
-/// externalAttemptCanReattach
-fn attempt_can_reattach(db: &Connection, runtime_id: &str) -> bool {
-    db.query_row(
-        "SELECT 1 FROM participant_registration_attempts WHERE runtime_id = ? AND (state = 'ACTIVE' OR establishment_work_state IN ('pending', 'retry_wait')) LIMIT 1",
-        [runtime_id],
-        |_| Ok(()),
-    )
-    .is_ok()
-}
-
 struct UnboundIpc {
     record: Value,
     pending: Vec<String>,
@@ -779,7 +769,7 @@ fn ipc_claim_paths(
         .then(|| retained::hold_expired_age(c.status_changed_at.as_deref(), now))
         .flatten();
     if let Some(age) = external_age
-        && !attempt_can_reattach(db, &c.rt.runtime_id)
+        && !hrc_store::attempt_can_reattach(db, &c.rt.runtime_id)?
     {
         for p in &paths {
             if let Some(dir) = Path::new(p).parent() {

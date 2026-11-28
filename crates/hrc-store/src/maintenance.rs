@@ -3,6 +3,7 @@ use crate::{Store, append_event_at, participants::raw_row, session_row, timestam
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 fn rows(db: &Connection, sql: &str, id: &str) -> Result<Vec<Value>> {
     Ok(db
@@ -347,7 +348,7 @@ fn prune_payload_refs(tx: &rusqlite::Transaction<'_>, selected: &str) -> Result<
         .query_map([selected], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let ref_count = hashes.len();
-    let hashes: std::collections::BTreeSet<_> = hashes.into_iter().collect();
+    let hashes: BTreeSet<_> = hashes.into_iter().collect();
     let bodies = tx.execute(
         "DELETE FROM payloads
          WHERE hash IN (SELECT value FROM json_each(?))
@@ -356,6 +357,109 @@ fn prune_payload_refs(tx: &rusqlite::Transaction<'_>, selected: &str) -> Result<
     )?;
     Ok((ref_count, bodies))
 }
+/// Indirect children inherit their runtime from the corresponding cascade parent.
+fn orphan_source(table: &str) -> (String, &'static str) {
+    match table {
+        "runtime_artifacts" => (
+            "runtime_operations AS owner JOIN runtime_artifacts AS row USING (operation_id)".into(),
+            "owner.runtime_id",
+        ),
+        "broker_projection_dispositions" => (
+            "broker_invocations AS owner JOIN broker_projection_dispositions AS row USING (invocation_id)".into(),
+            "owner.runtime_id",
+        ),
+        _ => (format!("{table} AS row"), "row.runtime_id"),
+    }
+}
+
+fn orphan_fence(table: &str) -> String {
+    let (time, key) = match table {
+        "hrc_events" => ("row.ts", " OR row.hrc_seq >= ?3"),
+        "broker_invocation_events" => ("MAX(row.time, row.created_at)", " OR row.id >= ?4"),
+        "surface_bindings" => ("COALESCE(row.unbound_at, row.bound_at)", ""),
+        "transcript_turns" => ("row.completed_at", ""),
+        "transcript_index_invocations"
+        | "broker_invocations"
+        | "runtime_operations"
+        | "runtime_first_turn_watch"
+        | "runs" => ("row.updated_at", ""),
+        // Parts have no clock of their own. Their blob is checked separately.
+        "tool_result_blob_parts" => (
+            "(SELECT b.created_at FROM tool_result_blobs AS b WHERE b.blob_id=row.blob_id)",
+            "",
+        ),
+        _ => ("row.created_at", ""),
+    };
+    // Unparseable timestamps can't establish that a row predates the mark.
+    format!("(julianday({time}) < julianday(?2)) IS NOT TRUE{key}")
+}
+
+fn cascade_predicate(table: &str, orphan: bool) -> &'static str {
+    if orphan && table == "runtime_buffers" {
+        // A run reference cannot make a different runtime's row an orphan.
+        "runtime_id IN (SELECT runtime_id FROM selected)"
+    } else {
+        ledger_predicate(table)
+    }
+}
+
+fn delete_cascade(
+    tx: &rusqlite::Transaction<'_>,
+    selected: &str,
+    orphan: bool,
+) -> Result<Vec<(&'static str, usize)>> {
+    let mut rows = Vec::new();
+    for table in CASCADE {
+        if (orphan && *table == "runtimes")
+            || (matches!(*table, "tool_result_blob_parts" | "tool_result_blobs")
+                && !table_exists(tx, table)?)
+        {
+            continue;
+        }
+        if *table == "payload_refs" {
+            let (refs, bodies) = prune_payload_refs(tx, selected)?;
+            rows.extend([("payload_refs", refs), ("payloads", bodies)]);
+            continue;
+        }
+        let n = tx.execute(&format!("WITH selected AS MATERIALIZED (SELECT CAST(value AS TEXT) AS runtime_id FROM json_each(?)) DELETE FROM {table} WHERE {}",cascade_predicate(table, orphan)),[selected])?;
+        rows.push((*table, n));
+    }
+    Ok(rows)
+}
+
+fn eligible_orphans(
+    db: &Connection,
+    ids: &[String],
+    reconciled_at: &str,
+    anchors: [i64; 2],
+) -> Result<Vec<String>> {
+    let selected = serde_json::to_string(ids)?;
+    let mut blocked: BTreeSet<String> = db
+        .prepare("SELECT runtime_id FROM runtimes WHERE runtime_id IN (SELECT CAST(value AS TEXT) FROM json_each(?))")?
+        .query_map([&selected], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for &table in CASCADE {
+        if table == "runtimes" || !table_exists(db, table)? {
+            continue;
+        }
+        let (source, runtime) = orphan_source(table);
+        let fence = orphan_fence(table);
+        let mut stmt = db.prepare(&format!(
+            "SELECT DISTINCT {runtime} FROM {source}
+             WHERE {runtime} IN (SELECT CAST(value AS TEXT) FROM json_each(?1)) AND ({fence})"
+        ))?;
+        let parameters = params![selected, reconciled_at, anchors[0], anchors[1]];
+        for id in stmt.query_map(&parameters[..stmt.parameter_count()], |row| row.get(0))? {
+            blocked.insert(id?);
+        }
+    }
+    Ok(ids
+        .iter()
+        .filter(|id| !blocked.contains(*id))
+        .cloned()
+        .collect())
+}
+
 impl Store {
     pub fn runtime_prune_counts(&self, ids: &[String]) -> Result<Value> {
         let selected = serde_json::to_string(ids)?;
@@ -391,33 +495,72 @@ impl Store {
         for id in ids {
             settle_absorbed(&tx, id, true, &now)?;
         }
-        let mut rows = Vec::new();
-        for table in CASCADE {
-            if matches!(*table, "tool_result_blob_parts" | "tool_result_blobs")
-                && !table_exists(&tx, table)?
-            {
-                continue;
-            }
-            if *table == "payload_refs" {
-                let (refs, bodies) = prune_payload_refs(&tx, &selected)?;
-                rows.extend([("payload_refs", refs), ("payloads", bodies)]);
-                continue;
-            }
-            let n = tx.execute(&format!("WITH selected AS MATERIALIZED (SELECT CAST(value AS TEXT) AS runtime_id FROM json_each(?)) DELETE FROM {table} WHERE {}",ledger_predicate(table)),[&selected])?;
-            rows.push((*table, n));
-        }
+        let rows = delete_cascade(&tx, &selected, false)?;
         tx.commit()?;
         Ok((count as usize, rows))
     }
+    /// Find orphan ids using each cascade table with a runtime_id. Indirect
+    /// children are reachable only through a parent that already names the id.
+    pub fn orphan_prune_candidates(&self) -> Result<Vec<String>> {
+        let mut ids = BTreeSet::new();
+        for &table in CASCADE {
+            if matches!(
+                table,
+                "runtimes" | "runtime_artifacts" | "broker_projection_dispositions"
+            ) || !table_exists(&self.sqlite, table)?
+            {
+                continue;
+            }
+            let mut stmt = self.sqlite.prepare(&format!(
+                "SELECT DISTINCT runtime_id FROM {table} WHERE runtime_id IS NOT NULL
+                 EXCEPT SELECT runtime_id FROM runtimes"
+            ))?;
+            for id in stmt.query_map([], |row| row.get::<_, String>(0))? {
+                ids.insert(id?);
+            }
+        }
+        Ok(ids.into_iter().collect())
+    }
+
+    pub fn orphan_prune_eligible(
+        &self,
+        ids: &[String],
+        reconciled_at: &str,
+        anchors: [i64; 2],
+    ) -> Result<Vec<String>> {
+        eligible_orphans(&self.sqlite, ids, reconciled_at, anchors)
+    }
+
+    pub fn prune_orphan_batch(
+        &mut self,
+        ids: &[String],
+        reconciled_at: &str,
+        anchors: [i64; 2],
+    ) -> Result<(usize, Vec<(&'static str, usize)>)> {
+        let tx = self.sqlite.transaction()?;
+        let eligible = eligible_orphans(&tx, ids, reconciled_at, anchors)?;
+        let rows = delete_cascade(&tx, &serde_json::to_string(&eligible)?, true)?;
+        tx.commit()?;
+        Ok((eligible.len(), rows))
+    }
+
     /// Rows the cascade would delete for `ids`, per table (read only).
     pub fn runtime_cascade_counts(&self, ids: &[String]) -> Result<Vec<(&'static str, usize)>> {
+        self.cascade_counts(ids, false)
+    }
+
+    pub fn orphan_cascade_counts(&self, ids: &[String]) -> Result<Vec<(&'static str, usize)>> {
+        self.cascade_counts(ids, true)
+    }
+
+    fn cascade_counts(&self, ids: &[String], orphan: bool) -> Result<Vec<(&'static str, usize)>> {
         let selected = serde_json::to_string(ids)?;
         let mut rows = Vec::new();
         for table in CASCADE {
-            if !table_exists(&self.sqlite, table)? {
+            if (orphan && *table == "runtimes") || !table_exists(&self.sqlite, table)? {
                 continue;
             }
-            let n: i64 = self.sqlite.query_row(&format!("WITH selected AS MATERIALIZED (SELECT CAST(value AS TEXT) AS runtime_id FROM json_each(?)) SELECT COUNT(*) FROM {table} WHERE {}",ledger_predicate(table)),[&selected],|r|r.get(0))?;
+            let n: i64 = self.sqlite.query_row(&format!("WITH selected AS MATERIALIZED (SELECT CAST(value AS TEXT) AS runtime_id FROM json_each(?)) SELECT COUNT(*) FROM {table} WHERE {}",cascade_predicate(table, orphan)),[&selected],|r|r.get(0))?;
             rows.push((*table, n as usize));
         }
         Ok(rows)

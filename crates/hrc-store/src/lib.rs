@@ -51,7 +51,7 @@ pub use metadata::{MetadataWrite, validate_metadata};
 pub use monitor_read::{MonitorFilters, escape_like, event_row, parse_task_id};
 pub use participants::{
     HRC_LAUNCHED, ParticipantAbandon, ParticipantBookkeepingConflict, ParticipantJoin,
-    PredecessorEvidence,
+    PredecessorEvidence, attempt_can_reattach,
 };
 
 pub fn canonical_lane(lane: &str) -> String {

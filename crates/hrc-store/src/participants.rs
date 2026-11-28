@@ -239,6 +239,15 @@ fn succession_unsupported(
         )
     }))
 }
+/// A participant attempt still authorized to reconnect or finish establishment.
+pub fn attempt_can_reattach(db: &Connection, runtime_id: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM participant_registration_attempts WHERE runtime_id=? AND (state='ACTIVE' OR establishment_work_state IN ('pending','retry_wait')))",
+        [runtime_id],
+        |row| row.get(0),
+    )?)
+}
+
 fn never_attached(db: &Connection, attempt: &Value) -> Result<bool> {
     let exists: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM runtimes WHERE runtime_id=?)",

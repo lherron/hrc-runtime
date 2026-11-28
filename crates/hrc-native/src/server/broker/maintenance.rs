@@ -214,28 +214,25 @@ fn error(base: &mut Value, err: &anyhow::Error) {
 fn nonempty(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| !s.is_empty())
 }
-fn held(r: &Value, facts: &Value) -> bool {
+enum EvidenceHold {
+    None,
+    Held,
+    ReleaseGone,
+}
+
+fn evidence_hold(r: &Value, facts: &Value, mark_gated: bool) -> EvidenceHold {
     if r["controllerKind"] != "harness-broker" {
-        return false;
+        return EvidenceHold::None;
     }
     let state = &r["runtimeStateJson"];
     // A participant serves its own evidence; it has no frozen aspd worker.
     // Ordinary status/liveness guards and terminal IPC TTL still apply.
     if hrc_store::participant_served(state) {
-        return false;
+        return EvidenceHold::None;
     }
-    let release = &state["executionRelease"];
-    let worker = &release["worker"];
-    if release["source"] != "aspd"
-        || !["releaseId", "sourceCommit", "builtAt", "releaseRoot"]
-            .iter()
-            .all(|k| release[*k].is_string())
-        || !worker["protocol"].is_string()
-        || !worker["executable"].is_string()
-        || !worker["argvPrefix"].is_array()
-    {
-        return false;
-    }
+    let Some(release) = super::retained::release(state) else {
+        return EvidenceHold::None;
+    };
     let broker = &state["broker"];
     let hosted = runtime_views::hosting(r).is_some_and(|h| {
         h["substrate"]["kind"] == "leased-tmux" || h["substrate"]["kind"] == "leased-hrcpty"
@@ -251,7 +248,7 @@ fn held(r: &Value, facts: &Value) -> bool {
             flag == "--event-ledger"
         });
     if !hosted && nonempty(&broker["eventLedgerPath"]).is_none() && !command_ledger {
-        return false;
+        return EvidenceHold::None;
     }
     let raw = std::env::var("HRC_BROKER_HOLD_MAX_AGE_MS").ok();
     let max = raw
@@ -273,10 +270,14 @@ fn held(r: &Value, facts: &Value) -> bool {
         .any(|s| r["status"] == *s)
         && !(changed.is_finite() && chrono::Utc::now().timestamp_millis() as f64 - changed > max)
     {
-        return true;
+        return EvidenceHold::Held;
     }
-    facts["invocations"].as_array().is_some_and(|rows| {
-        rows.iter().any(|i| {
+    let Some(invocations) = facts["invocations"].as_array() else {
+        return EvidenceHold::None;
+    };
+    let mut open = invocations
+        .iter()
+        .filter(|i| {
             ![
                 "recovered",
                 "operator_disposed",
@@ -285,7 +286,20 @@ fn held(r: &Value, facts: &Value) -> bool {
             .iter()
             .any(|s| i["retained_outcome"] == *s)
         })
-    })
+        .peekable();
+    if open.peek().is_none() {
+        EvidenceHold::None
+    } else if mark_gated
+        && !open.any(|i| i["retained_outcome"] == "paused_needs_disposition")
+        && super::retained::frozen_manifest_missing(&release.release_root)
+    {
+        EvidenceHold::ReleaseGone
+    } else {
+        EvidenceHold::Held
+    }
+}
+fn held(r: &Value, facts: &Value) -> bool {
+    matches!(evidence_hold(r, facts, false), EvidenceHold::Held)
 }
 pub(super) fn process_live(v: &Value) -> Result<bool> {
     if !v.is_number() {
@@ -331,9 +345,6 @@ async fn tmux(socket: &str, args: &[&str]) -> Result<Option<String>> {
     bail!("{}", message.trim())
 }
 async fn liveness(server: &Server, r: &Value, facts: &Value) -> Result<Option<String>> {
-    if hrc_store::external_lifecycle(&r["runtimeStateJson"]) {
-        return Ok(Some("external_lifecycle_owner".into()));
-    }
     if r.get("activeRunId").is_some() {
         return Ok(Some("active_run".into()));
     }
@@ -449,6 +460,40 @@ pub(super) async fn prune_guard(
         )));
     }
     liveness(server, r, facts).await
+}
+pub(super) struct PruneClass {
+    pub external_terminal: bool,
+    pub evidence_release_gone: bool,
+}
+
+pub(super) async fn mark_prune_guard(
+    server: &Server,
+    r: &Value,
+    facts: &Value,
+) -> Result<Result<PruneClass, String>> {
+    let external = hrc_store::external_lifecycle(&r["runtimeStateJson"]);
+    if external
+        && (!hrc_store::status::BROKER_TERMINAL
+            .iter()
+            .any(|s| r["status"] == *s)
+            || hrc_store::attempt_can_reattach(
+                &server.read()?.sqlite,
+                r["runtimeId"].as_str().context("runtime id")?,
+            )?)
+    {
+        return Ok(Err("external_lifecycle_owner".into()));
+    }
+    let evidence = evidence_hold(r, facts, true);
+    if matches!(evidence, EvidenceHold::Held) {
+        return Ok(Err("offline_evidence_held".into()));
+    }
+    if let Some(reason) = liveness(server, r, facts).await? {
+        return Ok(Err(reason));
+    }
+    Ok(Ok(PruneClass {
+        external_terminal: external,
+        evidence_release_gone: matches!(evidence, EvidenceHold::ReleaseGone),
+    }))
 }
 /// The aging guards every transport shares: work in flight is never aged.
 fn in_flight(r: &Value, facts: &Value) -> Option<&'static str> {
@@ -700,6 +745,8 @@ async fn dispose(server: &Server, body: &Value) -> std::result::Result<Response,
             runtime["status"].as_str().unwrap_or("")
         )
         .into();
+    } else if hrc_store::external_lifecycle(&runtime["runtimeStateJson"]) {
+        result["reason"] = "external_lifecycle_owner".into();
     } else {
         match liveness(server, &runtime, &facts).await {
             Err(e) => error(&mut result, &e),

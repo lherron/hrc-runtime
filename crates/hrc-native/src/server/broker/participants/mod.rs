@@ -630,6 +630,26 @@ async fn attach_core(server: &super::Shared, body: Value) -> Result<Answer, ApiE
             "HRC evicted this attachment; its old credentials cannot re-establish the attempt",
         ));
     }
+    // Initial identities can exist before their runtime. An ended attempt
+    // whose runtime was pruned cannot replay a previously durable attach.
+    if reg["lifecycle_owner"] == "externally-owned"
+        && (attempt["broker_identity_json"].is_string()
+            || ["ABANDONED", "TERMINAL", "SUPERSEDED"]
+                .iter()
+                .any(|state| attempt["state"] == *state))
+    {
+        let runtime_id = attempt["runtime_id"].as_str().unwrap_or("");
+        let db = server.read()?;
+        if db.runtime(runtime_id)?.is_none()
+            && !hrc_store::attempt_can_reattach(&db.sqlite, runtime_id)?
+        {
+            return Ok(Answer::refused(
+                "rejected",
+                "participant_runtime_unavailable",
+                "the participant attempt's runtime has ended; register a replacement",
+            ));
+        }
+    }
     if body["resumeUnsupported"] == true {
         server.write(|db| {
             db.participant_resume_unsupported(&attempt, body["reason"].as_str().unwrap())

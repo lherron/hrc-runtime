@@ -180,9 +180,19 @@ pub fn release(state: &Value) -> Option<Release> {
         executable: w["executable"].as_str()?.into(),
     })
 }
+fn release_manifest(root: &str) -> PathBuf {
+    Path::new(root).join("release.json")
+}
+
+/// Only a missing manifest releases an open-ended prune hold. An I/O error
+/// leaves the hold in place.
+pub(super) fn frozen_manifest_missing(root: &str) -> bool {
+    matches!(release_manifest(root).try_exists(), Ok(false))
+}
+
 /// validateFrozenExecutionRelease: (refusal code, detail) on failure.
 fn frozen_executable(r: &Release) -> Result<String, (String, Value)> {
-    let manifest: Value = std::fs::read_to_string(Path::new(&r.release_root).join("release.json"))
+    let manifest: Value = std::fs::read_to_string(release_manifest(&r.release_root))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .ok_or_else(|| {

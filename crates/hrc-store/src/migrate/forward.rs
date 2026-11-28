@@ -151,3 +151,23 @@ pub fn m0137_invocation_payloads(conn: &Connection) -> anyhow::Result<()> {
     )?;
     Ok(())
 }
+
+/// A historical runtime can outlast its session's current projection. Deleting
+/// it cannot refresh a missing projection, so leave that index row intact.
+pub fn m0138_prune_runtime_session_index(conn: &Connection) -> anyhow::Result<()> {
+    conn.execute_batch(
+        "DROP TRIGGER session_index_runtime_delete;
+        CREATE TRIGGER session_index_runtime_delete
+        AFTER DELETE ON runtimes
+        BEGIN
+            UPDATE session_index
+            SET effective_status = projected.effective_status,
+                execution_mode = projected.execution_mode
+            FROM session_index_projection_source AS projected
+            WHERE session_index.host_session_id = OLD.host_session_id
+              AND session_index.generation = OLD.generation
+              AND projected.host_session_id = OLD.host_session_id;
+        END;",
+    )?;
+    Ok(())
+}

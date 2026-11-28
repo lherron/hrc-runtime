@@ -110,12 +110,18 @@ struct Options {
 struct Candidate {
     runtime: Value,
     facts: Value,
+    class: maintenance::PruneClass,
 }
 
 #[derive(Default)]
 struct Tally {
     eligible: usize,
     deleted: usize,
+    external_terminal: usize,
+    evidence_release_gone: usize,
+    orphan_count: usize,
+    orphan_rows: BTreeMap<&'static str, usize>,
+    orphan_backlog: usize,
     skipped: BTreeMap<String, usize>,
     rows: BTreeMap<&'static str, usize>,
     batches: usize,
@@ -134,7 +140,12 @@ impl Tally {
 }
 
 /// 4(b)-(f) for one runtime past the window: return the facts that must still match before deletion.
-async fn judge(server: &Server, r: &Value, mark: &Mark, cutoff_ms: f64) -> Result<Value, String> {
+async fn judge(
+    server: &Server,
+    r: &Value,
+    mark: &Mark,
+    cutoff_ms: f64,
+) -> Result<Candidate, String> {
     let id = r["runtimeId"].as_str().unwrap_or("");
     if !hrc_store::status::UNAVAILABLE
         .iter()
@@ -174,15 +185,63 @@ async fn judge(server: &Server, r: &Value, mark: &Mark, cutoff_ms: f64) -> Resul
         Ok(f) => f,
         Err(e) => return Err(format!("guard_error:{e}")),
     };
-    match maintenance::prune_guard(server, r, &facts).await {
-        Ok(Some(reason)) => return Err(reason),
-        Ok(None) => {}
-        Err(e) => return Err(format!("guard_error:{e}")),
-    }
+    let class = maintenance::mark_prune_guard(server, r, &facts)
+        .await
+        .map_err(|e| format!("guard_error:{e}"))??;
     match maintenance::process_live(&r["runtimeStateJson"]["broker"]["brokerPid"]) {
-        Ok(false) => Ok(facts),
+        Ok(false) => Ok(Candidate {
+            runtime: r.clone(),
+            facts,
+            class,
+        }),
         Ok(true) => Err("live_broker_pid".into()),
         Err(e) => Err(format!("guard_error:{e}")),
+    }
+}
+
+fn prune_error(e: anyhow::Error) -> Stop {
+    ("error", json!({"error":e.to_string()}))
+}
+
+fn apply_batch<T>(
+    server: &Server,
+    mark: &Mark,
+    t: &mut Tally,
+    apply: impl FnOnce(&mut hrc_store::Store) -> anyhow::Result<T>,
+) -> Result<(T, Duration), Stop> {
+    let _write = server
+        .owner_writes
+        .enter()
+        .ok_or(("shutdown", Value::Null))?;
+    let held = Instant::now();
+    let result = server.write(|db| {
+        anyhow::ensure!(
+            db.ledger_incarnation()? == mark.incarnation,
+            "ledger incarnation changed before prune apply"
+        );
+        for (ledger, (key, created)) in LEDGERS.iter().zip(&mark.anchors) {
+            anyhow::ensure!(
+                db.ledger_anchor_created(ledger, *key)?.as_ref() == Some(created),
+                "ledger anchor changed before prune apply: {ledger}"
+            );
+        }
+        apply(db)
+    });
+    let hold = held.elapsed();
+    drop(_write);
+    t.max_hold = t.max_hold.max(hold);
+    t.batches += 1;
+    let result = result.map_err(prune_error)?;
+    server.ledger_committed();
+    Ok((result, hold))
+}
+
+fn next_batch_size(hold: Duration, n: usize) -> usize {
+    let per_runtime = hold.as_secs_f64() / n as f64;
+    if per_runtime > 0. {
+        ((HOLD_TARGET.as_secs_f64() / per_runtime) as usize).clamp(1, MAX_BATCH)
+    } else {
+        MAX_BATCH
     }
 }
 
@@ -202,67 +261,104 @@ async fn drain(server: &Server, o: &Options, t: &mut Tally, mark: &Mark) -> Resu
             .map(|c| c.runtime["runtimeId"].as_str().unwrap_or("").to_owned())
             .collect();
         if o.dry_run {
-            let counts = server.read().and_then(|db| db.runtime_cascade_counts(&ids));
-            match counts {
-                Ok(counts) => counts
-                    .into_iter()
-                    .for_each(|(table, n)| *t.rows.entry(table).or_default() += n),
-                Err(e) => return Err(("error", json!({"error":e.to_string()}))),
+            let counts = server
+                .read()
+                .and_then(|db| db.runtime_cascade_counts(&ids))
+                .map_err(prune_error)?;
+            for (table, n) in counts {
+                *t.rows.entry(table).or_default() += n;
             }
             size = COUNT_BATCH;
-            continue;
-        }
-        let Some(_write) = server.owner_writes.enter() else {
-            t.pending.splice(0..0, candidates);
-            return Err(("shutdown", Value::Null));
-        };
-        let held = Instant::now();
-        let result = server.write(|db| -> anyhow::Result<_> {
-            anyhow::ensure!(
-                db.ledger_incarnation()? == mark.incarnation,
-                "ledger incarnation changed before prune apply"
-            );
-            for (ledger, (key, created)) in LEDGERS.iter().zip(&mark.anchors) {
-                anyhow::ensure!(
-                    db.ledger_anchor_created(ledger, *key)?.as_ref() == Some(created),
-                    "ledger anchor changed before prune apply: {ledger}"
-                );
-            }
-            for (candidate, id) in candidates.iter().zip(&ids) {
-                let (hrc, broker) = db.runtime_ledger_heads(id)?;
-                anyhow::ensure!(
-                    !hrc.is_some_and(|key| key >= mark.anchors[0].0)
-                        && !broker.is_some_and(|key| key >= mark.anchors[1].0)
-                        && maintenance::still_matches(db, &candidate.runtime, &candidate.facts)?,
-                    "runtime prune candidate changed before apply: {id}"
-                );
-            }
-            db.prune_runtime_batch(&ids)
-        });
-        let hold = held.elapsed();
-        drop(_write);
-        t.max_hold = t.max_hold.max(hold);
-        t.batches += 1;
-        match result {
-            Ok((removed, rows)) => {
-                t.deleted += removed;
-                rows.into_iter()
-                    .for_each(|(table, n)| *t.rows.entry(table).or_default() += n);
-                t.deleted_ids.extend(ids);
-            }
-            Err(e) => {
-                t.pending.splice(0..0, candidates);
-                return Err(("error", json!({"error":e.to_string()})));
-            }
-        }
-        server.ledger_committed();
-        let per_runtime = hold.as_secs_f64() / n as f64;
-        size = if per_runtime > 0. {
-            ((HOLD_TARGET.as_secs_f64() / per_runtime) as usize).clamp(1, MAX_BATCH)
         } else {
-            MAX_BATCH
+            let result = apply_batch(server, mark, t, |db| {
+                for (candidate, id) in candidates.iter().zip(&ids) {
+                    let (hrc, broker) = db.runtime_ledger_heads(id)?;
+                    anyhow::ensure!(
+                        !hrc.is_some_and(|key| key >= mark.anchors[0].0)
+                            && !broker.is_some_and(|key| key >= mark.anchors[1].0)
+                            && maintenance::still_matches(
+                                db,
+                                &candidate.runtime,
+                                &candidate.facts
+                            )?,
+                        "runtime prune candidate changed before apply: {id}"
+                    );
+                }
+                db.prune_runtime_batch(&ids)
+            });
+            let ((removed, rows), hold) = match result {
+                Ok(batch) => batch,
+                Err(stop) => {
+                    t.pending.splice(0..0, candidates);
+                    return Err(stop);
+                }
+            };
+            t.deleted += removed;
+            for (table, n) in rows {
+                *t.rows.entry(table).or_default() += n;
+            }
+            t.deleted_ids.extend(ids);
+            size = next_batch_size(hold, n);
+        }
+        for candidate in candidates {
+            t.external_terminal += usize::from(candidate.class.external_terminal);
+            t.evidence_release_gone += usize::from(candidate.class.evidence_release_gone);
+        }
+        if !o.dry_run {
+            tokio::time::sleep(BETWEEN_BATCHES).await;
+        }
+    }
+    Ok(())
+}
+
+async fn prune_orphans(
+    server: &Server,
+    o: &Options,
+    t: &mut Tally,
+    mark: &Mark,
+) -> Result<(), Stop> {
+    if Local::now() >= o.deadline {
+        return Err(("deadline", Value::Null));
+    }
+    let ids = server
+        .read()
+        .and_then(|db| db.orphan_prune_candidates())
+        .map_err(prune_error)?;
+    let anchors = [mark.anchors[0].0, mark.anchors[1].0];
+    let mut remaining = ids.as_slice();
+    let mut size = if o.dry_run { COUNT_BATCH } else { 1 };
+    t.orphan_backlog = remaining.len();
+    while !remaining.is_empty() {
+        if Local::now() >= o.deadline {
+            return Err(("deadline", Value::Null));
+        }
+        let n = size.min(remaining.len());
+        let (batch, rest) = remaining.split_at(n);
+        let (count, rows) = if o.dry_run {
+            let db = server.read().map_err(prune_error)?;
+            let eligible = db
+                .orphan_prune_eligible(batch, &mark.reconciled_at, anchors)
+                .map_err(prune_error)?;
+            (
+                eligible.len(),
+                db.orphan_cascade_counts(&eligible).map_err(prune_error)?,
+            )
+        } else {
+            let (removed, hold) = apply_batch(server, mark, t, |db| {
+                db.prune_orphan_batch(batch, &mark.reconciled_at, anchors)
+            })?;
+            size = next_batch_size(hold, n);
+            removed
         };
-        tokio::time::sleep(BETWEEN_BATCHES).await;
+        t.orphan_count += count;
+        for (table, n) in rows {
+            *t.orphan_rows.entry(table).or_default() += n;
+        }
+        remaining = rest;
+        t.orphan_backlog = remaining.len();
+        if !o.dry_run {
+            tokio::time::sleep(BETWEEN_BATCHES).await;
+        }
     }
     Ok(())
 }
@@ -320,7 +416,11 @@ async fn prune(server: &Server, o: &Options, t: &mut Tally, mark_out: &mut Value
             Err(e) => return ("error", json!({"error":e.to_string()})),
         };
         let Some(last) = page.last() else {
-            return ("complete", json!({"cutoff":cutoff}));
+            return match prune_orphans(server, o, t, &mark).await {
+                Ok(()) => ("complete", json!({"cutoff":cutoff})),
+                Err((stop, detail)) if detail.is_null() => (stop, json!({"cutoff":cutoff})),
+                Err(stop) => stop,
+            };
         };
         after = last["runtimeId"].as_str().unwrap_or("").to_owned();
         for (i, r) in page.iter().enumerate() {
@@ -335,12 +435,9 @@ async fn prune(server: &Server, o: &Options, t: &mut Tally, mark_out: &mut Value
             let id = r["runtimeId"].as_str().unwrap_or("");
             match judge(server, r, &mark, cutoff_ms).await {
                 Err(reason) => t.skip(id, reason),
-                Ok(facts) => {
+                Ok(candidate) => {
                     t.eligible += 1;
-                    t.pending.push(Candidate {
-                        runtime: r.clone(),
-                        facts,
-                    });
+                    t.pending.push(candidate);
                 }
             }
         }
@@ -379,7 +476,10 @@ async fn run(server: &Server, o: Options) -> Value {
         "trigger":o.trigger,"dryRun":o.dry_run,"window":o.window,"startedAt":started_at,
         "deadline":o.deadline.to_rfc3339(),"mark":mark,"stopReason":stop,
         "eligible":t.eligible,"deleted":t.deleted,"remaining":remaining,
-        "skipped":t.skipped,"batches":t.batches,
+        "skipped":t.skipped,"batches":t.batches,"orphanRuntimesRemaining":t.orphan_backlog,
+        "deletedExternalTerminal":if o.dry_run { 0 } else { t.external_terminal },
+        "deletedAfterEvidenceSettled":if o.dry_run { 0 } else { t.evidence_release_gone },
+        "orphanRuntimesDeleted":if o.dry_run { 0 } else { t.orphan_count },
         "elapsedMs":started.elapsed().as_millis() as u64,
         "maxWriteHoldMs":t.max_hold.as_millis() as u64,
     });
@@ -388,6 +488,14 @@ async fn run(server: &Server, o: Options) -> Value {
     } else {
         "rowsDeleted"
     }] = rows.into();
+    if o.dry_run {
+        report["wouldDeleteExternalTerminal"] = t.external_terminal.into();
+        report["wouldDeleteAfterEvidenceSettled"] = t.evidence_release_gone.into();
+        report["orphanRuntimesWouldDelete"] = t.orphan_count.into();
+        report["orphanRowsWouldDelete"] = json!(t.orphan_rows);
+    } else {
+        report["orphanRowsDeleted"] = json!(t.orphan_rows);
+    }
     if !detail.is_null() {
         report["detail"] = detail;
     }

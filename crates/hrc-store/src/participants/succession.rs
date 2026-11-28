@@ -145,12 +145,19 @@ pub(super) fn admit(
         ));
     }
     if intent.is_null() {
-        let terminated: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM runtimes WHERE runtime_id=? AND status='terminated')",
-            [binding["runtime_id"].as_str()],
-            |r| r.get(0),
-        )?;
-        let kind = if body["hostIncarnationId"] == binding["host_incarnation_id"] && !terminated {
+        let status: Option<String> = db
+            .query_row(
+                "SELECT status FROM runtimes WHERE runtime_id=?",
+                [binding["runtime_id"].as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        // A pruned terminal runtime still has its binding and attempt. A
+        // pre-attachment allocation can also lack a runtime, so distinguish it.
+        let ended = status.as_deref() == Some("terminated")
+            || (status.is_none()
+                && (absorbing(attempt) || attempt["broker_identity_json"].is_string()));
+        let kind = if body["hostIncarnationId"] == binding["host_incarnation_id"] && !ended {
             "bridge"
         } else {
             "host"
