@@ -342,10 +342,11 @@ deploy-svc ref="@max3" aspd="@max3" restart="wait":
 deploy-hrcdev ref="@max3" aspd="@max3" restart="wait":
     @just _deploy-node "hrcdev" "hrcdev" "{{ ref }}" "{{ aspd }}" "{{ restart }}" "no-publish"
 
-# Wait for post-push verify, then deploy the HRC SHA to svc, max3, and hrcdev
+# Wait for post-push verify, then deploy the HRC SHA to svc, max3, and hrcdev.
+# order=migration (a release with a store migration): hrcdev, svc, max3, schema-compare after each.
 [positional-arguments]
-deploy-chain sha aspd="current":
-    @bash scripts/deploy-chain.sh "$1" "$2"
+deploy-chain sha aspd="current" order="code":
+    @bash scripts/deploy-chain.sh "$1" "$2" "$3"
 
 # The targets are resolved ONCE and passed to every node as literals. Letting
 # each node resolve `@max3` for itself would race a concurrent max3 install and

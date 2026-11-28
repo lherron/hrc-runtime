@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# A deploy that carries a store migration uses a different order: hrcdev, then
-# svc, then max3, with schema comparison after each node.
+# Order "code" (default) deploys svc, max3, hrcdev. Order "migration", for a
+# release that carries a store migration, deploys hrcdev, svc, max3 and runs
+# schema-compare.py against each node's store before moving to the next.
+# This runs under macOS /bin/bash 3.2: no ${x^^}, no associative arrays.
 set -euo pipefail
 
-if (( $# < 1 || $# > 2 )) || [[ ! "$1" =~ ^[0-9a-f]{40}$ ]]; then
-  echo "usage: just deploy-chain <full HRC SHA> [<satellite aspd SHA>|current]" >&2
+if (( $# < 1 || $# > 3 )) || [[ ! "$1" =~ ^[0-9a-f]{40}$ ]] || [[ ! "${3:-code}" =~ ^(code|migration)$ ]]; then
+  echo "usage: just deploy-chain <full HRC SHA> [<satellite aspd SHA>|current] [code|migration]" >&2
   exit 2
 fi
 sha="$1"
 satellite_aspd="${2:-current}"
+order="${3:-code}"
+schema_compare="$HOME/praesidium/var/wrkq-artifacts/T-13059/schema-compare.py"
 short="${sha:0:8}"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
@@ -62,20 +66,47 @@ for ((attempt=0; attempt<240; attempt++)); do
 done
 [[ "$verify" == completed:success ]] || stop verify-timeout
 
-svc_aspd="$(aspd_for svc)" || stop svc-aspd-unresolved
-rc=0
-just deploy-svc "$sha" "$svc_aspd" force > "$logs/deploy-svc-$short.log" 2>&1 || rc=$?
-say "SVC_EXIT=$rc"
-(( rc == 0 )) || stop svc-failed
+ssh_target() { case "$1" in svc) echo mini ;; *) echo "$1" ;; esac; }
 
-locked_deploy max3 @max3 > "$logs/deploy-max3-$short.log" 2>&1 || rc=$?
-say "MAX3_EXIT=$rc"
-(( rc == 0 )) || stop max3-failed
+compare_schema() {
+  local node="$1" target store='$HOME/praesidium/var/state/hrc/state.sqlite' bin='$HOME/praesidium/var/hrc-owner/bin/rusthrc'
+  target="$(ssh_target "$node")"
+  if [[ "$node" == max3 ]]; then
+    python3 "$schema_compare" "$HOME/praesidium/var/state/hrc/state.sqlite" --rusthrc "$HOME/praesidium/var/hrc-owner/bin/rusthrc"
+  else
+    scp -q -o BatchMode=yes "$schema_compare" "$target:/tmp/schema-compare-$short.py" || return 2
+    ssh -n -o BatchMode=yes "$target" "python3 /tmp/schema-compare-$short.py $store --rusthrc $bin; rc=\$?; rm -f /tmp/schema-compare-$short.py; exit \$rc"
+  fi
+}
 
+deploy_node() {
+  local node="$1" label aspd rc=0
+  label="$(printf '%s' "$node" | tr '[:lower:]' '[:upper:]')"
+  if [[ "$node" == max3 ]]; then
+    locked_deploy max3 @max3 > "$logs/deploy-max3-$short.log" 2>&1 || rc=$?
+  else
+    aspd="$(aspd_for "$node")" || stop "$node-aspd-unresolved"
+    if [[ "$node" == svc ]]; then
+      just deploy-svc "$sha" "$aspd" force > "$logs/deploy-svc-$short.log" 2>&1 || rc=$?
+    else
+      locked_deploy "$node" "$aspd" > "$logs/deploy-$node-$short.log" 2>&1 || rc=$?
+    fi
+  fi
+  say "${label}_EXIT=$rc"
+  (( rc == 0 )) || stop "$node-failed"
+  if [[ "$order" == migration ]]; then
+    rc=0
+    compare_schema "$node" > "$logs/schema-$node-$short.txt" 2>&1 || rc=$?
+    say "${label}_SCHEMA=$rc"
+    (( rc == 0 )) || stop "$node-schema-differs"
+  fi
+}
+
+if [[ "$order" == migration ]]; then
+  nodes=(hrcdev svc max3)
+else
+  nodes=(svc max3 hrcdev)
+fi
 # No load wait before hrcdev: the post-reboot ramp rule was retired (T-12832).
-load="$(sysctl -n vm.loadavg | awk '{print $2}')"
-hrcdev_aspd="$(aspd_for hrcdev)" || stop hrcdev-aspd-unresolved
-locked_deploy hrcdev "$hrcdev_aspd" > "$logs/deploy-hrcdev-$short.log" 2>&1 || rc=$?
-say "HRCDEV_EXIT=$rc (load $load)"
-(( rc == 0 )) || stop hrcdev-failed
+for node in "${nodes[@]}"; do deploy_node "$node"; done
 say "CHAIN_EXIT=done"
