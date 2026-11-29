@@ -919,9 +919,26 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
       sleep 3
     done
     [[ -n "$aspd_now" ]] || fail "HRC does not see aspd serving ${aspd_sha}: $(aspd_probe 1)"
+    aspd_release="$(jq -er '.release.releaseId' <<<"$aspd_now")" ||
+      fail "aspd did not report its running release ID"
     if [[ "$platform" == Linux ]]; then
       aspd_job_pid="$(systemctl --user show "$aspd_serving_label" -p MainPID --value)"
       [[ "$aspd_job_pid" =~ ^[1-9][0-9]*$ ]] || fail "$aspd_serving_label owns no running pid"
+      aspd_status="$(just --justfile "$asp_repo/justfile" aspd-status "$aspd_ns")" ||
+        fail 'agent-spaces could not read the Linux ASPD service'
+      jq -e --arg sha "$aspd_sha" --arg release "$aspd_release" \
+        --arg base_unit "$aspd_label" --arg public_unit "$aspd_serving_label" \
+        --argjson public_pid "$aspd_job_pid" '
+          .supervisor.kind == "systemd" and .supervisor.enabled == true and
+          .runningEqualsSelected == true and
+          .serving.release.sourceCommit == $sha and .serving.release.releaseId == $release and
+          (.supervisorPid | type) == "number" and .supervisorPid > 0 and
+          .runningProcess.pid == .supervisorPid and
+          (if .role == "fronted" then
+             .supervisor.unit == $base_unit and .frontDoor.raspdSupervisorPid == $public_pid and
+             .frontDoor.raspdSupervisor.enabled == true
+           else .supervisor.unit == $public_unit and .supervisorPid == $public_pid end)
+        ' <<<"$aspd_status" >/dev/null || fail 'ASPD service identity differs from selection or systemd'
       aspd_socket="$(jq -er '.socketPath' "$aspd_ns/service/config.json")"
       lsof -nP -a -p "$aspd_job_pid" -U -Fn |
         awk -v name="n$aspd_socket" '$0 == name || index($0, name " ") == 1 { found = 1 } END { exit !found }' ||
@@ -931,7 +948,6 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
         awk '$1 == "pid" && $2 == "=" { print $3; exit }' || true)"
       [[ -n "$aspd_job_pid" ]] || fail "aspd is serving but launchd job ${aspd_serving_label} owns no running pid"
     fi
-    aspd_release="$(jq -r '.release.releaseId' <<<"$aspd_now")"
     echo "[aspd] ${aspd_serving_label} pid ${aspd_job_pid} serving ${aspd_release} (${aspd_sha})"
 
     # ---- 2. rusthrc ---------------------------------------------------------
