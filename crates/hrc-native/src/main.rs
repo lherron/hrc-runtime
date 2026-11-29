@@ -7,7 +7,11 @@ async fn main() -> anyhow::Result<()> {
     if args == ["--build-info"] {
         println!(
             "{}",
-            serde_json::json!({"owner":"rusthrc","sourceCommit":env!("HRC_SOURCE_COMMIT")})
+            serde_json::json!({
+                "owner": "rusthrc",
+                "sourceCommit": env!("HRC_SOURCE_COMMIT"),
+                "systemdSupervisor": cfg!(target_os = "linux"),
+            })
         );
         return Ok(());
     }
@@ -55,8 +59,10 @@ async fn main() -> anyhow::Result<()> {
     }
     let result = server::serve(role.unwrap_or_default()).await;
     hrc_cli::finish_invocation(if result.is_ok() { 0 } else { 1 });
-    if let Err(error) = result {
-        exit_json(&error);
+    match result {
+        Ok(0) => (),
+        Ok(status) => std::process::exit(status),
+        Err(error) => exit_json(&error),
     }
     Ok(())
 }

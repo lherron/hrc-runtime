@@ -33,6 +33,8 @@ set -euo pipefail
 
 LABEL=com.praesidium.hrc-server
 PLIST="${HRC_OWNER_PLIST:-$HOME/Library/LaunchAgents/$LABEL.plist}"
+SYSTEMD_UNIT=praesidium-hrc.service
+platform="$(uname -s)"
 OWNER_ROOT="${OWNER_ROOT:-$HOME/praesidium/var/hrc-owner}"
 INSTALLED_LINK="${INSTALLED_LINK:-$HOME/.bun/install/hrc-runtime-current}"
 # The owner execs a fixed, real (never symlinked) copy of the staged release's
@@ -45,6 +47,7 @@ INSTALLED_LINK="${INSTALLED_LINK:-$HOME/.bun/install/hrc-runtime-current}"
 OWNER_EXE="$OWNER_ROOT/bin/rusthrc"
 OWNER_PTY="$OWNER_ROOT/bin/hrc-pty"
 LEGACY_OWNER_EXE="$OWNER_ROOT/hrc-runtime-current/bin/rusthrc"
+if [[ "$platform" == Linux ]]; then OWNER_EXE="$LEGACY_OWNER_EXE"; fi
 CODESIGN_ID=com.praesidium.rusthrc
 PTY_CODESIGN_ID=com.praesidium.hrc-pty
 # The node's signing keychain and its password file, shared with
@@ -56,11 +59,30 @@ CODESIGN_KEYCHAIN_PASSWORD_FILE="${PRAESIDIUM_CODESIGN_KEYCHAIN_PASSWORD_FILE:-$
 export PATH="$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 fail() { echo "[hrc-owner] FAIL: $*" >&2; exit 1; }
+file_size() {
+  if [[ "$platform" == Linux ]]; then stat -c %s "$1"; else stat -f %z "$1"; fi
+}
+owner_log() {
+  if [[ "$platform" == Linux ]]; then
+    printf '%s\n' "${HRC_OWNER_LOG:-$HOME/praesidium/var/logs/hrc-runtime/rusthrc-owner.log}"
+  else
+    plist_value "${1:-$PLIST}" StandardOutPath
+  fi
+}
 
 # ProgramArguments as one argument per line.
 program_args() { plutil -extract ProgramArguments json -o - "$1" | jq -r '.[]'; }
 
 owner_kind() {
+  if [[ "$platform" == Linux ]]; then
+    [[ "$(systemctl --user show "$SYSTEMD_UNIT" -p LoadState --value)" == loaded ]] ||
+      fail "no loaded user unit $SYSTEMD_UNIT"
+    local exec_start
+    exec_start="$(systemctl --user show "$SYSTEMD_UNIT" -p ExecStart --value)"
+    [[ "$exec_start" == "{ path=$OWNER_EXE ;"* ]] || fail "$SYSTEMD_UNIT does not run $OWNER_EXE"
+    echo rusthrc
+    return
+  fi
   local plist="${1:-$PLIST}" arg
   [[ -f "$plist" ]] || fail "no plist at $plist"
   while read -r arg; do
@@ -77,6 +99,10 @@ plist_value() { plutil -extract "$2" raw -o - "$1" 2>/dev/null; }
 # schema read opens the DB read-only; status is a GET), with the plist's roots.
 owner_status_json() {
   local exe="$1" env_json
+  if [[ "$platform" == Linux ]]; then
+    "$exe" server status --json 2>/dev/null || true
+    return
+  fi
   env_json="$(plutil -extract EnvironmentVariables json -o - "$PLIST")"
   # Exit 2 (degraded) still prints the schema.
   env HRC_RUNTIME_DIR="$(jq -r .HRC_RUNTIME_DIR <<<"$env_json")" HRC_STATE_DIR="$(jq -r .HRC_STATE_DIR <<<"$env_json")" \
@@ -86,8 +112,12 @@ owner_status_json() {
 # The store the owner opens: the plist's absolute HRC_STATE_DIR.
 owner_db() {
   local dir
-  dir="$(plist_value "$PLIST" EnvironmentVariables.HRC_STATE_DIR)" || fail "$PLIST declares no HRC_STATE_DIR"
-  [[ "$dir" == /* ]] || fail "$PLIST HRC_STATE_DIR is not absolute: $dir"
+  if [[ "$platform" == Linux ]]; then
+    dir="${HRC_STATE_DIR:-$HOME/praesidium/var/state/hrc}"
+  else
+    dir="$(plist_value "$PLIST" EnvironmentVariables.HRC_STATE_DIR)" || fail "$PLIST declares no HRC_STATE_DIR"
+  fi
+  [[ "$dir" == /* ]] || fail "HRC_STATE_DIR is not absolute: $dir"
   printf '%s/state.sqlite\n' "$dir"
 }
 
@@ -144,11 +174,12 @@ knows_native_roles() {
 # start. Earlier staged releases stay for a native-to-native rollback until
 # prune_owner_releases, the last step, removes them.
 stage() {
-  local expect="" dry=0 src id commit state release
+  local expect="" dry=0 initial=0 src id commit state release
   while (($#)); do
     case "$1" in
       --expect-commit) expect="$2"; shift ;;
       --dry-run) dry=1 ;;
+      --initial) initial=1 ;;
       *) fail "stage: unknown argument $1" ;;
     esac
     shift
@@ -160,13 +191,25 @@ stage() {
   [[ -z "$expect" || "$commit" == "$expect" ]] ||
     fail "installed release is $commit, expected $expect (install the target first)"
   knows_native_roles "$src/bin/rusthrc" || fail "$src/bin/rusthrc is missing or does not know the native daemon roles"
+  if [[ "$platform" == Linux ]]; then
+    "$src/bin/rusthrc" --build-info | jq -e '.systemdSupervisor == true' >/dev/null ||
+      fail "installed rusthrc does not implement systemd lifecycle"
+  fi
   # The daemon migrates at boot (T-12840 §3). Pending migrations get the
   # online backup here, before anything is copied, so a migrating restart
   # never runs without one and a release with nothing pending never takes one.
-  local reading
+  local reading dest="$OWNER_ROOT/hrc-runtime-releases/$id" link="$OWNER_ROOT/hrc-runtime-current"
   reading="$(native_reading "$src/bin/rusthrc")"
   state="$(jq -r .state <<<"$reading")"
   case "$state" in
+    absent)
+      [[ "$platform" == Linux && "$initial" == 1 ]] ||
+        fail "store is absent; first Linux install needs stage --initial"
+      if [[ -e "$link" || -L "$link" ]]; then
+        [[ "$(readlink -f "$link")" == "$dest" ]] ||
+          fail "store is absent but the Linux owner already points at a different release"
+      fi
+      echo "[stage] initial Linux owner; first boot will create the store" ;;
     current) echo "[stage] store schema current for $id" ;;
     pending)
       echo "[stage] store schema pending for $id: $(jq -c .pending <<<"$reading"); the daemon applies them at its next boot"
@@ -178,7 +221,7 @@ stage() {
     *) fail "store schema is $state for $id: $reading; nothing staged" ;;
   esac
 
-  local dest="$OWNER_ROOT/hrc-runtime-releases/$id" identity
+  local identity
   [[ -x "$src/bin/hrc-pty" ]] || fail "$src/bin/hrc-pty is missing or not executable"
   if [[ -d "$dest" ]]; then
     cmp -s "$src/praesidium-release.json" "$dest/praesidium-release.json" || fail "$dest exists with a different manifest"
@@ -198,6 +241,13 @@ stage() {
     run mv "$dest.partial" "$dest"
     echo "[stage] copied to $dest"
   fi
+  if [[ "$platform" == Linux ]]; then
+    run ln -s "$dest" "$link.next.$$"
+    run mv -fT "$link.next.$$" "$link"
+    echo "[stage] ok release=$id sourceCommit=$commit exe=$OWNER_EXE"
+    prune_owner_releases "$dest" "$dry"
+    return
+  fi
   # Prepare both copies before moving the link so any signing failure leaves
   # the current release and fixed executables in place.
   identity="$(codesign_identity)"
@@ -207,7 +257,7 @@ stage() {
     OWNER_PTY_TMP="$OWNER_ROOT/bin/.hrc-pty.$$.tmp"
     copy_owner_exe "$dest/bin/hrc-pty" "$OWNER_PTY" "$OWNER_PTY_TMP" "$identity" "$PTY_CODESIGN_ID" "$dry"
   fi
-  local link="$OWNER_ROOT/hrc-runtime-current" prev
+  local prev
   prev="$(readlink "$link" 2>/dev/null || true)"
   run ln -s "$dest" "$link.next"
   run mv -fh "$link.next" "$link"
@@ -383,8 +433,8 @@ backup_store() {
   dir="$(dirname "$db")/backups"
   mkdir -p "$dir" || fail "cannot create $dir; nothing staged"
   backup="$dir/pre-activate-$(date -u +%Y%m%dT%H%M%SZ)-$$.sqlite"
-  size="$(stat -f %z "$db")"
-  [[ -f "$db-wal" ]] && wal="$(stat -f %z "$db-wal")"
+  size="$(file_size "$db")"
+  [[ -f "$db-wal" ]] && wal="$(file_size "$db-wal")"
   need=$(((size + wal) / 1024 + BACKUP_HEADROOM_KIB))
   avail="$(df -Pk "$dir" | awk 'NR == 2 { print $4 }')"
   [[ "$avail" =~ ^[0-9]+$ ]] || fail "cannot read the free space of $dir; nothing staged"
@@ -401,8 +451,8 @@ backup_store() {
 
 log_mark() {
   local log
-  log="$(plist_value "$PLIST" StandardOutPath)" || fail "$PLIST declares no StandardOutPath"
-  if [[ -f "$log" ]]; then stat -f %z "$log"; else echo 0; fi
+  log="$(owner_log)" || fail "owner log is not configured"
+  if [[ -f "$log" ]]; then file_size "$log"; else echo 0; fi
 }
 
 # After a restart: the boots since <mark> in the owner log, then the store as
@@ -412,9 +462,9 @@ log_mark() {
 boot_check() {
   local mark="${1:-}" log size since failed last exits reading state migrated
   [[ "$mark" =~ ^[0-9]+$ ]] || fail "boot-check requires the byte mark from log-mark"
-  log="$(plist_value "$PLIST" StandardOutPath)" || fail "$PLIST declares no StandardOutPath"
+  log="$(owner_log)" || fail "owner log is not configured"
   size=0
-  [[ -f "$log" ]] && size="$(stat -f %z "$log")"
+  [[ -f "$log" ]] && size="$(file_size "$log")"
   ((size >= mark)) || mark=0 # rotated since the mark: read what there is
   since="$(tail -c "+$((mark + 1))" "$log" 2>/dev/null | jq -Rc 'fromjson? | select(type == "object")' 2>/dev/null || true)"
   failed="$(jq -c 'select(.event == "store.migration_failed")' <<<"$since")"
@@ -521,7 +571,7 @@ cmd="${1:-}"
 shift || true
 case "$cmd" in
   kind) owner_kind "$@" ;;
-  log-path) plist_value "${1:-$PLIST}" StandardOutPath ;;
+  log-path) owner_log "$@" ;;
   schema-state)
     case "$#:${1:-}" in
       0:) release="$(installed_release)"; read -r src _ _ <<<"$release"; exe="$src/bin/rusthrc" ;;

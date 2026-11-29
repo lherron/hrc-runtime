@@ -342,6 +342,10 @@ deploy-svc ref="@max3" aspd="@max3" restart="wait":
 deploy-hrcdev ref="@max3" aspd="@max3" restart="wait":
     @just _deploy-node "hrcdev" "hrcdev" "{{ ref }}" "{{ aspd }}" "{{ restart }}" "no-publish"
 
+# Deploy to the Delta Linux node after its first supervised enrollment.
+deploy-delta ref="@max3" aspd="@max3" restart="wait":
+    @just _deploy-node "delta" "delta" "{{ ref }}" "{{ aspd }}" "{{ restart }}" "no-publish"
+
 # order=migration (a release with a store migration): hrcdev, svc, max3, schema-compare after each.
 
 # Wait for post-push verify, then deploy the HRC SHA to svc, max3, and hrcdev.
@@ -418,7 +422,7 @@ refresh-owner-exe node mode="render" restart="wait":
 # Run this before and after a deploy; an unreachable node prints as unreachable
 # instead of aborting the table.
 
-# Read-only hrc/aspd/kernel parity table plus bun/codex/claude tool versions across max3, svc, and hrcdev
+# Read-only HRC, ASPD, and kernel parity plus fleet harness tool versions
 fleet-status:
     #!/usr/bin/env bash
     set -uo pipefail
@@ -442,7 +446,7 @@ fleet-status:
           echo "probe-error:$kernel_exit"
         else
           jq -r '\''if .serving == false then "down"
-            elif .launchd.state == "UNSUPERVISED" then "UNSUPERVISED"
+            elif (.supervisor // .launchd).state == "UNSUPERVISED" then "UNSUPERVISED"
             else ((.running.sourceCommit // .sourceCommit // "unknown")[0:8]
               + " " + (if .runningEqualsInstalled == true then "running==installed" else "STALE PROCESS" end)) end'\'' <<<"$kernel_status" || echo probe-error
         fi
@@ -500,6 +504,7 @@ fleet-status:
     probe max3 'max3'
     probe svc 'mini'
     probe hrcdev 'hrcdev'
+    probe delta 'delta'
 
     # Harness tool versions. Read through a LOGIN shell so PATH matches what the
     # node's agents get (mini's codex lives under nvm, invisible to a bare ssh
@@ -507,7 +512,10 @@ fleet-status:
     # node:net semantics under every hook bridge on svc (2026-09-07) and a codex
     # downgrade broke thread/resume the same day, both while hrc/asp parity read
     # clean. max3 is the reference; a value that differs from max3 is marked `*`.
-    tool_probe='zsh -lic "bun --version 2>/dev/null | head -1; codex --version 2>/dev/null | head -1; claude --version 2>/dev/null | head -1" 2>/dev/null'
+    tool_probe='if [[ "$(uname -s)" == Linux ]]; then
+        export PATH="$HOME/.bun/bin:$HOME/.local/share/mise/shims:$PATH"
+      fi
+      zsh -lic "bun --version 2>/dev/null | head -1; codex --version 2>/dev/null | head -1; claude --version 2>/dev/null | head -1" 2>/dev/null'
     tools() {
       local label="$1" target="$2" out
       out="$(run_on_node "$label" "$target" "$tool_probe" 2>/dev/null)"
@@ -533,6 +541,7 @@ fleet-status:
     tools max3 'max3'
     tools svc 'mini'
     tools hrcdev 'hrcdev'
+    tools delta 'delta'
 
     # Bun install layout (T-08855). The fleet runs one bun: ~/.bun/bin/{bun,bunx},
     # first on the login PATH (what `zsh -lc` seats resolve), with no other copy
@@ -541,6 +550,7 @@ fleet-status:
     # injector plist pinned an npm-global bunx that was later uninstalled, and would
     # have died on its next restart while every column here read clean.
     layout_probe='canon="$HOME/.bun/bin"
+      if [[ "$(uname -s)" == Linux ]]; then export PATH="$canon:$PATH"; fi
       bad=""
       for n in bun bunx; do
         paths="$(zsh -lc "whence -ap $n" 2>/dev/null)"
@@ -566,6 +576,7 @@ fleet-status:
     layout max3 'max3'
     layout svc 'mini'
     layout hrcdev 'hrcdev'
+    layout delta 'delta'
 
 # Print the hrc source commit max3's daemon is currently running.
 #
@@ -669,6 +680,16 @@ launchd-uninstall:
       rm -f "$HOME/Library/LaunchAgents/${label}.plist"
     done
 
+# Stage the HRC systemd user unit on Linux. Activation is an operator step.
+install-systemd-owner:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ "$(uname -s)" == Linux ]] || { echo 'install-systemd-owner requires Linux' >&2; exit 2; }
+    unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    install -d "$unit_dir" "$HOME/praesidium/var/logs/hrc-runtime"
+    install -m 0644 '{{ justfile_directory() }}/systemd/praesidium-hrc.service' "$unit_dir/praesidium-hrc.service"
+    echo 'Staged praesidium-hrc.service. Activate with systemctl --user daemon-reload and systemctl --user enable --now praesidium-hrc.service.'
+
 [private]
 _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/main" restart="wait" publication="no-publish":
     #!/usr/bin/env bash
@@ -708,6 +729,10 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
     asp_repo="$HOME/praesidium/agent-spaces"
     aspd_ns="$HOME/praesidium/var/aspd"
     aspd_label=com.praesidium.aspd
+    platform="$(uname -s)"
+    if [[ "$platform" == Linux ]]; then
+      aspd_label=praesidium-aspd.service
+    fi
 
     # `ssh host cmd` gets a non-interactive, non-login shell, which reads only
     # ~/.zshenv. svc's does not add ~/.bun/bin or Homebrew, so `hrc` and `just`
@@ -717,6 +742,9 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
     # rustup-init puts it in ~/.cargo/bin, Homebrew's keg-only rustup (hrcdev)
     # in /opt/homebrew/opt/rustup/bin.
     export PATH="$HOME/.bun/bin:$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+    if [[ "$platform" == Linux ]]; then
+      export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
+    fi
     # The kernel's cardo dependency is a private GitHub repo. cargo's built-in git
     # cannot authenticate on every node, so fetch through the git CLI over ssh,
     # exactly as post-push-verify does.
@@ -790,7 +818,7 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
       hrc_current=1
     fi
     aspd_probe() { hrc_healthy_status "${1:-5}" 3 | jq -c '.api.aspd // {}'; }
-    aspd_supervisor="$(jq -r '.supervisor.label // ""' "$aspd_ns/service/config.json")"
+    aspd_supervisor="$(jq -r '.supervisor.label // .supervisor.unit // ""' "$aspd_ns/service/config.json")"
     aspd_now="$(aspd_probe)"
     aspd_current=0
     if [[ "$(jq -r '.reachable // false' <<<"$aspd_now")" == true &&
@@ -802,8 +830,11 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
     # supervisor.label, and `aspd-activate` is not proven to keep sole mode.
     # So there aspd is current when it serves the target, and any other sha
     # refuses instead of reinstalling (mable@hrc-runtime:hrcdev, 2026-11-17).
-    # The launchd job that serves aspd: raspd's own on a sole node.
+    # The job that owns the public socket: raspd on a fronted Linux node.
     aspd_serving_label="$aspd_label"
+    if [[ "$platform" == Linux ]]; then
+      aspd_serving_label="$(jq -r --arg direct "$aspd_label" '.frontDoor.label // $direct' "$aspd_ns/service/config.json")"
+    fi
     if [[ "$(jq -r '.frontDoor.sole // false' "$aspd_ns/service/config.json")" == true ]]; then
       aspd_serving_label="$(jq -r '.frontDoor.label // "com.praesidium.raspd"' "$aspd_ns/service/config.json")"
       if [[ "$(jq -r '.reachable // false' <<<"$aspd_now")" == true &&
@@ -888,9 +919,18 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
       sleep 3
     done
     [[ -n "$aspd_now" ]] || fail "HRC does not see aspd serving ${aspd_sha}: $(aspd_probe 1)"
-    aspd_job_pid="$(launchctl print "gui/$(id -u)/${aspd_serving_label}" 2>/dev/null |
-      awk '$1 == "pid" && $2 == "=" { print $3; exit }' || true)"
-    [[ -n "$aspd_job_pid" ]] || fail "aspd is serving but launchd job ${aspd_serving_label} owns no running pid"
+    if [[ "$platform" == Linux ]]; then
+      aspd_job_pid="$(systemctl --user show "$aspd_serving_label" -p MainPID --value)"
+      [[ "$aspd_job_pid" =~ ^[1-9][0-9]*$ ]] || fail "$aspd_serving_label owns no running pid"
+      aspd_socket="$(jq -er '.socketPath' "$aspd_ns/service/config.json")"
+      lsof -nP -a -p "$aspd_job_pid" -U -Fn |
+        awk -v name="n$aspd_socket" '$0 == name || index($0, name " ") == 1 { found = 1 } END { exit !found }' ||
+        fail "$aspd_serving_label (pid $aspd_job_pid) does not own $aspd_socket"
+    else
+      aspd_job_pid="$(launchctl print "gui/$(id -u)/${aspd_serving_label}" 2>/dev/null |
+        awk '$1 == "pid" && $2 == "=" { print $3; exit }' || true)"
+      [[ -n "$aspd_job_pid" ]] || fail "aspd is serving but launchd job ${aspd_serving_label} owns no running pid"
+    fi
     aspd_release="$(jq -r '.release.releaseId' <<<"$aspd_now")"
     echo "[aspd] ${aspd_serving_label} pid ${aspd_job_pid} serving ${aspd_release} (${aspd_sha})"
 
@@ -982,6 +1022,7 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
     # Standalone readback remains read-only.
     ssh -o BatchMode=yes -o ConnectTimeout=10 '{{ ssh-target }}' bash -s <<'RETIRE'
     set -euo pipefail
+    [[ "$(uname -s)" == Darwin ]] || exit 0
     cd "$HOME/praesidium/hrc-runtime"
     bash scripts/retire-nightly-prune.sh
     RETIRE
@@ -1047,42 +1088,49 @@ _node-readback ssh-target expected-node target-sha aspd-sha aspd-release publica
       fail 'post-restart status did not report a logical node ID'
     [[ "$actual_node" == "$expected_node" ]] ||
       fail "post-restart logical node changed to $actual_node"
-    supervisor_plist="$HOME/Library/LaunchAgents/com.praesidium.hrc-server.plist"
-    [[ -f "$supervisor_plist" ]] || fail "no hrc-server LaunchAgent declared at ${supervisor_plist}"
     binary_path="$(jq -er '.binaryPath' <<<"$status_after")" ||
       fail 'post-restart status did not report binaryPath'
-    # The owner kind comes from the installed plist; the running binary must agree
-    # with it, or launchd still holds a definition the plist no longer declares.
-    if plutil -extract ProgramArguments json -o - "$supervisor_plist" | jq -e 'any(.[]; endswith("/rusthrc"))' >/dev/null; then
+    owner_root="$HOME/praesidium/var/hrc-owner"
+    if [[ "$(uname -s)" == Linux ]]; then
       owner=rusthrc
-      # T-11893: the owner runs a staged copy of an atomic release that only
-      # stage's own retention prunes. T-12224: it execs the fixed signed copy
-      # bin/rusthrc; a plist not yet refreshed (just refresh-owner-exe) still execs
-      # the release link.
-      owner_root="$HOME/praesidium/var/hrc-owner"
-      plist_exe="$(plutil -extract ProgramArguments json -o - "$supervisor_plist" | jq -r 'map(select(endswith("/rusthrc")))[0]')"
-      case "$plist_exe" in
-        "$owner_root/bin/rusthrc")
-          [[ -f "$plist_exe" && ! -L "$plist_exe" ]] || fail "$plist_exe is not a regular file"
-          echo "[hrc] owner exe $plist_exe: $(codesign -dr - "$plist_exe" 2>/dev/null | sed -n 's/^#* *designated => //p')"
-          ;;
-        "$owner_root/hrc-runtime-current/bin/rusthrc")
-          echo "[hrc] NOTE: the owner plist still execs the release link $plist_exe; a new macOS TCC identity every release until: just refresh-owner-exe ${expected_node}"
-          ;;
-        *) fail "the owner plist execs $plist_exe, not a staged owner exe" ;;
-      esac
-      [[ "$binary_path" == "$plist_exe" ]] ||
-        fail "the plist declares the rusthrc owner $plist_exe but the daemon runs $binary_path"
-      release_root="$(jq -er '.release.releasePath' <<<"$status_after")" ||
-        fail 'post-restart status did not report release.releasePath'
-      [[ "$release_root" == "$owner_root/hrc-runtime-releases/release-"* ]] ||
-        fail "release.releasePath is not a staged owner release: $release_root"
-      [[ "$(jq -r '.release.releaseId // ""' <<<"$status_after")" == "${release_root##*/}" ]] ||
-        fail "release.releaseId does not name ${release_root##*/}"
+      owner_exe="$(readlink -f "$owner_root/hrc-runtime-current/bin/rusthrc")"
+      [[ -x "$owner_exe" && "$binary_path" == "$owner_exe" ]] ||
+        fail "systemd owner release resolves to $owner_exe but the daemon runs $binary_path"
     else
-      # A release has carried no Bun daemon since T-13157; only rusthrc can own.
-      fail "the supervisor plist does not exec rusthrc: $(plutil -extract ProgramArguments json -o - "$supervisor_plist")"
+      supervisor_plist="$HOME/Library/LaunchAgents/com.praesidium.hrc-server.plist"
+      [[ -f "$supervisor_plist" ]] || fail "no hrc-server LaunchAgent declared at ${supervisor_plist}"
+      # The owner kind comes from the installed plist; the running binary must agree
+      # with it, or launchd still holds a definition the plist no longer declares.
+      if plutil -extract ProgramArguments json -o - "$supervisor_plist" | jq -e 'any(.[]; endswith("/rusthrc"))' >/dev/null; then
+        owner=rusthrc
+        # T-11893: the owner runs a staged copy of an atomic release that only
+        # stage's own retention prunes. T-12224: it execs the fixed signed copy
+        # bin/rusthrc; a plist not yet refreshed (just refresh-owner-exe) still execs
+        # the release link.
+        plist_exe="$(plutil -extract ProgramArguments json -o - "$supervisor_plist" | jq -r 'map(select(endswith("/rusthrc")))[0]')"
+        case "$plist_exe" in
+          "$owner_root/bin/rusthrc")
+            [[ -f "$plist_exe" && ! -L "$plist_exe" ]] || fail "$plist_exe is not a regular file"
+            echo "[hrc] owner exe $plist_exe: $(codesign -dr - "$plist_exe" 2>/dev/null | sed -n 's/^#* *designated => //p')"
+            ;;
+          "$owner_root/hrc-runtime-current/bin/rusthrc")
+            echo "[hrc] NOTE: the owner plist still execs the release link $plist_exe; a new macOS TCC identity every release until: just refresh-owner-exe ${expected_node}"
+            ;;
+          *) fail "the owner plist execs $plist_exe, not a staged owner exe" ;;
+        esac
+        [[ "$binary_path" == "$plist_exe" ]] ||
+          fail "the plist declares the rusthrc owner $plist_exe but the daemon runs $binary_path"
+      else
+        # A release has carried no Bun daemon since T-13157; only rusthrc can own.
+        fail "the supervisor plist does not exec rusthrc: $(plutil -extract ProgramArguments json -o - "$supervisor_plist")"
+      fi
     fi
+    release_root="$(jq -er '.release.releasePath' <<<"$status_after")" ||
+      fail 'post-restart status did not report release.releasePath'
+    [[ "$release_root" == "$owner_root/hrc-runtime-releases/release-"* ]] ||
+      fail "release.releasePath is not a staged owner release: $release_root"
+    [[ "$(jq -r '.release.releaseId // ""' <<<"$status_after")" == "${release_root##*/}" ]] ||
+      fail "release.releaseId does not name ${release_root##*/}"
 
     # Release IDENTITY, not just release shape. Everything above proves a healthy
     # daemon is running some atomic release; a restart onto a stale one looks
@@ -1113,33 +1161,43 @@ _node-readback ssh-target expected-node target-sha aspd-sha aspd-release publica
     # canonical wrkq endpoint and no aspd socket, so cold summonses to the node are
     # never seated and nothing local says why (T-07957). Assert the process, not
     # the mechanism.
-    supervisor_target="gui/$(id -u)/com.praesidium.hrc-server"
     server_pid="$(jq -er '.pid' <<<"$status_after")" ||
       fail 'post-restart status did not report a daemon pid'
-    job_pid="$(launchctl print "$supervisor_target" 2>/dev/null |
-      awk '$1 == "pid" && $2 == "=" { print $3; exit }' || true)"
-    if [[ "$job_pid" != "$server_pid" ]]; then
-      launchctl print "$supervisor_target" 2>/dev/null |
-        awk '$1 == "state" || $1 == "pid" || $1 == "runs" { print "  " $0 }' >&2
-      fail "${supervisor_target} does not own the daemon serving this node (pid ${server_pid}); it is unsupervised, or a second supervisor holds the socket. Repair: hrc server stop, then bootstrap the node's own job"
+    if [[ "$(uname -s)" == Linux ]]; then
+      supervisor_target=praesidium-hrc.service
+      [[ "$(systemctl --user show "$supervisor_target" -p MainPID --value)" == "$server_pid" ]] ||
+        fail "$supervisor_target does not own the answering daemon (pid $server_pid)"
+      tr '\0' '\n' < "/proc/$server_pid/environ" | grep -Fx 'HRC_SYSTEMD_MANAGED=1' >/dev/null ||
+        fail "daemon pid $server_pid lacks the systemd owner environment"
+      owner_log="$(bash scripts/hrc-owner.sh log-path)"
+      echo "[hrc] $supervisor_target owns pid $server_pid running $deployed_sha"
+    else
+      supervisor_target="gui/$(id -u)/com.praesidium.hrc-server"
+      job_pid="$(launchctl print "$supervisor_target" 2>/dev/null |
+        awk '$1 == "pid" && $2 == "=" { print $3; exit }' || true)"
+      if [[ "$job_pid" != "$server_pid" ]]; then
+        launchctl print "$supervisor_target" 2>/dev/null |
+          awk '$1 == "state" || $1 == "pid" || $1 == "runs" { print "  " $0 }' >&2
+        fail "${supervisor_target} does not own the daemon serving this node (pid ${server_pid}); it is unsupervised, or a second supervisor holds the socket. Repair: hrc server stop, then bootstrap the node's own job"
+      fi
+      # Ownership is not the environment. `ps eww` prints the process environment
+      # as inherited, which is the only place the plist's keys are observable on
+      # the running daemon.
+      daemon_env="$(ps eww -p "$server_pid" -o command= | tr ' ' '\n')" ||
+        fail "could not read the environment of daemon pid ${server_pid}"
+      while read -r key; do
+        [[ -n "$key" ]] || continue
+        grep -q "^${key}=" <<<"$daemon_env" ||
+          fail "daemon pid ${server_pid} is missing ${key}, which ${supervisor_plist} declares; it is not running with its supervisor's environment"
+      done < <(plutil -extract EnvironmentVariables json -o - "$supervisor_plist" 2>/dev/null |
+        jq -r 'keys[] | select(startswith("HRC_"))')
+      echo "[hrc] ${supervisor_target} owns pid ${server_pid} (${owner}) running ${deployed_sha} with the plist environment"
+      owner_log="$(plutil -extract StandardOutPath raw -o - "$supervisor_plist")"
     fi
-    # Ownership is not the environment. `ps eww` prints the process environment
-    # as inherited, which is the only place the plist's keys are observable on
-    # the running daemon.
-    daemon_env="$(ps eww -p "$server_pid" -o command= | tr ' ' '\n')" ||
-      fail "could not read the environment of daemon pid ${server_pid}"
-    while read -r key; do
-      [[ -n "$key" ]] || continue
-      grep -q "^${key}=" <<<"$daemon_env" ||
-        fail "daemon pid ${server_pid} is missing ${key}, which ${supervisor_plist} declares; it is not running with its supervisor's environment"
-    done < <(plutil -extract EnvironmentVariables json -o - "$supervisor_plist" 2>/dev/null |
-      jq -r 'keys[] | select(startswith("HRC_"))')
-    echo "[hrc] ${supervisor_target} owns pid ${server_pid} (${owner}) running ${deployed_sha} with the plist environment"
 
     # Brokers reattached: this boot's broker.warmup.complete, read from the log the
     # plist names (rusthrc-owner.log for a rusthrc owner), with attached == total.
     # Warmup finishes after health, so wait for it.
-    owner_log="$(plutil -extract StandardOutPath raw -o - "$supervisor_plist")"
     started="$(jq -er '.release.processStartedAt' <<<"$status_after")" ||
       fail 'post-restart status did not report release.processStartedAt'
     warmup=""
@@ -1168,16 +1226,18 @@ _node-readback ssh-target expected-node target-sha aspd-sha aspd-release publica
       sleep 3
     done
     [[ -n "$warmup" ]] || fail "no broker.warmup.complete since ${started}; searched: ${owner_logs[*]}"
-    [[ "$(jq -r '.attached == .total' <<<"$warmup")" == true ]] ||
+    jq -e '(.attached | type) == "number" and (.total | type) == "number" and .attached == .total' <<<"$warmup" >/dev/null ||
       fail "brokers did not all reattach: ${warmup}; searched: ${owner_logs[*]}"
     echo "[hrc] brokers reattached: $(jq -c '{total, attached}' <<<"$warmup") (searched: ${owner_logs[*]})"
     # A launchd bootout SIGKILLs the job ExitTimeOut seconds after SIGTERM, and the
     # default is ~5s (measured 4.6s, T-09760) — shorter than the daemon's own 30s
     # stop deadline, so a slow graceful stop dies mid-teardown with no record and
     # the successor logs server.previous_exit_unattributed. Loud, not fatal. Repair, then bootout/bootstrap the job.
-    exit_timeout="$(plutil -extract ExitTimeOut raw -o - "$supervisor_plist" 2>/dev/null || echo 0)"
-    if (( exit_timeout <= 30 )); then
-      echo "[hrc] WARNING: ${supervisor_plist} ExitTimeOut=${exit_timeout} (default ~5s) is not above the daemon's 30s stop deadline; a launchd bootout will SIGKILL a graceful stop. Repair: hand-add <key>ExitTimeOut</key><integer>45</integer> to ${supervisor_plist} (not plutil/PlistBuddy: a canonical rewrite disturbs BTM attribution), then launchctl bootout ${supervisor_target} && launchctl bootstrap ${supervisor_target%/*} ${supervisor_plist}" >&2
+    if [[ -n "${supervisor_plist:-}" ]]; then
+      exit_timeout="$(plutil -extract ExitTimeOut raw -o - "$supervisor_plist" 2>/dev/null || echo 0)"
+      if (( exit_timeout <= 30 )); then
+        echo "[hrc] WARNING: ${supervisor_plist} ExitTimeOut=${exit_timeout} (default ~5s) is not above the daemon's 30s stop deadline; a launchd bootout will SIGKILL a graceful stop. Repair: hand-add <key>ExitTimeOut</key><integer>45</integer> to ${supervisor_plist} (not plutil/PlistBuddy: a canonical rewrite disturbs BTM attribution), then launchctl bootout ${supervisor_target} && launchctl bootstrap ${supervisor_target%/*} ${supervisor_plist}" >&2
+      fi
     fi
 
     # The mail injector is not installed here or anywhere: the kernel's

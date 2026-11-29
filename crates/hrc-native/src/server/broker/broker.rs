@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -917,8 +918,31 @@ fn preparation(
     Ok(record)
 }
 
+pub(super) fn seat_command(program: impl AsRef<OsStr>, scope: &str) -> Command {
+    if !super::lifecycle::actuation::systemd_managed() {
+        return Command::new(program);
+    }
+    // Detaching with setsid leaves descendants in the service cgroup. Put
+    // the seat in its own scope before it can start the supervisor or broker.
+    let mut command = Command::new("systemd-run");
+    command
+        .args(["--user", "--scope", "--quiet", "--collect"])
+        .arg(format!("--unit={scope}"))
+        .arg("--")
+        .arg(program);
+    command
+}
+
 async fn tmux(socket: &str, args: &[&str]) -> Result<String> {
-    let output = Command::new("tmux")
+    let mut command = if args.first() == Some(&"new-session") {
+        seat_command(
+            "tmux",
+            &format!("hrc-tmux-{}", compile::digest(socket.as_bytes())),
+        )
+    } else {
+        Command::new("tmux")
+    };
+    let output = command
         .args(["-S", socket])
         .args(args)
         .env("PRAESIDIUM_CALLER", "rusthrc")

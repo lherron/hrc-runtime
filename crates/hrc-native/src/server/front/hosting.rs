@@ -191,7 +191,7 @@ async fn bind_main_socket(
     Ok((owner, listener, term, int))
 }
 
-pub async fn serve(role: Role) -> Result<()> {
+pub async fn serve(role: Role) -> Result<i32> {
     let boot_started = Instant::now();
     install_panic_hook();
     raise_open_file_limit();
@@ -386,10 +386,15 @@ pub async fn serve(role: Role) -> Result<()> {
             .unwrap()
             .as_ref()
             .is_some_and(|a| a["grant"]["action"] == "restart");
-    if restart && lifecycle::actuation::job_label().is_none() {
-        lifecycle::actuation::successor(&final_owner)?;
+    if restart {
+        if lifecycle::actuation::systemd_managed() {
+            return Ok(lifecycle::actuation::SYSTEMD_RESTART_STATUS);
+        }
+        if lifecycle::actuation::job_label().is_none() {
+            lifecycle::actuation::successor(&final_owner)?;
+        }
     }
-    Ok(())
+    Ok(0)
 }
 async fn shutdown(term: &mut Signal, int: &mut Signal) -> String {
     tokio::select! { _ = int.recv()=>"SIGINT".into(), _ = term.recv()=>"SIGTERM".into() }

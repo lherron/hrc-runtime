@@ -9,6 +9,15 @@ use std::{
     sync::atomic::Ordering,
 };
 
+/// The systemd unit treats this completed shutdown as a successful restart.
+pub const SYSTEMD_RESTART_STATUS: i32 = 75;
+
+pub fn systemd_managed() -> bool {
+    cfg!(target_os = "linux")
+        && env::var_os("INVOCATION_ID").is_some()
+        && env::var_os("HRC_SYSTEMD_MANAGED").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 pub fn job_label() -> Option<String> {
     let label =
         env::var("HRC_LAUNCHD_LABEL").unwrap_or_else(|_| "com.praesidium.hrc-server".into());

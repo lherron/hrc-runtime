@@ -1,0 +1,25 @@
+[Unit]
+Description=Praesidium HRC native owner
+Wants=praesidium-aspd.service
+After=praesidium-aspd.service
+
+[Service]
+Type=exec
+Environment=HRC_SYSTEMD_MANAGED=1
+Environment=HRC_RUNTIME_DIR=%h/praesidium/var/run/hrc
+Environment=HRC_STATE_DIR=%h/praesidium/var/state/hrc
+Environment=HRC_ASPD_SOCKET=%h/praesidium/var/aspd/run/aspd.sock
+Environment=PATH=%h/.bun/bin:%h/.cargo/bin:%h/.local/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-%h/praesidium/var/config/hrc/owner.env
+WorkingDirectory=%h/praesidium/hrc-runtime
+ExecStart=%h/praesidium/var/hrc-owner/hrc-runtime-current/bin/rusthrc server serve
+Restart=on-failure
+SuccessExitStatus=75
+RestartForceExitStatus=75
+RestartSec=3s
+TimeoutStopSec=45s
+StandardOutput=append:%h/praesidium/var/logs/hrc-runtime/rusthrc-owner.log
+StandardError=inherit
+
+[Install]
+WantedBy=default.target

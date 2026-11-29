@@ -13,7 +13,6 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
-    process::Command,
 };
 
 pub const SUBSTRATE: &str = "leased-hrcpty";
@@ -156,7 +155,7 @@ pub async fn serve(
     let log_path = log_dir.join(format!("{runtime_id}.log"));
     let bin = supervisor_binary();
     let (cols, rows) = INITIAL_SIZE;
-    let mut command = Command::new(&bin);
+    let mut command = super::broker::seat_command(&bin, &format!("hrc-pty-{runtime_id}"));
     command
         .arg("serve")
         .arg("--socket")

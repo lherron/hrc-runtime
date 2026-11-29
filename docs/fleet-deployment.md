@@ -110,6 +110,37 @@ install` / `build-asp-release` mints its own timestamped version or release ID
 from the same commit. ASP *package* parity inside HRC follows from bun.lock at the
 hrc target commit; the aspd *service* is a separate target.
 
+### Delta on Linux
+
+Delta is a consumer node. Its ASP and HRC releases build on x86_64 Linux from
+pinned source commits. Install the normal Rust and Bun toolchain, `just`,
+`zsh`, `tmux`, `lsof`, and Zig 0.17. The Linux HRC install builds
+libghostty-vt from the commit in `crates/hrc-pty/GHOSTTY_COMMIT` using
+`~/praesidium/scriptable-ghostty`. The Darwin release keeps its vendored archive.
+
+The ASP systemd unit is `praesidium-aspd.service`; a fronted deployment also
+has its own raspd unit. Stage the HRC unit from the canonical checkout with
+`just install-systemd-owner` and stage the first installed release with
+`bash scripts/hrc-owner.sh stage --initial --expect-commit <sha>`. Linux runs
+the immutable release directly through `hrc-runtime-current`. The unit reads
+additional node-local settings from `~/praesidium/var/config/hrc/owner.env`
+and uses the canonical HRC state and runtime roots. Mable configures
+federation and enables the user units and lingering for the live activation.
+The kernel binary, modules and unit are installed by the praesidium-kernel
+recipes.
+
+The lifecycle door authorizes HRC stop and restart as on Darwin. On Linux,
+systemd restarts the owner after a completed restart and leaves it down after
+a completed stop. Each hrc-pty supervisor or dedicated tmux server starts in
+a separate user scope so the seat can survive owner replacement. Prove both
+hosting paths across a granted restart in isolated state before enrolling the
+node. After enrollment, a fresh Delta-pinned seat must answer room mail using
+the shared registry, and the user services must return after reboot.
+
+`just deploy-delta` promotes an already healthy Delta node and proves the
+systemd-owned process, running source commits, and broker reattachment.
+`just fleet-status` shows Delta in the normal parity table.
+
 Guards, all checked before anything moves (the agent-spaces checkout never moves —
 aspd builds in a throwaway worktree at the exact target, so another agent's branch
 there neither blocks nor is disturbed by a deploy; its target is still

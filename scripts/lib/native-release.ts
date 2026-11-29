@@ -75,6 +75,11 @@ async function buildReleaseBinary(
     crate,
   ]
   const env = { ...process.env, CARGO_TARGET_DIR: targetDir }
+  if (process.platform === 'linux' && crate === 'hrc-pty') {
+    // The checked-in Ghostty archive is Mach-O. The Linux release builds the
+    // same pinned sources with the node's Zig toolchain.
+    Object.assign(env, { HRC_PTY_BUILD_VT: '1' })
+  }
   if (process.platform !== 'darwin' || process.arch !== 'arm64') {
     await run('cargo', cargo, releasePath, env)
     return join(targetDir, 'release', binary)
