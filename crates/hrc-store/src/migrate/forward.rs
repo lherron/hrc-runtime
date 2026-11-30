@@ -246,3 +246,44 @@ CREATE VIEW session_index_projection_source AS
     )?;
     Ok(())
 }
+
+/// A `runtime.detached` row is HRC's bookkeeping, not agent activity. Startup
+/// detaches every externally owned participant (`startup_no_attachment`)
+/// before it reattaches, so each HRC restart stamped every open Codex-desktop
+/// tab "now" in `session_index` (T-14908). The trigger now skips that kind, and
+/// rows whose `last_activity_at` came from a detach take their latest other
+/// event's time instead.
+pub fn m0140_session_index_ignores_detach_activity(conn: &Connection) -> anyhow::Result<()> {
+    conn.execute_batch(
+        "DROP TRIGGER session_index_hrc_event_insert;
+CREATE TRIGGER session_index_hrc_event_insert
+      AFTER INSERT ON hrc_events
+      WHEN NEW.event_kind != 'runtime.detached'
+      BEGIN
+        UPDATE session_index
+        SET last_activity_at = max(last_activity_at, NEW.ts)
+        WHERE host_session_id = NEW.host_session_id AND generation = NEW.generation;
+      END;
+        UPDATE session_index
+        SET last_activity_at = (
+          SELECT MAX(e.ts) FROM hrc_events e
+          WHERE e.host_session_id = session_index.host_session_id
+            AND e.generation = session_index.generation
+            AND e.event_kind != 'runtime.detached'
+        )
+        WHERE EXISTS (
+          SELECT 1 FROM hrc_events d
+          WHERE d.event_kind = 'runtime.detached'
+            AND d.host_session_id = session_index.host_session_id
+            AND d.generation = session_index.generation
+            AND d.ts = session_index.last_activity_at
+        )
+        AND EXISTS (
+          SELECT 1 FROM hrc_events o
+          WHERE o.host_session_id = session_index.host_session_id
+            AND o.generation = session_index.generation
+            AND o.event_kind != 'runtime.detached'
+        );",
+    )?;
+    Ok(())
+}
