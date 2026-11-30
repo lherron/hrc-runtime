@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Order "code" (default) deploys svc, max3, hrcdev. Order "migration", for a
-# release that carries a store migration, deploys hrcdev, svc, max3 and runs
-# schema-compare.py against each node's store before moving to the next.
+# Order "code" (default) deploys svc, max3, hrcdev, delta. Order "migration",
+# for a release that carries a store migration, deploys hrcdev, svc, max3, delta
+# and runs schema-compare.py against each node's store before moving to the next.
 # This runs under macOS /bin/bash 3.2: no ${x^^}, no associative arrays.
 set -euo pipefail
 
@@ -71,6 +71,9 @@ ssh_target() { case "$1" in svc) echo mini ;; *) echo "$1" ;; esac; }
 compare_schema() {
   local node="$1" target store='$HOME/praesidium/var/state/hrc/state.sqlite' bin='$HOME/praesidium/var/hrc-owner/bin/rusthrc'
   target="$(ssh_target "$node")"
+  if [[ "$node" == delta ]]; then
+    bin='$HOME/praesidium/var/hrc-owner/hrc-runtime-current/bin/rusthrc'
+  fi
   if [[ "$node" == max3 ]]; then
     python3 "$schema_compare" "$HOME/praesidium/var/state/hrc/state.sqlite" --rusthrc "$HOME/praesidium/var/hrc-owner/bin/rusthrc"
   else
@@ -103,9 +106,9 @@ deploy_node() {
 }
 
 if [[ "$order" == migration ]]; then
-  nodes=(hrcdev svc max3)
+  nodes=(hrcdev svc max3 delta)
 else
-  nodes=(svc max3 hrcdev)
+  nodes=(svc max3 hrcdev delta)
 fi
 # No load wait before hrcdev: the post-reboot ramp rule was retired (T-12832).
 for node in "${nodes[@]}"; do deploy_node "$node"; done

@@ -105,9 +105,9 @@ candidate must leave `current` unchanged. A local install does not activate
 the daemon.
 
 For fleet changes follow [fleet-deployment.md](https://github.com/lherron/hrc-runtime/blob/main/docs/fleet-deployment.md):
-`just deploy-max3` advances and publishes max3 first; `just deploy-svc` and
-`just deploy-hrcdev` consume `@max3` without publication. `just deploy-fleet`
-resolves targets from what max3 is running. Use `just fleet-status` for the
+`just deploy-max3` advances and publishes max3 first. `just deploy-svc`,
+`just deploy-hrcdev`, and `just deploy-delta` consume `@max3` without publication.
+`just deploy-fleet` resolves targets from what max3 is running. Use `just fleet-status` for the
 HRC, aspd, and kernel readbacks. Parity means matching source commits, not
 per-node set versions.
 

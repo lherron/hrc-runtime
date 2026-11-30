@@ -6,15 +6,15 @@ Moved from the root `AGENTS.md`. The authoritative build/deploy digest is
 `~/praesidium/build_deploy_guide.md`; daemon operation is in
 [operations-runbook.md](operations-runbook.md).
 
-Three logical nodes, each with its own checkouts, releases, and daemons: **svc**
-on `mini` (user `lherron`), **max3** a separate workstation, and **hrcdev** a Tart
-guest VM hosted on max3. (lab was retired 2026-09-22 and is no longer a deploy
-target.) One recipe per node — `just deploy-svc`, `deploy-max3`, `deploy-hrcdev`
-— plus `just fleet-status` for a read-only parity table and `just deploy-fleet`
-to bring svc and hrcdev to the builds max3 is running, in a single pass.
+Four logical nodes have their own checkouts, releases, and daemons. **svc** runs
+on `mini` (user `lherron`), **max3** is a separate workstation, **hrcdev** is a
+Tart guest VM hosted on max3, and **delta** is an x86_64 Linux workstation.
+Use `just deploy-svc`, `deploy-max3`, `deploy-hrcdev`, or `deploy-delta` to
+target one node. Use `just fleet-status` for a read-only parity table and
+`just deploy-fleet` to bring svc, hrcdev, and Delta to the builds max3 is running.
 
-**A node is two processes that a deploy installs, in dependency order**, each under its own
-gui LaunchAgent and each with its own target:
+**The deploy installs aspd and HRC in dependency order**, each with its own
+release target. Darwin uses the LaunchAgents below. Delta uses systemd user units.
 
 | order | process | source | launchd label | proven by |
 |---|---|---|---|---|
@@ -43,26 +43,29 @@ live probe (`DOWN` when unreachable). The `INJECTOR` column is gone: ACP stopped
 the mail injector on every node on 2026-11-12 and read `absent` on each.
 
 **Targets are parameters, and `@max3` is the interesting default.**
-`deploy-svc` / `deploy-hrcdev` default every target to `@max3`: what max3 is
-*running right now* — hrc `.release.hrcBuild.sourceCommit`, aspd
+`deploy-svc`, `deploy-hrcdev`, and `deploy-delta` default every target to
+`@max3`, the builds max3 is *running right now*. HRC
+`.release.hrcBuild.sourceCommit` and aspd
 `.api.aspd.release.sourceCommit` — read on the driver and handed to the node as
 literals. `deploy-max3` defaults to `origin/main` (both repos). Any ref works:
 `just deploy-svc origin/main origin/main`. `deploy-fleet` resolves `@max3` **once** and passes the literals to every
 node. Letting each node resolve it would race a concurrent max3 install. It
 runs max3 first, which re-proves max3's running target and publishes it, and
-then svc and hrcdev. To move the fleet forward, bring max3 to latest first
+then svc, hrcdev, and Delta. To move the fleet forward, bring max3 to latest first
 (`deploy-max3`), then run `deploy-fleet`.
 
-`just deploy-chain <full HRC SHA> [<satellite ASP SHA>|current]` waits for the
-SHA's green post-push verify, then deploys svc, max3, and hrcdev with force
+`just deploy-chain <full HRC SHA> [<satellite ASP SHA>|current] [code|migration]` waits for the
+SHA's green post-push verify, then deploys svc, max3, hrcdev, and Delta with force
 restarts. The default `current` resolves each satellite's ASP target just before
 its deploy. The driver prints its per-run log directory under `$SCRATCH` or
-`~/praesidium/var/scratch/hrc-runtime/primary/`. For a store migration, start
-with hrcdev and compare the schema after each node before advancing.
+`~/praesidium/var/scratch/hrc-runtime/primary/`. For a store migration, pass
+`migration` to deploy hrcdev, svc, max3, and Delta in that order and compare
+each node's schema before advancing. Delta's comparison uses the staged
+systemd release at `hrc-runtime-current/bin/rusthrc`.
 
 **Only max3 publishes.** `deploy-max3`, and the max3 leg of `deploy-fleet`,
 publish the selected release to the fleet registry after the restart readback
-(`just _publish-selected-release`). The svc and hrcdev legs are `no-publish`.
+(`just _publish-selected-release`). The svc, hrcdev, and Delta legs are `no-publish`.
 The recipe refuses canonical publication from any node other than max3.
 
 Deployment preflight status reads retry up to five times, three seconds apart,
@@ -174,8 +177,8 @@ restart. `fleet-status` prints `BUN-LAYOUT`, which reads `canonical` or names th
 stray copy or plist. Bump bun fleet-wide in one pass (same version and revision
 on every node, `bun --revision`), never with a node-local `bun upgrade`.
 
-**Supervisors.** Every node runs its three processes as console user `lherron`
-under **gui LaunchAgents** in `gui/<uid>`. `hrc server stop|restart` is a thin
+**Supervisors.** Darwin nodes run as console user `lherron` under
+**gui LaunchAgents** in `gui/<uid>`. `hrc server stop|restart` is a thin
 client of the daemon's lifecycle endpoint: the daemon decides authority from
 the credential it minted, and the CLI never signals or kickstarts a running
 daemon (T-09861). Changing plist env = edit `EnvironmentVariables`
@@ -211,8 +214,8 @@ The `hrc` and `rusthrc` commands both select the installed native CLI.
 resolve to the current installed binary; `bun`, `foreign`, or `missing` is drift.
 Deploy readback refuses drift before checking daemon health.
 
-A node's HRC owner is the native rusthrc owner (T-11893; every node since
-2026-10-26, forward-fix only) under the label `com.praesidium.hrc-server`;
+A node's HRC owner is native rusthrc (T-11893). On Darwin it runs under the
+label `com.praesidium.hrc-server`;
 `scripts/hrc-owner.sh kind` checks the installed plist and the `OWNER` column
 of `just fleet-status` reads the running binary. The one-time Bun-to-rusthrc
 switch (`just switch-owner-rusthrc`) was deleted in T-13056. A

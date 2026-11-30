@@ -346,9 +346,9 @@ deploy-hrcdev ref="@max3" aspd="@max3" restart="wait":
 deploy-delta ref="@max3" aspd="@max3" restart="wait":
     @just _deploy-node "delta" "delta" "{{ ref }}" "{{ aspd }}" "{{ restart }}" "no-publish"
 
-# order=migration (a release with a store migration): hrcdev, svc, max3, schema-compare after each.
+# order=migration: hrcdev, svc, max3, delta, with schema comparison after each.
 
-# Wait for post-push verify, then deploy the HRC SHA to svc, max3, and hrcdev.
+# Wait for post-push verify, then deploy the HRC SHA to svc, max3, hrcdev, and Delta.
 [positional-arguments]
 deploy-chain sha aspd="current" order="code":
     @bash scripts/deploy-chain.sh "$1" "$2" "$3"
@@ -357,7 +357,7 @@ deploy-chain sha aspd="current" order="code":
 # each node resolve `@max3` for itself would race a concurrent max3 install and
 # could leave nodes on different builds while reporting success.
 
-# Bring svc and hrcdev to the hrc and aspd builds max3 is running
+# Bring svc, hrcdev, and Delta to the HRC and aspd builds max3 is running
 deploy-fleet restart="wait":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -366,10 +366,11 @@ deploy-fleet restart="wait":
     echo "[fleet] targets from max3: hrc ${hrc_sha} aspd ${aspd_sha}"
     # This deliberately goes through the max3 fast path. It proves the exact
     # running target has been selected, restarted/read back, and published
-    # before either consumer node begins deployment.
+    # before any consumer node begins deployment.
     just _deploy-node "max3" "max3" "$hrc_sha" "$aspd_sha" "{{ restart }}" "publish"
     just _deploy-node "mini" "svc" "$hrc_sha" "$aspd_sha" "{{ restart }}" "no-publish"
     just _deploy-node "hrcdev" "hrcdev" "$hrc_sha" "$aspd_sha" "{{ restart }}" "no-publish"
+    just _deploy-node "delta" "delta" "$hrc_sha" "$aspd_sha" "{{ restart }}" "no-publish"
     just fleet-status
 
 # T-12224: a rusthrc owner plist that still execs the release link
