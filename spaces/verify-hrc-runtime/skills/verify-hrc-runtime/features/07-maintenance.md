@@ -21,18 +21,19 @@ retention: `broker/ledger_prune.rs`, `broker/ledger_prune/retention.rs` and
   non-dry `reconcile-active` settles dead-broker submissions on its own read connection (`broker.submission.settled`,
   e8adf1dd); a dry-run shows neither (source-only, 2026-11-23; this skill never `--yes`es live).
   Bun only: the accepted-never-started settlement (`unstarted_submission_settled` rows, ed974915) is "not yet
-  native" (`crates/hrc-native/src/server/broker/reconcile.rs#once`).
+  native" (the module doc at `crates/hrc-native/src/server/broker/reconcile.rs:5-6`).
 - `~/.bun/bin/hrc admin metrics report [--since D] [--json]`: `commands`, `counters`, `routes`, `slowest`, `largest`,
   `launch`, `diagnostics`, `uncorrelatedServerCount`. Since fda12fed it reads every dated
-  `<writer>-YYYY-MM-DD.ndjson` file (`cli`, `rusthrc-server`, `script`, `server`) and counts the `rusthrc` bin:
+  `<writer>-YYYY-MM-DD.ndjson` file (`cli`, `rusthrc-server`, `script`; the Bun `server` files have aged out, 15/16/15
+  day files on 2026-11-30) and counts the `rusthrc` bin:
   `--since 1h` scanned 3 files and listed 40 `rusthrc …` command rows (2026-11-16; `crates/hrc-cli/src/admin/metrics_report/mod.rs#file_could_contain_window`).
   The daemon deletes every writer's day files older than 14 d (`crates/hrc-native/src/server/front/accounting.rs#Writer.flush`).
 - `~/.bun/bin/hrc admin metrics routes [--since D] [--by route|client|route,client] [--listener main|ingest|peer|registry]
-  [--idle] [--json]` (T-11541): read-only rollup of `server-*.ndjson` request records (`count`, `records`,
+  [--idle] [--json]` (T-11541): read-only rollup of server request records (`count`, `records`,
   `errors`, `errorRate`, `ms.p50|p95|max`, `firstSeen`/`lastSeen`; `client` is the User-Agent `<name>/<version>`).
   It reads the native `rusthrc-server-<day>.ndjson` files since fda12fed (T-12304, completed): `--since 1h --by
   client` gave 11 rows from 8316 records, `praesidium-kernel/0.1.0` first with `count` 19185 over `records` 4346
-  (2026-11-16). Server records are sampled, so `count` (weighted) exceeds `records` (lines); read `diagnostics
+  (2026-11-16; 5666 records from 3 files, `praesidium-kernel/0.1.0` 10319 over 3080 on 2026-11-30). Server records are sampled, so `count` (weighted) exceeds `records` (lines); read `diagnostics
   {filesScanned, recordsScanned}` before trusting an empty answer (it was blind on native, 0 rows, through 2026-11-09). `--since` defaults to 7d; `suppressedPoll` is gone from the
   rows and `--idle` (06521944; 0 occurrences, 2026-11-09).
 - L3 request line: every listener writes one `component: http`, `event: http.request` line per request with
@@ -42,7 +43,9 @@ retention: `broker/ledger_prune.rs`, `broker/ledger_prune/retention.rs` and
   (0 live `unmatched`; only unserved routes log it). On live
   it lands in `var/logs/hrc-runtime/rusthrc-owner.log` (`hrc-server.log` is the frozen Bun log), on a scratch in
   `serve.log` (148 `servedBy: "native"` lines, 2026-11-02, T-12291). All completed non-stream
-  requests write a line; streams log open/close.
+  requests write a line, and since cfa24abd so does one the client abandoned (status 499, `code:
+  client_cancelled`); a slow or cut-short body adds `http.response.slow`; `POST /v1/turns` lines carry
+  `turnTiming` (features 1, 3, 4); streams log open/close.
   `grep '"event":"http.request"' ~/praesidium/var/logs/hrc-runtime/rusthrc-owner.log | tail`
 - `~/.bun/bin/hrc runtime sweep [--dry-run|--yes] [--older-than D] [--json]`: liveness-gates aged ready/busy runtimes
   (summary `matched`, `stale`, `terminated`, `skipped`, `errors`). `~/.bun/bin/hrc runtime prune [--dry-run|--yes]
@@ -54,7 +57,11 @@ retention: `broker/ledger_prune.rs`, `broker/ledger_prune/retention.rs` and
   without `--dry-run` or `--yes` refuses "runtime prune requires --yes to mutate when stdout is not a TTY", rc 2.
 - `~/.bun/bin/hrc runtime prune-window [--window D] [--max-minutes N] [--dry-run|--yes] [--json]` (5a27be45, T-12855): the
   mark-gated prune the nightly job runs (POST `/v1/runtimes/prune` `markGated: true`), which selects every
-  unavailable runtime whatever its transport, hrcpty included. It needs a window (`--window` or the daemon's
+  unavailable runtime whatever its transport, hrcpty included. Since 66bcf5e0 it also admits terminal participant
+  runtimes that cannot reattach (once skipped `external_lifecycle_owner`), releases held evidence whose frozen
+  `release.json` is gone, and runs an orphan pass over rows with no runtime row; `--json` gains
+  `deletedExternalTerminal`, `deletedAfterEvidenceSettled`, `orphanRuntimesDeleted`, `orphanRuntimesRemaining` and
+  the `wouldDelete*` / `orphanRowsWouldDelete` dry-run twins (the human output omits them; scratch, 2026-11-30). It needs a window (`--window` or the daemon's
   `HRC_RUNTIME_PRUNE_WINDOW`) and the lake's `<state>/prune-mark.json`: on the scratch it answered
   `stopReason: no_window` (`detail.env`), and with `--window 1s` `no_mark` (`detail.path`), rc 0, nothing deleted
   (2026-11-16, `T-13633/09-new-verbs/drive.txt`). A concurrent second call is 409 `prune_in_progress` (source-only). Dead ready/busy hrcpty seats are staled
@@ -83,12 +90,20 @@ retention: `broker/ledger_prune.rs`, `broker/ledger_prune/retention.rs` and
   `maxWriteHoldMs` 61–77, prune `eligible` = `deleted` 35–158, `window 14d`. The live log rotates, so read the
   `rusthrc-owner.log.*.gz` siblings: the current file starts after the last run and holds neither line
   (2026-11-16, `T-13633/07-maintenance/drive-extra.txt`). 2026-11-18..22 were all `complete` too, prune `deleted`
-  9–145 with `maxWriteHoldMs` 81–740 and retention `maxWriteHoldMs` 53–612 (T-14430). The daemon's session sweep logs
+  9–145 with `maxWriteHoldMs` 81–740 and retention `maxWriteHoldMs` 53–612 (T-14430). After 66bcf5e0 the 11-29
+  prune deleted 2204 (407 of them orphan runtimes; the source read counts 1947 external-terminal and 162 evidence
+  settled) at `maxWriteHoldMs` 1149, against 54 on 11-28 on the old build; expect the counts to fall once that
+  backlog is gone. Only 7 rotated files are kept (oldest 2026-11-28 on 2026-11-30), so a pass sees the last two
+  or three nights (T-14885, `07-maintenance/drive-live-retention.txt`). The daemon's session sweep logs
   `session.retention_sweep_complete` (off with `HRC_SESSION_RETENTION_SWEEP_ENABLED=0`).
 - The node-local Praesidium `seat-retirement` module decides eligibility,
   including task completion and idle windows. HRC exposes `POST /v1/runtimes/retire`
   to the module, checks runtime guards and the last activity fence, and logs
-  `runtime.seat_retired` with `source: seat-retirement-module`.
+  `runtime.seat_retired` with `source: seat-retirement-module`. Its refusals are 409 with `code`
+  (`active_run`, `external_lifecycle_owner`, `not_ready`, `attached_client`, … ; live census on 2026-11-30: 15 × 200,
+  5 `active_run`, 2 `external_lifecycle_owner`, 1 `not_ready`, 0 `attached_client`). Since a295f100 `attached_client`
+  holds only while someone typed into a read-write pane within 30 min (`humanIdleMs`); an attached, untouched viewer
+  no longer protects the seat (source-only beyond the census). The door refuses every other caller 403 (feature 4).
   `e2e/seat_retirement.py` drives the door and the separate hrcpty aging pass
   against a private native daemon.
 - Launchd `com.praesidium.reap-headless-ghostmux` runs every 30 min and reaps
@@ -138,7 +153,7 @@ for f in $(ls -tr ~/praesidium/var/logs/hrc-runtime/rusthrc-owner.log.*.gz); do 
   the 04:25 deadline. No window/no mark skips only the ledger prune; require both
   `retention.report` and `prune.report`, and check largest write hold (retention's `MAX_WRITE_HOLD` 500 ms; the
   prune's batches aim at ~250 ms but one runtime is the floor, so its `maxWriteHoldMs` can exceed both by design:
-  418, 863, 200 and 1114 ms on 2026-11-12..15, `docs/state-retention.md`), deleted
+  418, 863, 200 and 1114 ms on 2026-11-12..15, 1149 on the 11-29 backlog night, `docs/state-retention.md`), deleted
   counts and pages returned. A fresh store with no eligible rows proves only scheduling.
   Use the keep-manual real-store differential for deletion evidence, with APFS clones
   under /tmp and relocated absolute paths. The old LaunchAgent is retired only after
@@ -158,12 +173,13 @@ for f in $(ls -tr ~/praesidium/var/logs/hrc-runtime/rusthrc-owner.log.*.gz); do 
 Each verb answers its documented shape on the scratch (zero matches on a clean scratch), `capture status`
 names the scratch runtime with `state: open`, `broker-verify candidates` lists each scratch invocation,
 `runtime prune-window` stops at `no_window`/`no_mark` on the scratch, the rotated live log holds a `complete`
-`retention.report` and `prune.report` per night, and the open product gaps (status vacuous T-12306, `runtime
+`retention.report` and `prune.report` per night the rotated files still hold, and the open product gaps (status vacuous T-12306, `runtime
 prune|sweep` skip hrcpty T-12303) still reproduce or are gone with a commit to cite (the broken-pipe panic
 T-12760 is gone since 36e30532).
 
-Driven 2026-11-23 (T-14430 upkeep) on a native scratch (rusthrc, release-20261122204127910-10417, 4b31f208)
+Driven 2026-11-30 (T-14885 upkeep) on a native scratch (rusthrc, release-20261128232600682-91308, 66bcf5e0)
 and live read-only (scratch `admin runs` and `runtime sweep|prune` dry-runs all 0 with 2 terminated hrcpty rows as
-the control; live `sweep-zombies` 0, live `runtime sweep` matched 4 skipped 4; diagnostics 11 trips live; five
-nights of `complete` nightly reports; T-12306 and T-12303 still open, T-12760 fixed): evidence
-`~/praesidium/var/wrkq-artifacts/T-14430/{07-maintenance,03-turns-monitor,evidence/t-14430}`.
+the control; live `sweep-zombies` 0, live `runtime sweep` matched 3 skipped 3; diagnostics 6 trips live;
+`prune-window` new keys at `no_window`/`no_mark`; the two nights the rotated logs hold, 11-28 and 11-29, `complete`,
+the second with the widened prune; retire-door census; T-12306 and T-12303 still open): evidence
+`~/praesidium/var/wrkq-artifacts/T-14885/{07-maintenance,evidence/t-14885}`.

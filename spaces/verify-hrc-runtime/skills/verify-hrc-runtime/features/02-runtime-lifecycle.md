@@ -31,11 +31,13 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
 - `~/.bun/bin/hrc runtime status <target> [--json]`: lifecycle plus the broker's capture snapshot (`capture.state`,
   `deferredCount`, `blockedUnknown[]`): `open`, 0, 0 on 2026-11-02; `open`, 0, 1 on 2026-11-09 and 2026-11-16, the one entry
   `{nativeType: "session-owner", family: "diagnostic", loadBearing: false, count: 3, message: "Unknown Claude
-  transcript row type: session-owner"}` (Gotchas). On 2026-11-23, two: `session-owner` (3) and `data-flow-records` (4).
+  transcript row type: session-owner"}` (Gotchas). On 2026-11-23, two: `session-owner` (3) and `data-flow-records` (4);
+  on 2026-11-30 `data-flow-records` (2) and `session-owner` (1).
 - `~/.bun/bin/hrc session resolve --scope <scopeRef> [--json]`: `found`, `created: false`, `generation`, `hostSessionId`;
   `--create` makes one: `--lane lane:probe --create` answered `created: true`, rc 0 on 2026-11-23 (a 500 before
-  a7194de1) and stores the continuity under `lane:probe`, which `session get <hostSessionId>` then refuses
-  `unknown continuity`, rc 2 (product gap T-14440; `/v1/sessions/by-host/<hsid>` reads it, 200 with identity). `~/.bun/bin/hrc session get <hostSessionId> --live --json`: `{session, runtimes}`.
+  a7194de1) and stores the continuity as bare `probe`; since 4ff43e87 (T-14440, closed) `session get <hostSessionId>`
+  reads it back as `laneRef: lane:probe`, rc 0, and live prefixed-lane sessions read 3 of 3 (2026-11-30,
+  `T-14885/02-runtime-lifecycle/drive-extra.txt`; `unknown continuity`, rc 2 on 2026-11-23). `~/.bun/bin/hrc session get <hostSessionId> --live --json`: `{session, runtimes}`.
   `~/.bun/bin/hrc session meta get <target> --json`: `{metadata, metadataSources}`, empty on a fresh scope.
 - `~/.bun/bin/hrc runtime capture <runtimeId>`: the screen text, rc 0, on an hrcpty seat (substrate capture). A runtime with
   no pane refuses "cannot capture a non-interactive runtime; use the runtime event stream instead" (source-only,
@@ -51,10 +53,30 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
   seat's continuation (`droppedContinuation: false`); a seat with an active HRC-launched run drops it by default
   (source-only, 2026-11-16: `crates/hrc-native/src/server/turns/control.rs#terminate_runtime`). The reason is stored but not shown (Gotchas).
   Terminate is idempotent since 2df74cc2: a repeat on a terminated runtime answers the same `ok: true` JSON, rc 0,
-  and writes no second `runtime.terminated` (1 row, the first reason, 2026-11-16).
+  and writes no second `runtime.terminated` (1 row, the first reason, 2026-11-16; again 2026-11-30).
+  Since f59abad4 (T-14633) a seat the broker reports turn-active is refused: `hrc: [runtime_busy] seat is
+  turn-active; not terminated` with `{runtimeId, seatState, turnId}`, rc 1, nothing changed; `--force` (body
+  `force: true`; a non-boolean is 400 "force must be a boolean") terminates it, and because the runtime then has an
+  active run the continuation drops by default (`droppedContinuation: true`; pass `--no-drop-continuation` to keep
+  it). The forced runtime stayed `terminated` in `runtime list --all` and `monitor show` for 20 s while its turn's
+  broker events would still have been arriving (a291d496), 2026-11-30, `drive-busy-terminate.txt`.
+  Since a8fc5013 a drop on a runtime a later runtime of the same host session superseded keeps the continuation:
+  `terminate <predecessor> --drop-continuation` answered `droppedContinuation: false`, `warning: "continuation kept: a
+  later runtime on this host session owns it"`, and the session row kept its continuation; the control (the forced
+  busy terminate of a runtime nothing superseded) dropped it (2026-11-30, `drive-successor-continuation.txt`). A
+  `start` on a scope whose runtime terminated idle re-births on the same host session and generation.
 - `~/.bun/bin/hrc resume <scope> [--no-attach] [-p <prompt>]`: re-births from the stored continuation into a new host session
   and generation (`{sessionRef, hostSessionId, priorHostSessionId, continuation, runtime}`).
-- `~/.bun/bin/hrc restart <scope> [--force] [--json]` (`POST /v1/sessions/restart`): archives the host session, births
+- `~/.bun/bin/hrc restart <scope> [--force] [--json]` (`POST /v1/sessions/restart`). **Since 7910b776 (T-14514) the
+  door admits only `agent:seat-restart` and the operator** (`x-hrc-principal-ref: agent:lance`, which `hrc restart`
+  sends only when `HRC_RUNTIME_ID` is unset). From an agent seat, `hv run` keeps that variable, so every restart leg
+  answers `ok: false, code: not_authorized` "only agent:seat-restart (agent:seat-restart:project:hrc-runtime) may
+  restart a session; caller anonymous is not authorized", rc 1, before any busy probe (2026-11-30, busy and idle
+  seat). Never strip the runtime env or hand-set the header to pass it: the success, busy and `provision` legs
+  below are `needs operator` (an operator shell outside any HRC runtime). The module-only doors
+  `POST /v1/seats/restart`, `/v1/seats/force-new-session` and `/v1/runtimes/retire` refuse anonymous callers the
+  same way, 403 (feature 4). Seats restart through the seat-restart module (`prae seat restart`). As last driven
+  (2026-11-23 and earlier): it archives the host session, births
   generation+1 with no continuation (`{ok, priorHostSessionId, hostSessionId, generation, launch: {status,
   runtimeId}}`) and terminates the old runtime. A seat that is not idle is refused `ok: false`, `code:
   runtime_busy` ("seat is turn-active; not restarted" on 2026-11-02), rc 1, nothing changed; a seat it cannot probe is refused
@@ -65,7 +87,8 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
   (`hrc restart` sends none): another key, an effort outside low|medium|high|xhigh or a non-object answers 400
   `malformed_request` and nothing changes; an accepted override answers `summonDirectives` beside `launch`, the
   successor runs that model (`◇ Sonnet` in its TUI) and a later plain `hrc restart` keeps it (2026-11-23,
-  `02-runtime-lifecycle/drive-extra.txt`).
+  `T-14430/02-runtime-lifecycle/drive-extra.txt`). Since abab5bfd a `null` provision value clears a summon directive
+  (source-only, 2026-11-30: `server/turns/restart.rs`).
 - `POST /v1/terminate` with an `x-hrc-lifecycle-*` header checks operator authority: from a caller that is not
   the runtime's seat it answers 403 `server_lifecycle_refused` "only mable@<project>:primary or the runtime's own
   seat may terminate a runtime …" (`refusal: credential_missing`), nothing terminated (2026-11-09, T-12756). The
@@ -80,6 +103,11 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
   host_session_retired`), and a resume whose harness differs from the carried continuation 409
   `continuation_harness_mismatch` (source-only, 2026-11-09: 846648d8, `crates/hrc-native/src/server/broker/broker.rs#require_active_host`,
   `crates/hrc-native/src/server/broker/compile.rs#continuation_gate`; the CLI's `send`/`turn` take no `host:` selector to reach it).
+- Birth JSON strings of 4096 bytes or more (`runtime_operations.preparation_json`, broker projections, participant
+  graphs) are stored once by content hash since 66c657f2 (migration 0137): the row holds a `{"$hrcPayload":
+  "sha256:…"}` stub, the body sits in `payloads`, `payload_refs` ties it to the runtime. A birth with a 7 KB `-p`
+  wrote 1 payload (7078 bytes) and 1 ref, `monitor events` showed the prompt text with 0 stubs; a 7 KB prompt sent
+  to a warm seat stored none (2026-11-30, `drive-payloads.txt`).
 - `~/.bun/bin/hrc seat screen <scope> [--lane L] [--styled]`: JSON lines `{text, cursor, cols, rows, screen}` of the seat's
   current screen, a read-only alternative to `peek` that ends on close (`timeout 4` → rc 124 after one line on
   2026-11-16); an unknown seat is `unknown_seat (HTTP 409)`, rc 2 (`T-13633/09-new-verbs/drive.txt`).
@@ -125,12 +153,13 @@ hv run <task> -- ~/.bun/bin/hrc resume $T --no-attach -p 'Which single words did
 hv run <task> -- ~/.bun/bin/hrc monitor transcript <new runtimeId> --tail 6   # OK, SENT
 hv run <task> -- ~/.bun/bin/hrc runtime capture <new runtimeId> | tail -8         # the screen, rc 0
 hv run <task> -- ~/.bun/bin/hrc runtime inspect <new runtimeId> --json | jq -c '.hrc | {status, transport, contextReading}'
-hv run <task> -- ~/.bun/bin/hrc restart $T --json                                 # generation+1, launch.status started
-until hv run <task> -- ~/.bun/bin/hrc peek $T --lines 12 | grep -q 'bypass permissions'; do sleep 1; done   # TUI up first (T-11870)
-hv run <task> -- ~/.bun/bin/hrc turn $T 'Which single words did you reply with earlier in this conversation? Answer as a comma-separated list, or NONE if there were none. No tools.' --wait final --timeout 3m --json | jq -c '{generation, final: .terminal.finalMessage}'   # NONE
 hv run <task> -- ~/.bun/bin/hrc send $T 'Write the numbers from 1 to 300 as English words, one per line. No tools.' --json | jq -c .status
 for i in $(seq 10); do s=$(hv run <task> -- ~/.bun/bin/hrc runtime list --json | jq -r '.[0].status'); echo "t+$i $s"; [ "$s" = busy ] && break; sleep 1; done   # gate on busy (Gotchas)
-hv run <task> -- ~/.bun/bin/hrc restart $T --json; echo "rc=$?"                   # runtime_busy, rc 1
+hv run <task> -- ~/.bun/bin/hrc runtime terminate <live runtimeId> --reason busy; echo "rc=$?"   # runtime_busy "not terminated", rc 1
+hv run <task> -- ~/.bun/bin/hrc restart $T --json; echo "rc=$?"                   # not_authorized from a seat, rc 1
+# (or, with a second seat: --force, then poll runtime list --all for 20 s: stays terminated, droppedContinuation true)
+# operator shell only (needs operator): restart -> generation+1, launch.status started; wait for 'bypass permissions';
+# the recall turn answers NONE; a busy seat is refused runtime_busy, rc 1
 ```
 
 ## Gotchas
@@ -152,12 +181,12 @@ hv run <task> -- ~/.bun/bin/hrc restart $T --json; echo "rc=$?"                 
   (`.hrc.terminationReason` null, no path holds the string) (2026-11-02; product task filed by T-12291). Read it
   from `hrc_events`.
 - **`runtime.terminated` says `transport: "sdk"` for an hrcpty runtime** (`audit_transport`,
-  `crates/hrc-native/src/server/turns/control.rs#interrupt`, maps anything not `headless` to `sdk`) (2026-11-02;
-  product task T-12306; still `sdk` on 2026-11-16). Don't grade the transport from that event.
-- **A restart right after `send` can race the busy check.** After `send`, `runtime list` stays `ready` ~1 s
+  `crates/hrc-native/src/server/turns/control.rs#audit_transport`, maps anything not `headless` to `sdk`) (2026-11-02;
+  product task T-12306; still `sdk` on 2026-11-30). Don't grade the transport from that event.
+- **A restart or terminate right after `send` can race the busy check.** After `send`, `runtime list` stays `ready` ~1 s
   before `busy`. `send`, `sleep 3`, `restart` restarted (generation 4) instead of refusing; polling saw `ready` at
   t+1 and `busy` at t+2, and the restart then refused `runtime_busy`, rc 1 (2026-11-02). Gate on `status ==
-  busy` before testing the refusal.
+  busy` before testing the refusal (terminate's busy refusal shares the probe: `busy` at t+2 twice on 2026-11-30).
 - **`send --no-enter` is not visible in `peek`, by design.** The daemon holds the text in memory (event
   `target.literal-input`, `delivery: broker-buffered-literal`, no `runId`) and prepends it to the next `send` that
   presses enter; a daemon restart drops it (2026-10-05 on Bun, `T-10331/item5/repro.txt`; same on native,
@@ -182,11 +211,14 @@ hv run <task> -- ~/.bun/bin/hrc restart $T --json; echo "rc=$?"                 
 
 The start's runtime reaches `ready` on `hrcpty`, `peek` shows the model's one-word answer, `inspect` returns both
 authority views, `terminate` answers `ok: true` and `runtime list` empties, and `resume` births a new generation
-whose transcript recalls `OK, SENT`; `restart` births generation+1 that answers `NONE`, and a seat gated on
-`busy` is refused `runtime_busy`, rc 1.
+whose transcript recalls `OK, SENT`; a seat gated on `busy` is refused `runtime_busy` by terminate, rc 1, and a
+seat's `hrc restart` is refused `not_authorized`, rc 1. (Operator only: `restart` births generation+1 that answers
+`NONE`, and refuses a busy seat `runtime_busy`.)
 
-Driven 2026-11-23 (T-14430 upkeep) on a native scratch (rusthrc, release-20261122204127910-10417, 4b31f208):
-generations 1–3 (`OK`, `SENT`, resume `OK, SENT`, restart `NONE`), `runtime_busy` rc 1 at t+2, the idempotent
-terminate, the restart `provision` override (generations 4–5 on sonnet), the prefixed-lane resolve (T-14440),
-the sweep-summary by-host read, plus the handoff and seat-work verbs; evidence
-`~/praesidium/var/wrkq-artifacts/T-14430/{02-runtime-lifecycle,evidence/t-14430}`. Not driven: the 403 lifecycle refusal (unchanged code).
+Driven 2026-11-30 (T-14885 upkeep) on a native scratch (rusthrc, release-20261128232600682-91308, 66bcf5e0):
+generations 1–2 (`OK`, `SENT`, resume `OK, SENT`, a same-session re-birth `THREE`), terminate `runtime_busy` rc 1 at
+t+2 (twice), `--force` with the late-projection hold, the superseded-predecessor drop warning and its control, the
+idempotent terminate, restart `not_authorized` (busy and idle), T-14440 fixed, payload stubs, plus the handoff and
+seat-work verbs; evidence `~/praesidium/var/wrkq-artifacts/T-14885/{02-runtime-lifecycle,evidence/t-14885}`.
+Not driven: the restart success, busy and `provision` legs (needs operator since 7910b776; last driven 2026-11-23,
+T-14430) and the 403 lifecycle refusal (unchanged code).

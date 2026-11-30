@@ -8,7 +8,7 @@ spawn the argv and wait); daemon `crates/hrc-native/src/server/projection/surfac
 `/v1/runtimes/attach`; hrcpty descriptor, tmux `:tui` path), `server/turns/io.rs` (GET `/v1/attach`),
 `server/broker/hrcpty.rs` (attach argv, supervisor log path); client and supervisor `crates/hrc-pty/src/attach.rs`,
 `attach_seat.rs` (`attach --seat`), `serve.rs`; seat streams `server/projection/seat_streams.rs` (GET
-`/v1/streams/open`) and the CLI's `commands/seat_screen.rs`. Docs: `docs/cli-reference.md` (run/start/attach), `docs/isolated-daemon-smoke-recipe.md`.
+`/v1/streams/open`) and the CLI's `commands/seat_screen.rs`. Docs: `docs/cli-reference.md` ("Start and attach"), `docs/isolated-daemon-smoke-recipe.md`.
 
 ## Sub-features
 
@@ -17,7 +17,10 @@ spawn the argv and wait); daemon `crates/hrc-native/src/server/projection/surfac
   raw mode and relays bytes. The supervisor log `<run>/logs/hrcpty/<rt>.log` records `event client.attached
   {attachId, readOnly: false}`. Leaving = SIGTERM the client (`pgrep -fl 'hrc-pty attach --socket
   <run>/bipc'`): the log adds `client.detached`, `hrc` exits 0 with no banner, the runtime stays `ready`
-  (2026-11-02, T-12291).
+  (2026-11-02, T-12291; again 2026-11-30). The descriptor's `argv[0]` is the release copy, but on an owner node
+  since c6bc8c22 the seat's supervisor runs from `~/praesidium/var/hrc-owner/bin/hrc-pty` (feature 6): find a live
+  seat's supervisor by `hrc-pty serve --socket <its bipc>`, not by release path. A scratch's supervisor runs from
+  its own release copy (2026-11-30).
 - `~/.bun/bin/hrc attach <runtimeId>`: prints the attach descriptor JSON (GET `/v1/attach`) and never attaches, TTY or not:
   `{transport: "hrcpty", argv: [<release>/bin/hrc-pty, attach, --socket, <run>/bipc/<hash>/hrcpty.sock],
   bindingFence: {generation, hostSessionId, runtimeId, supervisorPid}}`; no windowId, paneId or `:tui`.
@@ -93,8 +96,9 @@ ghostmux kill-surface -t <id> --force
 - **A no-TTY scope attach hangs, it does not fail.** Always `</dev/null` and `timeout`; the old "rc 2" check is
   tmux-only. While it hangs it is a read-write client.
 - **A read-write client changes the seat** (`broker/seat_retirement.rs`, `guard`,
-  and `crates/hrc-pty/src/serve.rs#data_connection`): the retire door refuses while a read-write client is attached.
-  Typed keystrokes hold
+  and `crates/hrc-pty/src/serve.rs#data_connection`): since a295f100 the retire door refuses `attached_client` only
+  while a read-write client typed within 30 min (`humanIdleMs`); an attached, untouched client no longer holds the
+  seat (source-only, 2026-11-30; 0 live `attached_client` refusals, feature 7). Typed keystrokes hold
   back queued broker input until the human is idle, and since 8a94a921 the PTY is sized to the smallest writable
   client (an equal-size tab left `seat screen`'s 98×35 unchanged on 2026-11-16, so that drive did not discriminate).
   Attach to a live seat only read-only (`hrc-pty attach --read-only --socket …` or `--seat <scope> --read-only`), never through `~/.bun/bin/hrc attach`; take descriptors (`~/.bun/bin/hrc attach <rt>`,
@@ -118,7 +122,9 @@ descriptor whose `argv` is `hrc-pty attach --socket <run>/bipc/…/hrcpty.sock` 
 keys, twice concurrently; `--dry-run` on a runtimeId is rc 2; a no-TTY scope attach times out (124) and leaves
 no client.
 
-Driven 2026-11-23 (T-14430 upkeep) on a native scratch (rusthrc, release-20261122204127910-10417, 4b31f208),
-tabularasa `claude-hrcpty` runtime `rt-54877a1b`: evidence
-`~/praesidium/var/wrkq-artifacts/T-14430/{08-attach,evidence/t-14430}` (supervisor log
-`evidence/t-14430/hrcpty/rt-54877a1b-40d8-449c-ae03-9675ca87b1ef.log`).
+Driven 2026-11-30 (T-14885 upkeep) on a native scratch (rusthrc, release-20261128232600682-91308, 66bcf5e0),
+tabularasa `claude-hrcpty` runtime `rt-e90aadc8` (resumed generation 2): descriptor ×2 concurrent, `--dry-run`
+scope and runtimeId refusal rc 2, ghostmux tab attach/detach (`client.attached`/`client.detached`, exit 0, runtime
+`ready`), no-TTY rc 124, no client left; evidence `~/praesidium/var/wrkq-artifacts/T-14885/{08-attach,evidence/t-14885}`
+(supervisor log `evidence/t-14885/hrcpty/rt-e90aadc8-daeb-4297-9513-6ded4e82160e.log`). Not driven: the supervisor's
+`humanIdleMs` status (ops socket, unmapped).

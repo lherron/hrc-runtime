@@ -55,6 +55,11 @@ Scratch or live:
   - Birth the blank agent `tabularasa@hrc-runtime:<slug>` (claude via `claude-hrcpty`, no spaces) with a
     one-word prompt ("Reply with exactly the word OK and nothing else. No tools."). Each turn is a real model
     call. Its seat runs under `hrc-pty`, not tmux (features 2 and 8).
+  - `hv run` changes nothing but the two roots, so the CLI still runs as your seat (`HRC_RUNTIME_ID` set). Doors
+    gated to a module or the operator (`hrc restart`, `/v1/seats/*`, `/v1/runtimes/retire`) therefore refuse
+    `not_authorized` on a scratch too (since 7910b776, T-14885). Drive the refusal; never unset the runtime
+    variables or hand-set `x-hrc-principal-ref`/`--as` to pass as the operator: mark the success leg `needs
+    operator` (feature 2).
   - The daemon runs in a ghostmux tab to keep it out of your harness's environment. `rusthrc server serve`
     has no harness guard (feature 1); the scrub is what keeps a scratch's births clean. Don't unset your own
     shell's variables to start one by hand; use `hv`.
@@ -96,7 +101,7 @@ hv run t-xxxxx -- ~/.bun/bin/hrc doctor       # scratch: single-node, no binding
 ```
 
 On max3 `~/.bun/bin/hrc doctor` prints one `+ placement-policy` row counting dormant bindings whose declared policy
-is unreadable (482 on 2026-11-23) and one `+ federation-peer:<node>` row per peer. It warns (`~ placement-policy`,
+is unreadable (482 on 2026-11-23 and 2026-11-30) and one `+ federation-peer:<node>` row per peer. It warns (`~ placement-policy`,
 one row per cause) only for bindings with a live runtime; those are registry data, not a reason to stop, and
 `--strict` turns them into exit 1 (rc 0 on 2026-11-23, feature 1). Every `~/.bun/bin/hrc server status
 --json` path is nested (`.release.runningEqualsInstalled`, `.node.nodeId`); a top-level read answers `null`
@@ -152,8 +157,8 @@ the daemon's log (serve.log), the launcher script hv wrote for it and its start 
 `/tmp/hv/<name>/` for a post-mortem; they are scratch files, not repo paths. A terminated harness can still
 name `/tmp/hv/<name>` for a few seconds after `down` returns (a resumed claude for ~3 s on 2026-10-05,
 T-10350; one process still at +5 s and none at +20 s on 2026-10-19, T-11363; one, gone before it could be listed,
-at ~+20 s and none at ~+30 s after a native hrcpty scratch on 2026-11-02, T-12291), so recheck before calling the
-scratch clean. `--dry-run` prints the plan
+at ~+20 s and none at ~+30 s after a native hrcpty scratch on 2026-11-02, T-12291; 1 at ~+27 s and 0 at ~+60 s
+on 2026-11-30, T-14885), so recheck before calling the scratch clean. `--dry-run` prints the plan
 first. `hv scratch list` shows what is up. Close any other ghostmux tab you opened
 (`ghostmux kill-surface -t <id> --force`) and confirm no process still names the scratch:
 `ps -axo pid,command | grep -c '/tmp/hv/<nam[e]>'` (0 when clean). Bracket one character so the grep doesn't

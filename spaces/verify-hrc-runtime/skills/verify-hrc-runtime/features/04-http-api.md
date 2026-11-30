@@ -3,14 +3,16 @@
 The daemon's HTTP surface on its unix socket, served by `rusthrc server serve`. Every native `hrc` verb rides it
 (serve.log `client: rusthrc/0.1.0`), alongside the harness broker
 (`harness-broker/0.1.0`); ACP and the viewer are its other clients; the hosted kernel enters the dispatcher
-in-process. 98 method+path routes at 439a7d34 (source count, 2026-11-16: 103 at 846648d8, less the seven f682cba8
+in-process. 103 method+path routes at 66bcf5e0 (source count, 2026-11-30: 98 at 439a7d34 plus POST `/v1/runtimes/read`,
+`/v1/sessions/read` (65d0d507) and the module doors `/v1/runtimes/retire`, `/v1/seats/restart`,
+`/v1/seats/force-new-session`; the 98 were 103 at 846648d8, less the seven f682cba8
 retired — GET `/v1/surfaces`, `/v1/transcript-index/status`; POST `/v1/runtimes/ensure`, `/v1/runs/recover-unstarted`,
 `/v1/surfaces/unbind`, `/v1/capture/recover`, `/v1/transcript-index/rebuild` — plus GET `/v1/streams/open` and POST
 `/v1/participants/unpark`): the literals in `implemented()`, the `/v1/sessions/by-host/` prefix,
 `GET /v1/runtimes/<id>/seat`, `GET|PUT /v1/sessions/work`, `PATCH /v1/sessions/metadata`, 5 `GET /v1/events*`, 4
-annotation routes (6 of them, the seat-handoffs and sessions/work routes, are prae-rev1's). This feature drives the
-observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`dispatch_inner` :457,
-`implemented` :784), `server/projection/{lifecycle_events,streams}.rs`, `server/placement/federation/routing.rs`,
+annotation routes (6 of them, the seat-handoffs and sessions/work routes, are prae-rev1's; 3 are kernel-module doors). This feature drives the
+observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`dispatch_inner` :463,
+`implemented` :806), `server/projection/{lifecycle_events,streams}.rs`, `server/placement/federation/routing.rs`,
 `server/front/proxy.rs`, `crates/hrc-store/src/events.rs`. Contract: `docs/lifecycle-event-tail.md`.
 
 ## Sub-features
@@ -70,6 +72,21 @@ observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`d
   `acceptedBefore`, `completedSince`, `open=true`, `order=updatedAt|completedAt`, and `GET /v1/runtimes` exact
   `runtimeId|scopeRef|laneRef` (source-only, 2026-11-16: d01da18b). `sessions/get|page` rows carry `home`,
   `disposition`, `dispositionAt` (feature 5).
+- Batch reads, POST but non-mutating and served locally (not scope-routed): `POST /v1/runtimes/read {scopeRefs?,
+  runtimeIds?, hostSessionIds?, omitState?, all?}` → `{runtimes: […]}` (an unknown id is simply absent; `{}` → 400
+  "provide between 1 and 500 scopeRefs and runtimeIds in total"; `omitState: true` drops `runtimeStateJson`), and
+  `POST /v1/sessions/read {hostSessionIds? | seats?, updatedSince?, cursor?, limit? 1..200}` → `{items, nextCursor}`
+  (`limit: 1` returned one item and a cursor; an unknown field → 400 "unknown field: bogus"; a missing hsid is an
+  item with `error.code not_found`, live), 2026-11-30, `T-14885/04-http-api/drive-new-routes.txt`. The peer
+  listener serves `POST /v1/runtimes/read` too (31927 calls, 0 errors in 7 days on max3, feature 5).
+- The module doors `POST /v1/runtimes/retire` (`agent:seat-retirement`), `/v1/seats/restart` and
+  `/v1/seats/force-new-session` (`agent:seat-restart`), and since 7910b776 `/v1/sessions/restart`, refuse every
+  other caller before parsing the body: 403 `not_authorized` "only <principal> (<scope>) may <action>; caller
+  anonymous is not authorized", one `server.lifecycle.refused` serve.log line each (4 of 4 anonymous `{}` on the
+  scratch, 2026-11-30). Never forge `x-hrc-principal-ref` to get past them.
+- A `GET /v1/broker-events?follow=true&runtimeId&invocationId&generation&afterSeq` open when the daemon stops ends
+  with `{"type":"daemon_stopping"}` and a clean close (e395cf4e); a lifecycle `/v1/events?follow=true` open at the
+  same stop ends on its last row with no such line (both at `hv scratch down`, 2026-11-30, `follow-*.ndjson`).
 - Not driven here: `/v1/events/bounded-stream` (the forward stream), the write routes (driven through the CLI in
   features 2, 3 and 7), the federation peer routes (TCP listener, not this socket).
 
@@ -133,7 +150,12 @@ curl -s -D- -o /dev/null --unix-socket $L 'http://hrc/v1/events/tail?limit=1&sco
   `bunSocket` since e60e97a3) and the per-request `http.request … servedBy: "native"` (2026-11-02, T-12291). `.api.listenSocketPath ==
   .api.socketPath` is hard-coded on native (`crates/hrc-native/src/server.rs#status`) and proves nothing. Every non-stream request is
   logged now, with `caller` (from `x-praesidium-caller`, `unknown` for curl) beside `client` (the user-agent).
-  The six unserved-route lines log `http.request … route: "unmatched"` too (2026-11-09).
+  The six unserved-route lines log `http.request … route: "unmatched"` too (2026-11-09). A handler the client
+  abandoned logs `http.request` status 499 `code: client_cancelled` (cfa24abd; 1 live line, `/v1/status`), and a body
+  that takes 1 s or more to flush, or is cut short, logs `http.response.slow {bodyMs, bytes, outcome}`: a
+  `--limit-rate 20000` read of `/v1/events?fromSeq=1` (124 KB) logged `outcome: end, bodyMs 5728`, and `-m 1` logged
+  `outcome: cancel` (scratch, 2026-11-30, `drive-request-log.txt`; live had 4, `/v1/events/page` `error` ×3). Count
+  requests by `http.request`, and expect 499s among them.
 - `headHrcSeq` stays the global head on a history page (124 on every page on 2026-11-02; 59 on T-10297, 46 on
   T-11363); bound your paging by `truncated`, not by `headHrcSeq`.
 
@@ -145,10 +167,12 @@ without incarnation) and 409 `cursor_invalid` with the documented strings; an `e
 kind, one `turn.completed` per run the scratch drove when `truncated` is false; `/v1/events/page` answers from
 `afterSeq` with its own 400/409 refusals; retired and never-ported routes are 404 with one `route.not_served` line
 each; serve.log shows `owner rusthrc`; on live a remote-homed scope's tail carries `x-hrc-home-node` and the local
-control does not.
+control does not; the batch reads answer their 400s and `omitState`/`nextCursor` shapes; the module doors refuse an
+anonymous caller 403; a broker-events follow ends `daemon_stopping` at scratch down.
 
-Driven 2026-11-23 (T-14430 upkeep) on a native scratch (rusthrc, release-20261122204127910-10417, 4b31f208),
-scratch `t-14430` (104 events; pages 102-104, 99-101 down to [1,2,3] `truncated: false`; six `turn.completed`,
-one per run; `latestGeneration` kept gen 3) and live read-only for the routed tail (`x-hrc-home-node: svc`; the
-local control has none) and the by-host sweep-summary:
-`~/praesidium/var/wrkq-artifacts/T-14430/{04-http-api,evidence/t-14430}`.
+Driven 2026-11-30 (T-14885 upkeep) on a native scratch (rusthrc, release-20261128232600682-91308, 66bcf5e0),
+scratch `t-14885` (104 events at the read; pages 102-104, 99-101 down to [1,2,3] `truncated: false`; six
+`turn.completed`, one per run; `latestGeneration` kept gen 2; batch reads, module-door 403s, slow/cancel log
+lines, the shutdown follows) and live read-only for the routed tail (`x-hrc-home-node: svc`; the local control
+has none), the by-host sweep-summary and the 499 census:
+`~/praesidium/var/wrkq-artifacts/T-14885/{04-http-api,evidence/t-14885}`.
