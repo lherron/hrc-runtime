@@ -171,3 +171,78 @@ pub fn m0138_prune_runtime_session_index(conn: &Connection) -> anyhow::Result<()
     )?;
     Ok(())
 }
+
+/// The projection's runtime for a session's generation prefers a live runtime
+/// over a terminal one. Ordering by `updated_at` alone let a late terminal
+/// write on an archived predecessor outrank its ready `launch_successor`, so
+/// the seat read inactive while it ran (hrc-ios T-14906). The terminal set is
+/// `idx_runtimes_live`'s. Rows the old pick got wrong are re-projected.
+pub fn m0139_session_index_prefers_live_runtime(conn: &Connection) -> anyhow::Result<()> {
+    conn.execute_batch(
+        "DROP VIEW session_index_projection_source;
+CREATE VIEW session_index_projection_source AS
+      SELECT
+        s.scope_ref,
+        s.lane_ref,
+        s.host_session_id,
+        s.generation,
+        c.agent_id, c.project_id, c.task_id,
+        s.created_at,
+        CASE
+          WHEN lower(s.status) LIKE '%stale%' THEN 'stale'
+          WHEN lower(s.status) LIKE '%inactive%'
+            OR lower(s.status) LIKE '%archived%'
+            OR lower(s.status) LIKE '%closed%'
+            OR lower(s.status) LIKE '%terminated%' THEN 'inactive'
+          WHEN lower(r.status) = 'detached' THEN 'detached'
+          WHEN lower(r.status) LIKE '%stale%' THEN 'stale'
+          WHEN r.runtime_id IS NULL
+            OR lower(r.status) IN ('dead', 'stopped', 'crashed', 'exited', 'terminated')
+            THEN 'inactive'
+          ELSE 'active'
+        END AS effective_status,
+        CASE
+          WHEN json_extract(s.last_applied_intent_json, '$.execution.preferredMode')
+            IN ('headless', 'interactive', 'nonInteractive')
+            THEN json_extract(s.last_applied_intent_json, '$.execution.preferredMode')
+          WHEN r.transport = 'headless' THEN 'headless'
+          WHEN r.supports_inflight_input = 1 THEN 'interactive'
+          ELSE 'nonInteractive'
+        END AS execution_mode,
+        COALESCE(
+          (
+            SELECT MAX(e.ts)
+            FROM hrc_events e
+            WHERE e.host_session_id = s.host_session_id
+              AND e.generation = s.generation
+          ),
+          r.last_activity_at,
+          s.updated_at
+        ) AS backfill_last_activity_at,
+        (SELECT json_extract(m.value_json,'$') FROM session_metadata m WHERE m.scope_ref=s.scope_ref AND m.lane_ref=s.lane_ref AND m.key='title' ORDER BY CASE m.source WHEN 'api' THEN 3 WHEN 'launch' THEN 2 ELSE 1 END DESC LIMIT 1) AS title
+      FROM sessions s
+      INNER JOIN continuities c
+        ON c.scope_ref = s.scope_ref
+       AND c.lane_ref = s.lane_ref
+       AND c.active_host_session_id = s.host_session_id
+      LEFT JOIN runtimes r
+        ON r.runtime_id = (
+          SELECT lr.runtime_id
+          FROM runtimes lr
+          WHERE lr.host_session_id = s.host_session_id
+            AND lr.generation = s.generation
+          ORDER BY CASE WHEN lower(lr.status) IN ('archived', 'crashed', 'dead', 'disposed', 'exited',
+                 'failed', 'stale', 'stopped', 'terminal', 'terminated') THEN 1 ELSE 0 END,
+            lr.updated_at DESC, lr.runtime_id DESC
+          LIMIT 1
+        );
+        UPDATE session_index
+        SET effective_status = projected.effective_status,
+            execution_mode = projected.execution_mode
+        FROM session_index_projection_source AS projected
+        WHERE projected.host_session_id = session_index.host_session_id
+          AND (session_index.effective_status != projected.effective_status
+            OR session_index.execution_mode != projected.execution_mode);",
+    )?;
+    Ok(())
+}
