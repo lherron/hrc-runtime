@@ -4548,8 +4548,8 @@
               "aliases": [],
               "usage": "[options]",
               "allowExcessArguments": false,
-              "help": "Usage: hrc admin participants release [options]\n\nrelease one held participant address\n\nOptions:\n  --scope <scope>    participant scope reference\n  --lane <lane>      participant lane (defaults to main)\n  --reason <reason>  operator reason (1 to 256 characters)\n  -h, --help         display help for command\n",
-              "humanHelp": "Usage: hrc admin participants release [options]\n\nrelease one held participant address\n\nOptions:\n  --scope <scope>    participant scope reference\n  --lane <lane>      participant lane (defaults to main)\n  --reason <reason>  operator reason (1 to 256 characters)\n  -h, --help         display help for command\n",
+              "help": "Usage: hrc admin participants release [options]\n\nrelease one held participant address\n\nOptions:\n  --scope <scope>    participant scope reference\n  --lane <lane>      participant lane (defaults to main)\n  --reason <reason>  operator reason (1 to 256 characters)\n  --json             output as JSON (the default)\n  -h, --help         display help for command\n",
+              "humanHelp": "Usage: hrc admin participants release [options]\n\nrelease one held participant address\n\nOptions:\n  --scope <scope>    participant scope reference\n  --lane <lane>      participant lane (defaults to main)\n  --reason <reason>  operator reason (1 to 256 characters)\n  --json             output as JSON (the default)\n  -h, --help         display help for command\n",
               "arguments": [],
               "options": [
                 {
@@ -4574,6 +4574,14 @@
                   "required": true,
                   "optional": false,
                   "mandatory": true,
+                  "negate": false
+                },
+                {
+                  "flags": "--json",
+                  "long": "--json",
+                  "required": false,
+                  "optional": false,
+                  "mandatory": false,
                   "negate": false
                 },
                 {
