@@ -67,7 +67,7 @@ describe('discoverSocket', () => {
       if (originalEnv !== undefined) {
         process.env['HRC_RUNTIME_DIR'] = originalEnv
       } else {
-        process.env['HRC_RUNTIME_DIR'] = undefined
+        Reflect.deleteProperty(process.env, 'HRC_RUNTIME_DIR')
       }
     }
   })
@@ -81,7 +81,7 @@ describe('discoverSocket', () => {
       if (originalEnv !== undefined) {
         process.env['HRC_RUNTIME_DIR'] = originalEnv
       } else {
-        process.env['HRC_RUNTIME_DIR'] = undefined
+        Reflect.deleteProperty(process.env, 'HRC_RUNTIME_DIR')
       }
     }
   })

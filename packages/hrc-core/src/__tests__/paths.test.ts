@@ -85,23 +85,23 @@ describe('resolveRuntimeRoot (T-00949)', () => {
   })
 
   test('falls back to HOME/praesidium/var/run/hrc when HRC_RUNTIME_DIR is unset', () => {
-    process.env.HRC_RUNTIME_DIR = undefined
+    Reflect.deleteProperty(process.env, 'HRC_RUNTIME_DIR')
     process.env.HOME = '/home/testuser'
     process.env.XDG_RUNTIME_DIR = '/xdg/runtime'
     expect(resolveRuntimeRoot()).toBe('/home/testuser/praesidium/var/run/hrc')
   })
 
   test('falls back to XDG_RUNTIME_DIR/hrc when HOME is unset', () => {
-    process.env.HRC_RUNTIME_DIR = undefined
-    process.env.HOME = undefined
+    Reflect.deleteProperty(process.env, 'HRC_RUNTIME_DIR')
+    Reflect.deleteProperty(process.env, 'HOME')
     process.env.XDG_RUNTIME_DIR = '/xdg/runtime'
     expect(resolveRuntimeRoot()).toBe('/xdg/runtime/hrc')
   })
 
   test('falls back to TMPDIR/hrc-UID when HRC_RUNTIME_DIR, HOME, and XDG_RUNTIME_DIR are unset', () => {
-    process.env.HRC_RUNTIME_DIR = undefined
-    process.env.HOME = undefined
-    process.env.XDG_RUNTIME_DIR = undefined
+    Reflect.deleteProperty(process.env, 'HRC_RUNTIME_DIR')
+    Reflect.deleteProperty(process.env, 'HOME')
+    Reflect.deleteProperty(process.env, 'XDG_RUNTIME_DIR')
     process.env.TMPDIR = '/my/tmp'
     const result = resolveRuntimeRoot()
     // Should match /my/tmp/hrc-<uid>
@@ -109,10 +109,10 @@ describe('resolveRuntimeRoot (T-00949)', () => {
   })
 
   test('uses /tmp as TMPDIR fallback', () => {
-    process.env.HRC_RUNTIME_DIR = undefined
-    process.env.HOME = undefined
-    process.env.XDG_RUNTIME_DIR = undefined
-    process.env.TMPDIR = undefined
+    Reflect.deleteProperty(process.env, 'HRC_RUNTIME_DIR')
+    Reflect.deleteProperty(process.env, 'HOME')
+    Reflect.deleteProperty(process.env, 'XDG_RUNTIME_DIR')
+    Reflect.deleteProperty(process.env, 'TMPDIR')
     const result = resolveRuntimeRoot()
     expect(result).toMatch(/^\/tmp\/hrc-\d+$/)
   })
@@ -125,8 +125,8 @@ describe('resolveRuntimeRoot (T-00949)', () => {
   })
 
   test('ignores empty XDG_RUNTIME_DIR', () => {
-    process.env.HRC_RUNTIME_DIR = undefined
-    process.env.HOME = undefined
+    Reflect.deleteProperty(process.env, 'HRC_RUNTIME_DIR')
+    Reflect.deleteProperty(process.env, 'HOME')
     process.env.XDG_RUNTIME_DIR = ''
     process.env.TMPDIR = '/my/tmp'
     const result = resolveRuntimeRoot()
@@ -147,23 +147,23 @@ describe('resolveStateRoot (T-00949)', () => {
   })
 
   test('falls back to HOME/praesidium/var/state/hrc when HRC_STATE_DIR is unset', () => {
-    process.env.HRC_STATE_DIR = undefined
+    Reflect.deleteProperty(process.env, 'HRC_STATE_DIR')
     process.env.HOME = '/home/testuser'
     process.env.XDG_STATE_HOME = '/xdg/state'
     expect(resolveStateRoot()).toBe('/home/testuser/praesidium/var/state/hrc')
   })
 
   test('falls back to XDG_STATE_HOME/hrc when HOME is unset', () => {
-    process.env.HRC_STATE_DIR = undefined
-    process.env.HOME = undefined
+    Reflect.deleteProperty(process.env, 'HRC_STATE_DIR')
+    Reflect.deleteProperty(process.env, 'HOME')
     process.env.XDG_STATE_HOME = '/xdg/state'
     expect(resolveStateRoot()).toBe('/xdg/state/hrc')
   })
 
   test('throws when HRC_STATE_DIR, HOME, and XDG_STATE_HOME are all unavailable', () => {
-    process.env.HRC_STATE_DIR = undefined
-    process.env.HOME = undefined
-    process.env.XDG_STATE_HOME = undefined
+    Reflect.deleteProperty(process.env, 'HRC_STATE_DIR')
+    Reflect.deleteProperty(process.env, 'HOME')
+    Reflect.deleteProperty(process.env, 'XDG_STATE_HOME')
     expect(() => resolveStateRoot()).toThrow(
       'Cannot resolve HRC state directory: set HRC_STATE_DIR, HOME, or XDG_STATE_HOME'
     )

@@ -33,6 +33,12 @@ async function readLaunchRecords(): Promise<Record<string, unknown>[]> {
   return records
 }
 
+// Assigning undefined stores the string "undefined" on Bun 1.4+, as in Node.
+function restoreEnv(key: string, value: string | undefined): void {
+  if (value === undefined) Reflect.deleteProperty(process.env, key)
+  else process.env[key] = value
+}
+
 beforeEach(async () => {
   originalStateDir = process.env['HRC_STATE_DIR']
   originalMetrics = process.env['HRC_METRICS']
@@ -42,8 +48,8 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  process.env['HRC_STATE_DIR'] = originalStateDir
-  process.env['HRC_METRICS'] = originalMetrics
+  restoreEnv('HRC_STATE_DIR', originalStateDir)
+  restoreEnv('HRC_METRICS', originalMetrics)
   await rm(stateRoot, { recursive: true, force: true })
 })
 
