@@ -155,7 +155,39 @@ fn run_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(Value::Object(m))
 }
 
+/// Every query key list() reads. Anything else is refused: an ignored filter
+/// returned unrelated runs to a caller that trusted it (T-14954; Lance
+/// ruling 2026-12-01, "Answer 400 for unknown run-list filters").
+const FILTERS: [&str; 14] = [
+    "runId",
+    "hostSessionId",
+    "generation",
+    "runtimeId",
+    "scopeRef",
+    "laneRef",
+    "dispatchIdempotencyKey",
+    "status",
+    "acceptedSince",
+    "acceptedBefore",
+    "completedSince",
+    "open",
+    "order",
+    "limit",
+];
+
 pub fn list(server: &Server, q: &HashMap<String, String>) -> Result<Response, ApiError> {
+    let mut unknown: Vec<&str> = q
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !FILTERS.contains(k))
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return Err(ApiError::bad(
+            format!("unknown run filter: {}", unknown.join(", ")),
+            Some(json!({"field":unknown[0],"unknown":unknown,"accepted":FILTERS})),
+        ));
+    }
     let generation = non_negative(q, "generation")?;
     let limit = non_negative(q, "limit")?;
     let status: Vec<String> = normalized(q, "status")
