@@ -11,6 +11,9 @@ import { dirname, resolve } from 'node:path'
 
 import { hermeticTestEnvironment } from './lib/hermetic-test-env'
 
+/** Variables that switch bun test to failures-only output (measured on 1.3.14 and 1.4.5). */
+const BUN_AGENT_QUIET_VARIABLES = ['CLAUDECODE', 'AGENT', 'REPL_ID'] as const
+
 export type TestAttempt = {
   durationMs: number
   exitCode: number
@@ -99,12 +102,13 @@ async function runFile(
     const logFd = openSync(logPath, 'a')
     // Match the root test tiers, including the environment a child with
     // no explicit env inherits. A preload alone cannot seal that environment.
+    const env: Record<string, string> = { ...hermeticTestEnvironment(process.env), TMPDIR: '/tmp' }
+    // bun test prints only failures when it detects an AI agent, which would
+    // strip every (pass) line from the retained log when an agent runs this.
+    for (const key of BUN_AGENT_QUIET_VARIABLES) delete env[key]
     const proc = Bun.spawn([process.execPath, 'test', '--timeout', '10000', `./${file}`], {
       cwd: process.cwd(),
-      env: {
-        ...hermeticTestEnvironment(process.env),
-        TMPDIR: '/tmp',
-      },
+      env,
       stdout: logFd,
       stderr: logFd,
       detached: true,
