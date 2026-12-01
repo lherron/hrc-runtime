@@ -76,8 +76,18 @@ predicate: >
   designation-mismatched establishment writes nothing locally. An address
   reservation is independent of any incarnation, is not free in any runtime or
   binding state, transfers rather than releases at succession, survives operator
-  eviction, and is freed only by explicit attributed release. External operator
-  eviction atomically finalizes HRC runtime and open runs, makes its participant
+  eviction, and is freed only by explicit attributed release. Only a
+  credential-bound Mable primary may release a single held address on its
+  home node. The operator confirms the incumbent has exited before requesting
+  release. HRC refuses for a BINDING, BOUND, DETACHED or RETIRING binding,
+  an ACTIVE attempt, or a previously activated attempt whose runtime is
+  still nonterminal. Release atomically settles eligible attempts, records
+  the caller and reason, and appends the
+  release event. A released reservation confers no participant ownership at
+  scope or session admission and refuses both direct and HRC-launched
+  registration. Historical runtime ownership remains available to operations
+  on those runtimes. External operator eviction atomically finalizes HRC
+  runtime and open runs, makes its participant
   attempt absorbing and audits operator_evict, then removes HRC's attach-token
   file and disconnects local observation without broker lifecycle RPCs, signals,
   presentation teardown, continuation loss or placement mutation. The fence
@@ -206,6 +216,8 @@ predicate: >
   coordinated cutover.
 authority: T-12431 absence-only exhausted-establishment inspect amendment approved by Daedalus in reply to EN-44920, 2026-11-03, following Mable fix-forward direction and failed production acceptance EN-44918; supersedes the existing-row refusal approved in EN-44895 / bb66cd24 (design approval only); Lance direct instruction 2026-09-15 to complete protocol join without another Daedalus round, Astra revision 7 resolves EN-12457 functional gaps and supersedes prior admission clauses; retained Daedalus approvals of T-08344 DESIGN.md rev 6 (C-21192 / EN-08780) and ADAPTER-SEAM.md rev 2 (C-21247 / EN-08846), 2026-09-09; host participant lifecycle revision 5 at 0c1fecaaebfc231f9335057504f193e58d3c6d65 (reply to EN-12283), 2026-09-15; wrkq:T-08207 revision 11 participant F1 fence, Daedalus approval 2026-09-26; Lance ruling 2026-10-20 on participant-owned direct-join continuity, T-11435 contract amendment at a0312402d2bdbd156f7db1af8266a2dd6a5de6c8 approved by Daedalus on resubmission EN-32589, contract approval only
 source:
+  - wrkq:T-14921
+  - crates/hrc-native/src/server/turns/restart.rs
   - wrkq:T-13691
   - crates/hrc-native/src/server/broker/controller/terminal.rs
   - wrkq:T-13434
@@ -232,6 +244,7 @@ source:
   - crates/hrc-native/src/server/broker/participants/descriptor.rs
   - crates/hrc-native/src/server/broker/participants/mod.rs
 required_tests:
+  - T-14921 isolated owner acceptance proves ordinary turn birth and session restart with a retained participant runtime, refusal at both registration entrances without a new binding, refusal of release on a live binding, and repeat release readback
   - T-12619 crates/hrc-native/e2e/participant_eviction.py proves both terminate and context eviction with a real ASP broker fixture, HRC token removal, old-attempt refusal after owner restart, idempotent audit, preserved external process and presentation, continuation, placement and held reservation
   - T-12431 isolated real broker and native daemon prove exhausted attempt without runtime row returns 409 participant_establishment_exhausted, exhausted attempt with runtime row retains the previous runtime inspect view, and unrelated unknown runtime returns 404 unknown_runtime; installed Foundry waiter observes no-row terminal refusal with bounded inspect calls in the native owner log
   - T-12431 after activation observe ten full minutes with zero injector inspect 409s and zero periodic_sweep_failed, comparing inspect and broker-event query rates with the pre-activation 2026-11-04 01:20:54-01:30:54Z baseline; no ACP change
@@ -283,6 +296,9 @@ reopen_when:
 supersedes: []
 superseded_by: []
 design_review: >
+  2026-11-30 Daedalus approved T-14921 etag 6 in reply to EN-66927. The
+  release authority and post-release ownership rules apply to the approved
+  design. Implementation and owner acceptance are pending.
   2026-11-17 Daedalus approved T-13691 revision 5, etag 13, answering
   EN-57501. External detachment records lost observation and leaves the
   broker's settlement authority intact. Implementation evidence is pending
