@@ -123,9 +123,9 @@ def main():
             schema = body['schema']
             assert body['running'] is True and schema['readable'] is True, body
             assert schema['pending'] == [] and schema['schemaAhead'] is False, schema
-            assert schema['storeVersion'] == schema['releaseVersion'] == '0140_session_index_ignores_detach_activity', schema
+            assert schema['storeVersion'] == schema['releaseVersion'] == '0141_session_index_ignores_release_activity', schema
             store_ids = ids(db)
-            assert len(store_ids) == 118
+            assert len(store_ids) == 119
             results.append({'case': 'fresh_state_dir_no_bun', 'pass': True, 'created': created[0],
                             'statusSchema': schema, 'pathHasBun': False})
 

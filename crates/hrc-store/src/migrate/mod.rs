@@ -77,6 +77,11 @@ pub const FORWARD: &[Forward] = &[
         rebuild: false,
         apply: forward::m0140_session_index_ignores_detach_activity,
     },
+    Forward {
+        id: "0141_session_index_ignores_release_activity",
+        rebuild: false,
+        apply: forward::m0141_session_index_ignores_release_activity,
+    },
 ];
 
 /// Who moved the store, recorded in the `store.migrated` row of an upgrade.

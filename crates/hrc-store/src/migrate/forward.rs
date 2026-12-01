@@ -287,3 +287,40 @@ CREATE TRIGGER session_index_hrc_event_insert
     )?;
     Ok(())
 }
+
+/// HRC's own bookkeeping events are not session activity. 0140 excluded the
+/// startup `runtime.detached`; the operator's `participant.address_released`
+/// (T-14921) has the same shape, so releasing 27 dead foundry test scopes
+/// sorted them to the top of the session list as recently active. Exclude
+/// both, and give rows stamped by a release their latest other event's time.
+pub fn m0141_session_index_ignores_release_activity(conn: &Connection) -> anyhow::Result<()> {
+    conn.execute_batch(
+        "DROP TRIGGER session_index_hrc_event_insert;
+CREATE TRIGGER session_index_hrc_event_insert
+      AFTER INSERT ON hrc_events
+      WHEN NEW.event_kind NOT IN ('runtime.detached', 'participant.address_released')
+      BEGIN
+        UPDATE session_index
+        SET last_activity_at = max(last_activity_at, NEW.ts)
+        WHERE host_session_id = NEW.host_session_id AND generation = NEW.generation;
+      END;
+        UPDATE session_index
+        SET last_activity_at = COALESCE(
+          (
+            SELECT MAX(e.ts) FROM hrc_events e
+            WHERE e.host_session_id = session_index.host_session_id
+              AND e.generation = session_index.generation
+              AND e.event_kind NOT IN ('runtime.detached', 'participant.address_released')
+          ),
+          session_index.created_at
+        )
+        WHERE EXISTS (
+          SELECT 1 FROM hrc_events d
+          WHERE d.event_kind = 'participant.address_released'
+            AND d.host_session_id = session_index.host_session_id
+            AND d.generation = session_index.generation
+            AND d.ts = session_index.last_activity_at
+        );",
+    )?;
+    Ok(())
+}
