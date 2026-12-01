@@ -223,7 +223,8 @@ class FakeAspd:
         # f3/f4: a task named gate-<harness>-* resolves that hrcpty profile.
         task = context.get('taskId') or ''
         provider, frontend, harness = {'claude-hrcpty': ('anthropic', 'claude-code', 'claude-hrcpty'),
-                                       'codex-hrcpty': ('openai', 'codex-cli', 'codex-hrcpty')}.get(
+                                       'codex-hrcpty': ('openai', 'codex-cli', 'codex-hrcpty'),
+                                       'antigravity': ('google', 'antigravity', 'antigravity')}.get(
             task[5:-9] if task.startswith('gate-') else '', ('google', 'antigravity-cli', 'antigravity-hrcpty'))
         return {'schemaVersion': 'aspc-resolve-runtime-declaration-response/v1', 'ok': True,
                 'placement': {'agentRoot': self.agent_root, 'projectRoot': root, 'cwd': root, 'runMode': 'task',
@@ -492,6 +493,7 @@ class GateLeg:
       f1 the intent names harness.id `antigravity-cli` (the placement hint)
       f2 no intent (mail and summon births): the declaration aspd resolves
          reports effectiveHarness `antigravity-hrcpty` (the observed branch)
+      f5/f6 the headless harness id `antigravity`, hinted and observed
       f3/f4 the same observed branch for claude-hrcpty and codex-hrcpty
          profiles (adapters claude, codex; their credential checks read this
          host's HOME, so they pass where claude/codex are signed in)
@@ -529,7 +531,12 @@ class GateLeg:
                 ('CE.f1.hint-antigravity-cli-passes-gate', 'agy-hint', hint, 'antigravity'),
                 ('CE.f2.observed-antigravity-hrcpty-passes-gate', 'agy-observed', None, 'antigravity'),
                 ('CE.f3.observed-claude-hrcpty-passes-gate', 'gate-claude-hrcpty', None, 'claude'),
-                ('CE.f4.observed-codex-hrcpty-passes-gate', 'gate-codex-hrcpty', None, 'codex')):
+                ('CE.f4.observed-codex-hrcpty-passes-gate', 'gate-codex-hrcpty', None, 'codex'),
+                # The headless antigravity harness id (antigravity-acp driver):
+                # hinted, and observed as aspd reports it for both variants.
+                ('CE.f5.hint-antigravity-passes-gate', 'agy-hint2',
+                 {**hint, 'harness': {**hint['harness'], 'id': 'antigravity', 'interactive': False}}, 'antigravity'),
+                ('CE.f6.observed-antigravity-passes-gate', 'gate-antigravity', None, 'antigravity')):
             status, out, observed = self.resolve(task, intent)
             text = json.dumps(out)
             r.check(check, status == 200 and isinstance(out, dict) and out.get('hostSessionId') and observed == [adapter]

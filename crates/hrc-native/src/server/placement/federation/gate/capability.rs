@@ -44,7 +44,7 @@ fn adapter_id(hint: Option<&Value>, observed: Option<&str>) -> Option<&'static s
             "pi" | "pi-cli" => Some("pi"),
             "pi-sdk" => Some("pi-sdk"),
             "muse-cli" => Some("muse"),
-            "antigravity-cli" => Some("antigravity"),
+            "antigravity" | "antigravity-cli" => Some("antigravity"),
             _ => None,
         };
     }
@@ -59,7 +59,7 @@ fn adapter_id(hint: Option<&Value>, observed: Option<&str>) -> Option<&'static s
         // (raspd declaration.rs) unchanged.
         "claude-hrcpty" => Some("claude"),
         "codex-hrcpty" => Some("codex"),
-        "antigravity-hrcpty" => Some("antigravity"),
+        "antigravity" | "antigravity-hrcpty" => Some("antigravity"),
         _ => None,
     }
 }
