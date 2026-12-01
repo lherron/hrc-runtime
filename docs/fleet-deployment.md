@@ -293,8 +293,10 @@ linger. Two traps that cost real time:
   put that shim in `argv[0]`, so **every** harness session inherited a long-lived
   token — which Claude Code treats as inference-only, permanently breaking
   `/remote-control` ("requires a full-scope login token") no matter how often you
-  re-run `claude auth login`. Retired 2026-08-24: shim replaced by a symlink to
-  `~/.bun/bin/claude`, token file renamed `.disabled`. Auth now comes from
+  re-run `claude auth login`. Retired 2026-08-24: shim removed, token file renamed
+  `.disabled`. Since 2026-11-30 hrcdev uses the native Claude installer like max3
+  and mini (`~/.local/bin/claude` -> `~/.local/share/claude/versions/<v>`), upgraded
+  nightly by foundry's agent-cli-upgrade job. Auth now comes from
   `~/.claude/.credentials.json` like every other node. When diagnosing this class,
   note the var is **invisible to `env` inside the session** (Claude deletes it from
   `process.env` at startup) — read the exec env with `ps -Eww -p <pid>`, and check
