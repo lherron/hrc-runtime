@@ -427,11 +427,43 @@ commit_owner_exe() {
 # Refuses, before writing, unless the backups volume has room for the store and
 # its WAL plus 2 GiB, so a backup never fills the disk under the live daemon.
 BACKUP_HEADROOM_KIB=$((2 * 1024 * 1024))
+
+# Backups taken by an earlier activation move off the boot volume, where Time
+# Machine's local snapshots kept them pinned (Lance 2026-12-01: "Move to NAS").
+# Configured per node by $OWNER_ROOT/backup-offload, whose first line is the
+# destination directory (max3: ~/nas/artifacts/hrc-backups/max3); without the
+# file this does nothing. Each file is copied by rsync, which checks every
+# transferred file against a whole-file checksum, and the local copy is removed
+# only after rsync succeeds. Copies there older than 30 days are deleted. Any
+# failure warns and keeps the local file: the free-space check still decides.
+offload_backups() {
+  local dir="$1" cfg="$OWNER_ROOT/backup-offload" dest f name
+  [[ -f "$cfg" ]] || return 0
+  dest="$(head -n 1 "$cfg")"
+  dest="${dest/#\~/$HOME}"
+  [[ -n "$dest" ]] || { echo "[stage] WARN backup offload: $cfg names no directory" >&2; return 0; }
+  mkdir -p "$dest" 2>/dev/null || { echo "[stage] WARN backup offload: cannot reach $dest; backups stay local" >&2; return 0; }
+  for f in "$dir"/pre-activate-*.sqlite; do
+    [[ -f "$f" ]] || continue
+    name="$(basename "$f")"
+    echo "[stage] backup offload: $name -> $dest"
+    if rsync -a "$f" "$dest/$name" && [[ "$(file_size "$f")" == "$(file_size "$dest/$name")" ]]; then
+      rm -f "$f"
+    else
+      echo "[stage] WARN backup offload: copying $name to $dest failed; it stays local" >&2
+    fi
+  done
+  find "$dest" -maxdepth 1 -name 'pre-activate-*.sqlite' -mtime +30 -print -delete 2>/dev/null |
+    sed 's/^/[stage] backup offload: aged out /' || true
+  return 0
+}
+
 backup_store() {
   local db="$1" exe="$2" dir backup size wal=0 need avail
   [[ -f "$db" ]] || fail "no store at $db; nothing staged"
   dir="$(dirname "$db")/backups"
   mkdir -p "$dir" || fail "cannot create $dir; nothing staged"
+  offload_backups "$dir"
   backup="$dir/pre-activate-$(date -u +%Y%m%dT%H%M%SZ)-$$.sqlite"
   size="$(file_size "$db")"
   [[ -f "$db-wal" ]] && wal="$(file_size "$db-wal")"
@@ -583,8 +615,9 @@ case "$cmd" in
     jq -r .state <<<"$reading" ;;
   stage) stage "$@" ;;
   log-mark) log_mark ;;
+  offload-backups) offload_backups "$(dirname "$(owner_db)")/backups" ;;
   boot-check) boot_check "$@" ;;
   refresh-plist) refresh_plist "$@" ;;
   bootstrap) wait_unloaded; bootstrap_owner ;;
-  *) echo "usage: $0 kind|log-path|schema-state|stage|log-mark|boot-check|refresh-plist|bootstrap ..." >&2; exit 2 ;;
+  *) echo "usage: $0 kind|log-path|schema-state|stage|log-mark|offload-backups|boot-check|refresh-plist|bootstrap ..." >&2; exit 2 ;;
 esac

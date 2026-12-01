@@ -158,6 +158,16 @@ refuses a backup that would not fit. The daemon ages backups out first in each
 nightly maintenance run, so a node with no activation for weeks still gets the
 space back (T-12695, T-13046).
 
+A node with `$OWNER_ROOT/backup-offload` (first line: a destination directory)
+moves its existing backups off the boot volume at the start of the next
+backup, before the free-space check: rsync copies each file and the local copy
+goes only after the copy succeeds. Copies there are deleted after 30 days. An
+unreachable destination warns and keeps the files local. max3 offloads to
+`~/nas/artifacts/hrc-backups/max3` on TrueNAS, because Time Machine's local
+snapshots pinned deleted backups on its boot volume. `hrc-owner.sh
+offload-backups` runs the same step by hand. Other nodes have no file and keep
+backups local.
+
 A backup goes when it is at least 7 days old, measured from the later of its
 filename stamp and its mtime, and the store has moved past it. Each run reports the removed count as `backupsRemoved` in `retention.report`.
 The following conditions keep a backup:
