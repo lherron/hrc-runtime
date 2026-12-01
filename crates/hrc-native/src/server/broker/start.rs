@@ -1001,15 +1001,7 @@ fn free(server: &Shared, session: &Value) -> Result<bool, ApiError> {
         return Ok(false);
     }
     let db = server.read()?;
-    let reserved: bool = db
-        .sqlite
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM participant_registrations WHERE scope_ref=?1) OR EXISTS(SELECT 1 FROM participant_address_reservations WHERE scope_ref=?1 AND state='held')",
-            [scope],
-            |r| r.get(0),
-        )
-        .map_err(anyhow::Error::from)?;
-    if reserved {
+    if db.participant_scope_reserved(scope)? {
         return Ok(false);
     }
     let mut stmt = db

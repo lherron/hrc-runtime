@@ -3,6 +3,7 @@ const EXACT: &[(&str, &str)] = &[
     ("GET", "/v1/streams/open"),
     ("POST", "/v1/participants/attach"),
     ("POST", "/v1/participants/register"),
+    ("POST", "/v1/participants/release"),
     ("POST", "/v1/participants/unpark"),
     ("POST", "/v1/sessions/resolve"),
     ("GET", "/v1/sessions/get"),

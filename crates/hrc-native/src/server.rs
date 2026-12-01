@@ -605,6 +605,8 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
                 Err(error)
             }
         }
+    } else if method == Method::POST && uri.path() == "/v1/participants/release" {
+        parse_body(&body).and_then(|body| participants::release(server, &headers, body))
     } else if method == Method::POST && uri.path() == "/v1/participants/unpark" {
         match parse_body(&body) {
             Ok(value) => participants::unpark(server, value).await,
@@ -907,6 +909,7 @@ fn implemented(method: &Method, path: &str) -> bool {
                 "/v1/participants/register",
                 "/v1/participants/attach",
                 "/v1/participants/unpark",
+                "/v1/participants/release",
                 "/v1/placements/resolve",
                 "/v1/declarations/resolve",
                 "/v1/transcript-search",

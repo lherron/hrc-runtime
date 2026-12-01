@@ -86,6 +86,7 @@ pub fn category(kind: &str) -> Option<&'static str> {
         "inflight.accepted" | "inflight.rejected" => "inflight",
         "surface.bound" | "surface.rebound" | "surface.unbound" => "surface",
         "context.cleared" => "context",
+        "participant.address_released" => "participant",
         "server.shutting_down"
         | "server.stopped"
         | "server.previous_exit_unattributed"

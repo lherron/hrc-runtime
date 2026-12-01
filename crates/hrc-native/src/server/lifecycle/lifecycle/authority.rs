@@ -197,6 +197,29 @@ pub fn authorize_principal(
     ))
 }
 
+/// Address release requires a verified primary even on the local listener.
+pub fn authorize_participant_release(
+    server: &Server,
+    headers: &HeaderMap,
+) -> Result<&'static str, ApiError> {
+    let action = "release a participant address";
+    let target = server.federation.node_id();
+    let binding = credentials::verify_caller(server, headers)
+        .map_err(|e| error(action, target, e.code, e.detail))?;
+    if !mable_primary(&binding.scope_ref) {
+        return Err(error(
+            action,
+            target,
+            "not_authorized",
+            format!(
+                "only mable@<project>:primary may {action}; caller is {}",
+                binding.scope_ref
+            ),
+        ));
+    }
+    Ok("agent:mable")
+}
+
 pub fn authorize(
     server: &Server,
     headers: &HeaderMap,

@@ -12,6 +12,7 @@ mod worktrees;
 /// Commands this module owns; `None` leaves the path to the shared dispatcher.
 pub(crate) fn dispatch(path: &str, args: &Parsed<'_>) -> Option<Result<()>> {
     Some(match path {
+        "admin participants release" => release_participant(args),
         "admin metrics report" => metrics_report::report(args),
         "admin metrics routes" => metrics_report::routes(args),
         "admin runs sweep-zombies" => run_repair::command("sweep-zombies"),
@@ -22,6 +23,30 @@ pub(crate) fn dispatch(path: &str, args: &Parsed<'_>) -> Option<Result<()>> {
         "admin worktrees prune" => worktrees::command(args, false),
         _ => return None,
     })
+}
+
+fn release_participant(args: &Parsed<'_>) -> Result<()> {
+    let scope = args
+        .value("scope")
+        .ok_or_else(|| Error::usage("--scope is required"))?;
+    let reason = args
+        .value("reason")
+        .ok_or_else(|| Error::usage("--reason is required"))?;
+    let mut body = json!({"scopeRef":scope,"reason":reason});
+    if let Some(lane) = args.value("lane") {
+        body["laneRef"] = lane.into();
+    }
+    let client = crate::client::Daemon::connect()?;
+    let status = client.get("/v1/status", &[])?;
+    let runtime = status["runtimeRoot"].as_str().unwrap_or_default();
+    let released = client.post_headers(
+        "/v1/participants/release",
+        body,
+        &crate::restartme::lifecycle_headers(runtime),
+        None,
+    )?;
+    crate::cli_println!("{released}");
+    Ok(())
 }
 
 fn env(key: &str) -> Option<String> {

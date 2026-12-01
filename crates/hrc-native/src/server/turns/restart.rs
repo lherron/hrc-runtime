@@ -488,19 +488,16 @@ pub fn refuse_participant(
     let lane = session["laneRef"].as_str().unwrap_or("");
     let participant = {
         let db = server.read()?;
-        let served = db
-            .runtimes_where("host_session_id=?", [host])?
+        if db
+            .participant_reservation(scope, lane)?
+            .is_some_and(|r| r["state"] == "released")
+        {
+            return Ok(());
+        }
+        db.runtimes_where("host_session_id=?", [host])?
             .into_iter()
-            .any(|r| hrc_store::participant_served(&r["runtimeStateJson"]));
-        served
-            || db
-                .sqlite
-                .query_row(
-                    "SELECT 1 FROM participant_registrations WHERE scope_ref=? LIMIT 1",
-                    [scope],
-                    |_| Ok(()),
-                )
-                .is_ok()
+            .any(|r| hrc_store::participant_served(&r["runtimeStateJson"]))
+            || db.participant_registration_by_scope(scope)?.is_some()
     };
     if participant {
         return Err(unavailable(

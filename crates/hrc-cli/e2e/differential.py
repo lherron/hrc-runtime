@@ -120,7 +120,7 @@ def main():
         'controls.py': 'runtime capture|runtime interrupt|runtime terminate|capture status|session drop-continuation|session rotate|admin surface bind',
         'server_lifecycle.py': 'server stop|server restart',
         'server_start.py': 'server start', 'daemon_entrypoints.py': 'server|server serve',
-        'differential.py': '|monitor|admin|admin broker-verify|admin events|admin runs|admin surface|capture|federation|runtime|server tmux|session|session meta|target',
+        'differential.py': '|monitor|admin|admin broker-verify|admin events|admin participants|admin participants release|admin runs|admin surface|capture|federation|runtime|server tmux|session|session meta|target',
         'status.py': 'server status', 'retired-turn-protocol-parity': 'turn',
         'retired-monitor-read-parity': 'monitor events|monitor transcript|monitor stats|monitor show|monitor session-report',
         'retired-monitor-wait-parity': 'monitor wait', 'retired-monitor-watch-parity': 'monitor watch',

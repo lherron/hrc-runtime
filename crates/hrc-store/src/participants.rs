@@ -1,7 +1,9 @@
 //! Direct participant identity allocation. Profile/hosting effects happen later.
+mod release;
 mod succession;
 use crate::{Store, derive_identity, timestamp};
 use anyhow::{Context, Result};
+pub use release::ParticipantRelease;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -197,6 +199,38 @@ fn registration(db: &Connection, id: &str) -> Result<Option<Value>> {
         )
         .optional()?)
 }
+fn reservation_at(db: &Connection, scope: &str, lane: &str) -> Result<Option<Value>> {
+    Ok(db
+        .query_row(
+            "SELECT * FROM participant_address_reservations WHERE scope_ref=? AND lane_ref=?",
+            [scope, lane],
+            raw_row,
+        )
+        .optional()?)
+}
+
+/// Registrations are unique by scope. An alternate lane declaration cannot
+/// reuse the retained registration of a released address.
+fn released_registration_refusal(
+    db: &Connection,
+    scope: &str,
+    lane: &str,
+) -> Result<Option<ParticipantJoin>> {
+    let released: Option<String> = db.query_row(
+        "SELECT reservation_id FROM participant_address_reservations
+         WHERE scope_ref=?1 AND state='released' AND
+         (lane_ref=?2 OR lane_ref=(SELECT lane_ref FROM participant_registrations WHERE scope_ref=?1))",
+        [scope, crate::storage_lane(lane)],
+        |row| row.get(0),
+    ).optional()?;
+    Ok(released.map(|id| ParticipantJoin::Refused(json!({
+        "status":"rejected",
+        "reason":"participant_scope_occupied",
+        "detail":format!("{scope} carries a released reservation {id}; a released address is re-claimed under a new explicit operation"),
+        "observed":{"reservationState":"released"},
+    }))))
+}
+
 fn latest(db: &Connection, id: &str) -> Result<Option<Value>> {
     Ok(db.query_row("SELECT * FROM participant_registration_attempts WHERE registration_id=? ORDER BY attach_epoch DESC LIMIT 1",[id],raw_row).optional()?)
 }
@@ -361,6 +395,10 @@ impl Store {
         let tx = self
             .sqlite
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let lane = body["laneRef"].as_str().unwrap_or("main");
+        if let Some(refused) = released_registration_refusal(&tx, scope, lane)? {
+            return Ok(refused);
+        }
         let reg = tx
             .query_row(
                 "SELECT * FROM participant_registrations WHERE scope_ref=?",
@@ -449,17 +487,29 @@ impl Store {
             );
         }
         let now = timestamp();
-        let mut changed = tx.execute("UPDATE participant_registration_attempts SET state='ABANDONED',disposition_reason=?,establishment_work_state='completed',establishment_next_attempt_at=NULL,establishment_last_error=?,updated_at=? WHERE attempt_id=? AND state NOT IN ('ABANDONED','TERMINAL','SUPERSEDED')",params![reason,reason,now,attempt_id])? == 1;
-        changed |= tx.execute("UPDATE participant_registration_attempts SET recovery_disposition='abandoned',recovery_reason=?,updated_at=? WHERE attempt_id=? AND recovery_disposition='unresolved'",params![reason,now,attempt_id])? == 1;
-        if let Some(binding) = a["host_binding_id"].as_str() {
-            changed |= tx.execute("UPDATE participant_host_bindings SET state='RETIRED',retired_at=?,disposition_reason=?,updated_at=? WHERE binding_id=? AND state!='RETIRED'",params![now,reason,now,binding])? == 1;
-        }
-        tx.execute("UPDATE runtimes SET status='failed',status_changed_at=?,lifecycle_terminal_reason=?,updated_at=? WHERE runtime_id=? AND (status='starting' OR ?)", params![now,reason,now,a["runtime_id"].as_str(),failed_establishment])?;
-        tx.execute("UPDATE runtime_operations SET status='failed',completed_at=?,updated_at=? WHERE operation_id=? AND (status='starting' OR ?)", params![now,now,a["operation_id"].as_str(),failed_establishment])?;
-        tx.execute("UPDATE broker_invocations SET invocation_state='failed',updated_at=? WHERE invocation_id=? AND invocation_state IN ('starting','ready')", params![now,a["invocation_id"].as_str()])?;
+        let changed = abandon_attempt(&tx, &a, reason, &now, failed_establishment)?;
         tx.commit()?;
         Ok(ParticipantAbandon::Abandoned { changed })
     }
+}
+
+fn abandon_attempt(
+    db: &Connection,
+    a: &Value,
+    reason: &str,
+    now: &str,
+    failed_establishment: bool,
+) -> Result<bool> {
+    let attempt_id = a["attempt_id"].as_str().context("attempt identity")?;
+    let mut changed = db.execute("UPDATE participant_registration_attempts SET state='ABANDONED',disposition_reason=?,establishment_work_state='completed',establishment_next_attempt_at=NULL,establishment_last_error=?,updated_at=? WHERE attempt_id=? AND state NOT IN ('ABANDONED','TERMINAL','SUPERSEDED')",params![reason,reason,now,attempt_id])? == 1;
+    changed |= db.execute("UPDATE participant_registration_attempts SET recovery_disposition='abandoned',recovery_reason=?,updated_at=? WHERE attempt_id=? AND recovery_disposition='unresolved'",params![reason,now,attempt_id])? == 1;
+    if let Some(binding) = a["host_binding_id"].as_str() {
+        changed |= db.execute("UPDATE participant_host_bindings SET state='RETIRED',retired_at=?,disposition_reason=?,updated_at=? WHERE binding_id=? AND state!='RETIRED'",params![now,reason,now,binding])? == 1;
+    }
+    db.execute("UPDATE runtimes SET status='failed',status_changed_at=?,lifecycle_terminal_reason=?,updated_at=? WHERE runtime_id=? AND (status='starting' OR ?)", params![now,reason,now,a["runtime_id"].as_str(),failed_establishment])?;
+    db.execute("UPDATE runtime_operations SET status='failed',completed_at=?,updated_at=? WHERE operation_id=? AND (status='starting' OR ?)", params![now,now,a["operation_id"].as_str(),failed_establishment])?;
+    db.execute("UPDATE broker_invocations SET invocation_state='failed',updated_at=? WHERE invocation_id=? AND invocation_state IN ('starting','ready')", params![now,a["invocation_id"].as_str()])?;
+    Ok(changed)
 }
 
 /// Direct registration in the caller's transaction, which commits it.
@@ -474,6 +524,9 @@ fn register_direct(
         .as_str()
         .context("validated scope")?;
     let lane = body["laneRef"].as_str().unwrap_or("main");
+    if let Some(refused) = released_registration_refusal(tx, scope, lane)? {
+        return Ok(refused);
+    }
     let incarnation = body["hostIncarnationId"]
         .as_str()
         .context("validated incarnation")?;
@@ -547,13 +600,7 @@ fn register_direct(
             ),
         ));
     }
-    let reservation = tx
-        .query_row(
-            "SELECT * FROM participant_address_reservations WHERE scope_ref=? AND lane_ref=?",
-            [scope, lane],
-            raw_row,
-        )
-        .optional()?;
+    let reservation = reservation_at(tx, scope, lane)?;
     let reservation_id = if let Some(ref reservation) = reservation {
         let id = reservation["reservation_id"]
             .as_str()
@@ -562,15 +609,6 @@ fn register_direct(
             let remote = reservation["home_node_id"].as_str().unwrap_or("");
             return Ok(ParticipantJoin::Refused(
                 json!({"status":"rejected","reason":"participant_scope_bound_elsewhere","detail":format!("{scope} is reserved on {remote}; register the host there"),"observed":{"homeNodeId":remote}}),
-            ));
-        }
-        if reservation["state"] != "held" {
-            return Ok(refusal(
-                "rejected",
-                "participant_scope_occupied",
-                format!(
-                    "{scope} carries a released reservation {id}; a released address is re-claimed under a new explicit operation"
-                ),
             ));
         }
         id.to_owned()
@@ -726,12 +764,29 @@ impl Store {
     pub fn participant_latest_attempt(&self, registration_id: &str) -> Result<Option<Value>> {
         latest(&self.sqlite, registration_id)
     }
-    /// getRegistrationByScopeRef: the registration addressed by a session's scope.
+    pub fn participant_reservation(&self, scope: &str, lane: &str) -> Result<Option<Value>> {
+        reservation_at(&self.sqlite, scope, crate::storage_lane(lane))
+    }
+
+    /// Claim admission keeps scope-wide occupancy even on lanes other than main.
+    pub fn participant_scope_reserved(&self, scope: &str) -> Result<bool> {
+        let held: bool = self.sqlite.query_row(
+            "SELECT EXISTS(SELECT 1 FROM participant_address_reservations WHERE scope_ref=? AND state='held')",
+            [scope],
+            |row| row.get(0),
+        )?;
+        Ok(held || self.participant_registration_by_scope(scope)?.is_some())
+    }
+
+    /// The current registration by scope. Legacy rows without a reservation still own it.
     pub fn participant_registration_by_scope(&self, scope: &str) -> Result<Option<Value>> {
         Ok(self
             .sqlite
             .query_row(
-                "SELECT * FROM participant_registrations WHERE scope_ref=?",
+                "SELECT p.* FROM participant_registrations p WHERE p.scope_ref=? AND NOT EXISTS (
+                    SELECT 1 FROM participant_address_reservations a
+                    WHERE a.scope_ref=p.scope_ref AND a.lane_ref=p.lane_ref AND a.state='released'
+                )",
                 [scope],
                 raw_row,
             )

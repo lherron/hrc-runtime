@@ -188,24 +188,32 @@ pub async fn allocate_claim(
     };
     // Allocation mints the runtime id. launch_attempt replaces this
     // unpublished provisional endpoint before any file or process exists.
-    let registration = done(
-        super::allocate_hrc_launched_claim(
-            server,
-            scope,
-            lane,
-            Path::new(&cwd),
-            &server.runtime.join("pending-launch.sock"),
-            continuation,
-            &PredecessorGone {
-                detail:
-                    "terminal predecessor; no identified supervisor under continuity start gate"
-                        .into(),
-            },
-            claim,
-        )
-        .await?,
+    let answer = super::allocate_hrc_launched_claim(
+        server,
+        scope,
+        lane,
+        Path::new(&cwd),
+        &server.runtime.join("pending-launch.sock"),
+        continuation,
+        &PredecessorGone {
+            detail: "terminal predecessor; no identified supervisor under continuity start gate"
+                .into(),
+        },
+        claim,
     )
-    .map_err(|e| {
+    .await?;
+    if let Answer::Refused(value) = &answer
+        && value["reason"] == "participant_scope_occupied"
+        && value["observed"]["reservationState"] == "released"
+    {
+        return Err(crate::server::turns::admission::unavailable(
+            value["detail"]
+                .as_str()
+                .unwrap_or("participant scope is occupied"),
+            json!({"scopeRef":scope,"reason":"participant_scope_occupied","retryable":false}),
+        ));
+    }
+    let registration = done(answer).map_err(|e| {
         crate::server::turns::admission::unavailable(
             e.to_string(),
             json!({"scopeRef":scope,"reason":"host_binding_conflict","retryable":true}),

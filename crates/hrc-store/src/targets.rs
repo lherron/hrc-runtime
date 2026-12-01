@@ -3,17 +3,6 @@ use anyhow::{Context, Result};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 impl Store {
-    pub fn participant_reservation(&self, scope: &str, lane: &str) -> Result<Option<Value>> {
-        Ok(self
-            .sqlite
-            .query_row(
-                "SELECT * FROM participant_address_reservations WHERE scope_ref=? AND lane_ref=?",
-                [scope, crate::storage_lane(lane)],
-                super::participants::raw_row,
-            )
-            .optional()?)
-    }
-
     /// Addressed work can never be served by this latest attempt. Binding and
     /// runtime liveness deliberately do not participate: eviction leaves BOUND.
     pub fn participant_host_not_serving(&self, scope: &str, lane: &str) -> Result<bool> {
@@ -23,14 +12,15 @@ impl Store {
         if reservation["state"] != "held" {
             return Ok(false);
         }
-        let registration = self.sqlite.query_row(
-            "SELECT registration_id FROM participant_registrations WHERE scope_ref=? AND lane_ref=?",
-            [scope, crate::storage_lane(lane)], |r| r.get::<_, String>(0),
-        ).optional()?;
-        let attempt = registration
-            .map(|id| self.participant_latest_attempt(&id))
-            .transpose()?
-            .flatten();
+        let registration = self.participant_registration_by_scope(scope)?;
+        let attempt = match registration.filter(|r| r["lane_ref"] == crate::storage_lane(lane)) {
+            Some(reg) => self.participant_latest_attempt(
+                reg["registration_id"]
+                    .as_str()
+                    .context("registration identity")?,
+            )?,
+            None => None,
+        };
         Ok(attempt.is_none_or(|a| {
             matches!(
                 a["state"].as_str(),

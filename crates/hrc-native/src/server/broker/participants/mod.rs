@@ -392,6 +392,52 @@ pub fn abandon_hrc_launched(
     })
 }
 
+pub fn release(
+    server: &super::Shared,
+    headers: &axum::http::HeaderMap,
+    body: Value,
+) -> Result<Response, ApiError> {
+    let principal = crate::server::lifecycle::authorize_participant_release(server, headers)?;
+    shape(&body, &["scopeRef", "laneRef", "reason"], "release")?;
+    let scope = required(&body, "scopeRef")?;
+    hrc_common::scope::validate_scope(&scope).map_err(|e| {
+        malformed(
+            format!("scopeRef must be a valid ScopeRef: {e}"),
+            Some("scopeRef"),
+        )
+    })?;
+    let lane = optional(&body, "laneRef")?.unwrap_or_else(|| "main".into());
+    let reason = required(&body, "reason")?;
+    if body["reason"]
+        .as_str()
+        .is_some_and(|s| s.chars().count() > 256)
+    {
+        return Err(malformed(
+            "reason must be at most 256 characters",
+            Some("reason"),
+        ));
+    }
+    let home = participant_home(server);
+    match server
+        .write(|db| db.release_participant_address(&scope, &lane, &home, principal, &reason))?
+    {
+        hrc_store::ParticipantRelease::Released(value) => {
+            server.ledger_committed();
+            Ok(Json(value).into_response())
+        }
+        hrc_store::ParticipantRelease::Refused {
+            code,
+            message,
+            detail,
+        } => Err(ApiError::domain(
+            StatusCode::CONFLICT,
+            code,
+            message,
+            Some(detail),
+        )),
+    }
+}
+
 /// T-13189: a host clears its parked disposition by address. Clear-only;
 /// parking stays on /v1/terminate and the reservation stays held.
 pub async fn unpark(server: &super::Shared, body: Value) -> Result<Response, ApiError> {
