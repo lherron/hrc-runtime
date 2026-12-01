@@ -107,11 +107,11 @@
 
     "agent-action-render": ["agent-action-render@workspace:packages/agent-action-render"],
 
-    "agent-scope": ["agent-scope@0.1.1-dev.20261130165045", "http://mini:4873/agent-scope/-/agent-scope-0.1.1-dev.20261130165045.tgz", {}, "sha512-rOP0eGN906YthN1McUfyVQDTOLQW42sFQKQQD+FskPLq2ZZRNvO4qgyL6R5LlHcPsBV1BnhxGDEHKmkZiPZzVw=="],
+    "agent-scope": ["agent-scope@0.1.1-dev.20261201133236", "http://mini:4873/agent-scope/-/agent-scope-0.1.1-dev.20261201133236.tgz", {}, "sha512-psDNC+nJzIbUvq1ou2UQ7lhvsRR1NSEGS+NhUMwNeViAmXklxOrS1zrrugtSdNcCDFdUCQz6GMda858c/i3vfg=="],
 
     "bun-types": ["bun-types@1.3.14", "http://mini:4873/bun-types/-/bun-types-1.3.14.tgz", { "dependencies": { "@types/node": "*" } }, "sha512-4N0ig0fEomHt5R0KCFWjovxow98rIoRwKolrYdCcknNwMekCXRnWEUvgu5soYV8QXtVsrUD8B95MBOZGPvr6KQ=="],
 
-    "cli-kit": ["cli-kit@0.1.1-dev.20261130165045", "http://mini:4873/cli-kit/-/cli-kit-0.1.1-dev.20261130165045.tgz", { "dependencies": { "commander": "^14.0.0" } }, "sha512-1hHQRtjO04suo0d6Pveevoj2zCcf1li/I2lr7AHOyyBJQxMDLzUUeax8C6jKRCnWTd1sU7nUbREPQLlDEb41fQ=="],
+    "cli-kit": ["cli-kit@0.1.1-dev.20261201133236", "http://mini:4873/cli-kit/-/cli-kit-0.1.1-dev.20261201133236.tgz", { "dependencies": { "commander": "^14.0.0" } }, "sha512-Ihx6AaJ9fkh9SHkLHpiRi/XcqCEzw1r6nOCXjGnnPaPUklFmBU+lisY2tSQDvRrn1Qq4GSZOGKhtx8rJQQVbxQ=="],
 
     "commander": ["commander@14.0.3", "http://mini:4873/commander/-/commander-14.0.3.tgz", {}, "sha512-H+y0Jo/T1RZ9qPP4Eh1pkcQcLRglraJaSLoyOtHxu6AapkjWVCy2Sit1QQ4x3Dng8qDlSsZEet7g5Pq06MvTgw=="],
 
@@ -149,11 +149,11 @@
 
     "smol-toml": ["smol-toml@1.6.1", "http://mini:4873/smol-toml/-/smol-toml-1.6.1.tgz", {}, "sha512-dWUG8F5sIIARXih1DTaQAX4SsiTXhInKf1buxdY9DIg4ZYPZK5nGM1VRIYmEbDbsHt7USo99xSLFu5Q1IqTmsg=="],
 
-    "spaces-harness-broker-client": ["spaces-harness-broker-client@0.1.1-dev.20261130165045", "http://mini:4873/spaces-harness-broker-client/-/spaces-harness-broker-client-0.1.1-dev.20261130165045.tgz", { "dependencies": { "spaces-harness-broker-protocol": "0.1.1-dev.20261130165045" } }, "sha512-CAzhorlzRnV3Ee8Gd6NX+1ugCUby+13rWvwdGJ3/I+1rLv+88Tzjlhaidrg/+/pQn/mxOK3KOV4NDalqJIoGoQ=="],
+    "spaces-harness-broker-client": ["spaces-harness-broker-client@0.1.1-dev.20261201133236", "http://mini:4873/spaces-harness-broker-client/-/spaces-harness-broker-client-0.1.1-dev.20261201133236.tgz", { "dependencies": { "spaces-harness-broker-protocol": "0.1.1-dev.20261201133236" } }, "sha512-qJIu3hRrr4XBZ8+ef9hd14plYrxqhYQ0pjPlJTtNflzF0K8YtxX2JlyaRXFt2Y+TibSTohNhzUh95FUbSlqfpg=="],
 
-    "spaces-harness-broker-protocol": ["spaces-harness-broker-protocol@0.1.1-dev.20261130165045", "http://mini:4873/spaces-harness-broker-protocol/-/spaces-harness-broker-protocol-0.1.1-dev.20261130165045.tgz", {}, "sha512-a27YT9vzx7y1rbfncxBFT1PRXvvrzy0hoizwJVw4DYlto7snvpIHVfN14XqBI7DEMSqcZHLtgND8ZryLPJE52g=="],
+    "spaces-harness-broker-protocol": ["spaces-harness-broker-protocol@0.1.1-dev.20261201133236", "http://mini:4873/spaces-harness-broker-protocol/-/spaces-harness-broker-protocol-0.1.1-dev.20261201133236.tgz", {}, "sha512-6QMrLWh41xYAcS48P06/LwrqZV2dYAmTLy9HsaTKp31TTjV2901DnsS3aKGeZxSwdROiL/3kJgfgyPiOfRxfNw=="],
 
-    "spaces-runtime-contracts": ["spaces-runtime-contracts@0.1.1-dev.20261130165045", "http://mini:4873/spaces-runtime-contracts/-/spaces-runtime-contracts-0.1.1-dev.20261130165045.tgz", { "dependencies": { "spaces-harness-broker-protocol": "0.1.1-dev.20261130165045" } }, "sha512-mQMcLaVtlvzjTHfQZDkhlJ0EeNxYWmNkJtr3c2+Rb8ILifYFag5C9KD7PWxMMQOCMsoR842eIJQhYGt0GpU34A=="],
+    "spaces-runtime-contracts": ["spaces-runtime-contracts@0.1.1-dev.20261201133236", "http://mini:4873/spaces-runtime-contracts/-/spaces-runtime-contracts-0.1.1-dev.20261201133236.tgz", { "dependencies": { "spaces-harness-broker-protocol": "0.1.1-dev.20261201133236" } }, "sha512-CLX1yBMqhRuPJcDm3zryf7GHIv0yFnVe+3BPUmeSv2D0nuMhgV7NxHesuyQM24H7009ofk+AljShoMWO+w6sog=="],
 
     "typescript": ["typescript@5.9.3", "http://mini:4873/typescript/-/typescript-5.9.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
 
