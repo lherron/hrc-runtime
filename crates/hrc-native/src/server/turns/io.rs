@@ -102,7 +102,6 @@ pub async fn capture(
         .and_then(|h| h["substrate"]["socketPath"].as_str().map(str::to_owned))
     {
         let captured = hrcpty::capture(std::path::Path::new(&socket)).await?;
-        touch(server, &id)?;
         return Ok(Json(json!({"text":captured["text"],"cursor":captured["cursor"],"screen":captured["screen"]})).into_response());
     }
     let Some(pane) = presentation_pane(&runtime)? else {
@@ -139,16 +138,6 @@ pub async fn capture(
     if !ok {
         return Err(anyhow::anyhow!("tmux capture-pane failed: {}", stderr.trim()).into());
     }
-    let now = hrc_store::timestamp();
-    server.write(|db| -> Result<(), ApiError> {
-        db::update_runtime(
-            &db.sqlite,
-            &id,
-            &db::activity_cols(&db.sqlite, &id, &now, &now)?,
-        )?;
-        Ok(())
-    })?;
-    server.ledger_committed();
     Ok(Json(json!({"text":text})).into_response())
 }
 
@@ -522,33 +511,8 @@ pub async fn capture_by_selector(server: &Shared, body: Value) -> Result<Respons
             all[all.len() - keep..].join("\n")
         };
     }
-    let now = hrc_store::timestamp();
-    server.write(|db| -> Result<(), ApiError> {
-        db::update_runtime(
-            &db.sqlite,
-            &rt.runtime_id,
-            &db::activity_cols(&db.sqlite, &rt.runtime_id, &now, &now)?,
-        )?;
-        Ok(())
-    })?;
-    server.ledger_committed();
     Ok(
         Json(json!({"text":text,"sessionRef":selector_ref(&session),"runtimeId":rt.runtime_id}))
             .into_response(),
     )
-}
-
-/// Stamp capture activity on the runtime (the tmux capture's own write).
-fn touch(server: &Shared, id: &str) -> Result<(), ApiError> {
-    let now = hrc_store::timestamp();
-    server.write(|db| -> Result<(), ApiError> {
-        db::update_runtime(
-            &db.sqlite,
-            id,
-            &db::activity_cols(&db.sqlite, id, &now, &now)?,
-        )?;
-        Ok(())
-    })?;
-    server.ledger_committed();
-    Ok(())
 }
