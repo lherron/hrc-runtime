@@ -179,10 +179,13 @@ pub fn list(server: &Server, q: &HashMap<String, String>) -> Result<Response, Ap
         predicates.push("generation = ?".into());
         values.push(Sql::Integer(g));
     }
+    // dispatchIdempotencyKey is the exact keyed read after a lost /v1/turns
+    // reply: [] means the turn door never admitted that key (T-14954).
     for (key, col) in [
         ("runtimeId", "runtime_id"),
         ("scopeRef", "scope_ref"),
         ("laneRef", "lane_ref"),
+        ("dispatchIdempotencyKey", "dispatch_idempotency_key"),
     ] {
         if let Some(v) = normalized(q, key) {
             predicates.push(format!("{col} = ?"));
