@@ -370,6 +370,13 @@ export type DispatchTurnRequest = ExecutionFormatSelector & {
   idempotencyKey?: string | undefined
   prompt: string
   responseFormat?: HrcTurnResponseFormat | undefined
+  /**
+   * Used only when this turn starts a runtime, and only with runtimeIntent: the
+   * birth compiles them into the broker's initial input, and only drivers that
+   * declare localImages (codex-app-server, muse-serve) deliver an image.
+   * A turn into a live seat sends text only and ignores them without error,
+   * so a caller that needs the agent to see a file puts its path in `prompt`.
+   */
   attachments?: AttachmentRef[] | undefined
   fences?: HrcFence | undefined
   runtimeIntent?: HrcRuntimeIntent | undefined
