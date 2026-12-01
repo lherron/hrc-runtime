@@ -114,7 +114,7 @@ impl Store {
         for attempt in &attempts {
             // A release only fails rows left starting. The launch-failure
             // path also updates materialized rows after exhausted replay.
-            abandon_attempt(&tx, attempt, "address_released", &now, false)?;
+            abandon_attempt(&tx, attempt, "address_released", &now)?;
         }
         tx.execute(
             "UPDATE participant_address_reservations

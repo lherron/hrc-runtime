@@ -77,9 +77,6 @@ pub struct Plan {
     pub run_id: Option<String>,
     pub intent: Value,
     pub observation: Observation,
-    /// A self-brokered birth the rotation stage allocated; the route launches
-    /// it before delivering. Dropped unlaunched, the attempt blocks nothing.
-    pub launch: std::sync::Mutex<Option<crate::server::participants::launch::Allocation>>,
 }
 pub enum Admitted {
     Replayed(Value),
@@ -241,6 +238,10 @@ pub fn active_broker_runtime(
         if let Some(rt) = db::runtime(conn, &id)?
             && rt.controller_kind.as_deref() == Some("harness-broker")
             && rt.active_invocation_id.is_some()
+            && !rt
+                .state
+                .as_ref()
+                .is_some_and(hrc_store::historical_participant)
             && !crate::server::lease::unavailable(&rt.status)
         {
             found = Some(rt);
@@ -413,7 +414,7 @@ async fn steps(
     }
     let lazy = matches!(&req.target, Target::Lazy { .. });
     // participant-resolution
-    let participant = participant_resolution(server, &session, lazy, trace).await?;
+    let participant = participant_resolution(server, &session, lazy, trace)?;
     match &participant {
         None => trace.push("skipped:not-applicable"),
         Some(_) if req.fresh_context == Some(true) => {
@@ -504,20 +505,7 @@ async fn steps(
     };
     trace.push("passed");
     // rotation
-    let mut launch = None;
     match participant {
-        Some(Delivery::Launch { command }) => {
-            let allocation = allocate_launch(server, &session, lazy, command)
-                .await
-                .inspect_err(|_| trace.push("refused"))?;
-            session = crate::server::context::session(
-                server,
-                &json!({"hostSessionId":allocation.host_session_id()}),
-            )
-            .inspect_err(|_| trace.push("refused"))?;
-            launch = Some(allocation);
-            trace.push("passed");
-        }
         // An externally owned address is never rotated by HRC.
         Some(_) => trace.push("skipped:not-applicable"),
         None => {
@@ -566,27 +554,16 @@ async fn steps(
         run_id: req.run_id.clone(),
         intent,
         observation,
-        launch: std::sync::Mutex::new(launch),
     })))
 }
 
-/// Participant resolution classifies and writes nothing. A lazy target is a
-/// participant address only when its declaration is self-brokered.
-async fn participant_resolution(
+fn participant_resolution(
     server: &Shared,
     session: &Value,
     lazy: bool,
     trace: &mut Trace,
 ) -> Result<Option<Delivery>, ApiError> {
-    let self_brokered = lazy
-        && crate::server::federation::policy::launch_command(
-            server,
-            session["scopeRef"].as_str().unwrap_or(""),
-        )
-        .await
-        .inspect_err(|_| trace.push("refused"))?
-        .is_some();
-    Ok(if lazy && !self_brokered {
+    Ok(if lazy {
         // No session yet: a participant address is never substituted by a birth.
         let registered = {
             let db = server.read()?;
@@ -610,34 +587,8 @@ async fn participant_resolution(
         }
         None
     } else {
-        // Classification only: a self-brokered birth allocates at rotation.
-        delivery::classify(server, session)
-            .await
-            .inspect_err(|_| trace.push("refused"))?
+        delivery::resolve(server, session).inspect_err(|_| trace.push("refused"))?
     })
-}
-
-/// The rotation stage's effect for a self-brokered scope: under the
-/// continuity start gate, confirm the predecessor is gone and record the
-/// registration, whose session replaces the plan's. A lazy target has none;
-/// the first registration creates it.
-async fn allocate_launch(
-    server: &Shared,
-    session: &Value,
-    lazy: bool,
-    command: Vec<String>,
-) -> Result<crate::server::participants::launch::Allocation, ApiError> {
-    let scope = session["scopeRef"].as_str().unwrap_or("");
-    let lane = session["laneRef"].as_str().unwrap_or("main");
-    let _gate = crate::server::broker::session_gate(server, session).await;
-    crate::server::participants::launch::allocate(
-        server,
-        scope,
-        lane,
-        (!lazy).then_some(session),
-        command,
-    )
-    .await
 }
 
 /// The rotation step for an HRC-owned session: auto-rotate a stale generation,

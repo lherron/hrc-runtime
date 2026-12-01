@@ -374,7 +374,6 @@ impl Store {
                 pre_attach,
                 retirement,
                 authorizing: &authorizing,
-                retired_ok: false,
             },
             &mut intent,
             &now,
@@ -394,8 +393,6 @@ struct Successor<'a> {
     retirement: &'a str,
     /// The evidence that authorizes the predecessor's retirement.
     authorizing: &'a Value,
-    /// An already RETIRED predecessor binding is allocatable (hrc-launched).
-    retired_ok: bool,
 }
 
 /// Allocate the successor attempt over the absorbing predecessor `a`, in the
@@ -418,7 +415,6 @@ fn allocate(
         pre_attach,
         retirement,
         authorizing,
-        retired_ok,
     } = next;
     let now = now.to_owned();
     let session = tx.query_row(
@@ -436,7 +432,6 @@ fn allocate(
         if !["BINDING", "RETIRING"]
             .iter()
             .any(|v| binding["state"] == *v)
-            && !(retired_ok && binding["state"] == "RETIRED")
         {
             return Ok(None);
         }
@@ -553,180 +548,4 @@ fn select(
         return Ok((false, "reuse_disabled".into(), None));
     }
     Ok((true, "carried".into(), Some(value.into())))
-}
-
-/// HRC's own host succession (T-13434 section 6), in the caller's single
-/// transaction: the predecessor is the latest binding, and `evidence` is why it
-/// is gone. An `hrc-launched` registration takes HRC's statement, even over
-/// bindings that are all retired. An `externally-owned` one (the cutover) needs
-/// a dead transport probe of its current attempt and keeps today's refusal once
-/// all its bindings are retired. Every refusal returns before the first write.
-pub(super) fn hrc_launched(
-    db: &Connection,
-    reg: &Value,
-    body: &Value,
-    evidence: PredecessorEvidence<'_>,
-) -> Result<ParticipantJoin> {
-    let scope = reg["scope_ref"].as_str().unwrap_or("");
-    if reg["lane_ref"] != body["laneRef"] {
-        return Ok(refusal(
-            "rejected",
-            "host_binding_precondition_failed",
-            format!(
-                "{scope} is registered on lane {}; one registration holds one lane",
-                js(&reg["lane_ref"])
-            ),
-        ));
-    }
-    let Some(a) = latest(db, reg["registration_id"].as_str().unwrap_or(""))? else {
-        return Ok(refusal(
-            "pending",
-            "participant_attempt_unavailable",
-            "the registered participant has no durable attempt",
-        ));
-    };
-    let Some(binding) = db
-        .query_row(
-            "SELECT * FROM participant_host_bindings WHERE binding_id=?",
-            [a["host_binding_id"].as_str()],
-            raw_row,
-        )
-        .optional()?
-    else {
-        return Ok(refusal(
-            "rejected",
-            "host_binding_precondition_failed",
-            "replacement requires the exact durable predecessor binding identity",
-        ));
-    };
-    let incarnation = js(&binding["host_incarnation_id"]);
-    let (reason, detail) = match (reg["lifecycle_owner"].as_str(), evidence) {
-        (Some(HRC_LAUNCHED), PredecessorEvidence::Gone { detail }) => (
-            "hrc_launched_predecessor_gone",
-            json!({"basis":"hrc_launched","detail":detail}),
-        ),
-        (Some(HRC_LAUNCHED), PredecessorEvidence::Probe { .. }) => {
-            return Ok(gate_changed(
-                "the address is hrc-launched; a transport probe does not retire its host",
-            ));
-        }
-        (Some(EXTERNALLY_OWNED), evidence) => {
-            if !["BINDING", "BOUND", "DETACHED", "RETIRING"]
-                .iter()
-                .any(|s| binding["state"] == *s)
-            {
-                let reservation = binding["reservation_id"].as_str().unwrap_or("");
-                return Ok(succession_unsupported(db, scope, reservation)?
-                    .unwrap_or_else(|| gate_changed("predecessor binding changed")));
-            }
-            match evidence {
-                PredecessorEvidence::Probe {
-                    attempt_id,
-                    outcome,
-                    detail,
-                } if a["attempt_id"] == attempt_id => {
-                    if outcome != "transport_dead" {
-                        return Ok(refusal(
-                            "rejected",
-                            "host_binding_conflict",
-                            format!(
-                                "{scope} is held by externally-owned host incarnation {incarnation}; its endpoint probe found {outcome} ({detail}), and only a dead endpoint admits HRC's succession"
-                            ),
-                        ));
-                    }
-                    (
-                        "transport_dead",
-                        json!({"basis":"transport","probedEndpoint":a["attach_socket_path"],"detail":detail}),
-                    )
-                }
-                PredecessorEvidence::Probe { .. } => {
-                    return Ok(gate_changed(
-                        "the probed predecessor attempt is no longer current",
-                    ));
-                }
-                PredecessorEvidence::Gone { .. } => {
-                    return Ok(refusal(
-                        "rejected",
-                        "host_binding_conflict",
-                        format!(
-                            "{scope} is held by externally-owned host incarnation {incarnation}; HRC succeeds it only after a transport probe finds its endpoint dead"
-                        ),
-                    ));
-                }
-            }
-        }
-        (other, _) => anyhow::bail!(
-            "participant registration {} has unknown lifecycle owner {other:?}",
-            js(&reg["registration_id"])
-        ),
-    };
-    let now = timestamp();
-    let writer = json!({"subject":"host","classId":reg["class_id"].as_str().unwrap_or("hrc-direct-registration"),"participantKey":reg["participant_key"].as_str().or(reg["registration_id"].as_str()),"attemptId":a["attempt_id"],"invocationId":a["invocation_id"],"attachEpoch":a["attach_epoch"],"hostIncarnationId":binding["host_incarnation_id"]});
-    let receipt = json!({"schemaVersion":"writer-evidence/v1","writerRef":writer,"observedAt":now,"writePath":{"state":"unknown","reason":reason,"detail":detail},"liveness":{"state":"dead","reason":reason,"detail":detail},"priorRecovery":{"state":"unknown","reason":"HRC succeeds a host whose processes are gone","detail":detail}});
-    let mut candidate = json!({"hostIncarnationId":body["hostIncarnationId"]});
-    for key in ["workspaceCwd", "socketPath"] {
-        if let Some(v) = body.get(key) {
-            candidate[key] = v.clone();
-        }
-    }
-    if body["continuation"] == "fresh" {
-        candidate["continuation"] = "fresh".into();
-    }
-    let mut intent = json!({"schemaVersion":"participant-replacement-intent/v1","kind":"host","registrant":"hrc","operationId":uuid("participant-replacement"),"predecessor":{"bindingId":binding["binding_id"],"hostIncarnationId":binding["host_incarnation_id"],"hostSessionId":binding["host_session_id"],"generation":binding["generation"],"runtimeId":binding["runtime_id"],"attemptId":a["attempt_id"],"attachEpoch":a["attach_epoch"],"invocationId":a["invocation_id"]},"predecessorWork":{"state":a["establishment_work_state"],"attemptCount":a["establishment_attempt_count"]},"candidate":candidate,"receipt":receipt,"retirementBasis":receipt,"createdAt":now});
-    db.execute("UPDATE participant_registration_attempts SET writer_evidence_json=?,updated_at=? WHERE attempt_id=?",params![receipt.to_string(),now,a["attempt_id"].as_str()])?;
-    if !absorbing(&a) {
-        let disposition = if reason == "transport_dead" {
-            disposition_reason(&a, "host", false, &receipt)
-        } else {
-            format!("{reason}:{now}")
-        };
-        db.execute("UPDATE participant_registration_attempts SET state='ABANDONED',disposition_reason=?,updated_at=? WHERE attempt_id=?",params![disposition,now,a["attempt_id"].as_str()])?;
-    }
-    db.execute("UPDATE participant_registration_attempts SET recovery_disposition='abandoned',recovery_reason=?,updated_at=? WHERE attempt_id=? AND recovery_disposition='unresolved'",params![reason,now,a["attempt_id"].as_str()])?;
-    if ["BOUND", "DETACHED"]
-        .iter()
-        .any(|state| binding["state"] == *state)
-    {
-        db.execute("UPDATE participant_host_bindings SET state='RETIRING',retirement_receipt_json=?,updated_at=? WHERE binding_id=?",params![receipt.to_string(),now,binding["binding_id"].as_str()])?;
-    }
-    db.execute(
-        "UPDATE participant_registrations SET lifecycle_owner=?,updated_at=? WHERE registration_id=?",
-        params![HRC_LAUNCHED, now, reg["registration_id"].as_str()],
-    )?;
-    let a = db.query_row(
-        "SELECT * FROM participant_registration_attempts WHERE attempt_id=?",
-        [a["attempt_id"].as_str()],
-        raw_row,
-    )?;
-    let binding = db.query_row(
-        "SELECT * FROM participant_host_bindings WHERE binding_id=?",
-        [binding["binding_id"].as_str()],
-        raw_row,
-    )?;
-    let retirement = if reason == "transport_dead" {
-        "transport_dead"
-    } else {
-        "predecessor_gone"
-    };
-    Ok(
-        match allocate(
-            db,
-            reg,
-            &a,
-            &binding,
-            body,
-            Successor {
-                kind: "host",
-                pre_attach: false,
-                retirement,
-                authorizing: &receipt,
-                retired_ok: true,
-            },
-            &mut intent,
-            &now,
-        )? {
-            Some(reply) => ParticipantJoin::Registered(reply),
-            None => gate_changed("successor allocation gate changed"),
-        },
-    )
 }

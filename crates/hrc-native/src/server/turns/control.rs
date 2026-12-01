@@ -581,14 +581,12 @@ async fn terminate_runtime(
         Ok(())
     })?;
     let pane = if tmux { Some(tmux_pane(rt)?) } else { None };
-    // Self-brokered hosts keep their continuation unless explicitly dropped.
-    let mut dropped =
-        if tmux || rt.state_object()["participant"]["lifecycleOwner"] == hrc_store::HRC_LAUNCHED {
-            o.drop_continuation == Some(true)
-        } else {
-            o.drop_continuation
-                .unwrap_or_else(|| rt.active_run_id.is_some() && launched(server, rt))
-        };
+    let mut dropped = if tmux {
+        o.drop_continuation == Some(true)
+    } else {
+        o.drop_continuation
+            .unwrap_or_else(|| rt.active_run_id.is_some() && launched(server, rt))
+    };
     let mut response = action_response(rt);
     if dropped {
         // The session's continuation belongs to its newest runtime. A late or
@@ -734,7 +732,7 @@ pub(super) fn evict_external(
         }
         // An absorbing attempt is the durable reconnect fence, including on a
         // later owner. Eviction never retires/releases the address reservation.
-        db.execute("UPDATE participant_registration_attempts SET state='ABANDONED',disposition_reason='operator_evict',establishment_work_state='exhausted',establishment_next_attempt_at=NULL,updated_at=? WHERE runtime_id=? AND state NOT IN ('ABANDONED','TERMINAL','SUPERSEDED')", params![now, rt.runtime_id])?;
+        db.execute("UPDATE participant_registration_attempts SET state='ABANDONED',disposition_reason='operator_evict',establishment_work_state='exhausted',establishment_next_attempt_at=NULL,updated_at=? WHERE runtime_id=? AND state NOT IN ('ABANDONED','TERMINAL','SUPERSEDED') AND registration_id IN (SELECT registration_id FROM participant_registrations WHERE lifecycle_owner='externally-owned')", params![now, rt.runtime_id])?;
         db::settle_terminal_runtime_runs(
             db,
             &rt.runtime_id,
@@ -805,7 +803,6 @@ pub(super) fn finalize(
     if let Some(current) = db::runtime(db, &rt.runtime_id)? {
         super::submission_loss::settle_runtime(db, &current, now, "operator_termination")?;
     }
-    lease::retire_hrc_launched(db, rt, now, "runtime_terminated")?;
     if let Some(run) = &rt.active_run_id {
         db.execute(
             "UPDATE runtimes SET active_run_id=NULL, updated_at=? WHERE runtime_id=?",

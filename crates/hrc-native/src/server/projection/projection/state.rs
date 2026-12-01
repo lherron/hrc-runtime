@@ -508,7 +508,7 @@ pub fn project(
 
 fn participant_terminal(db: &Connection, invocation: &str, reason: &str, now: &str) -> Result<()> {
     let attempt: Option<(String, String)> = db
-        .query_row("SELECT attempt_id,state FROM participant_registration_attempts WHERE invocation_id = ?", [invocation], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row("SELECT attempt_id,state FROM participant_registration_attempts WHERE invocation_id = ? AND registration_id IN (SELECT registration_id FROM participant_registrations WHERE lifecycle_owner='externally-owned')", [invocation], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     // transitionAttempt refuses a state whose transition table lacks TERMINAL.
     if let Some((id, state)) = attempt

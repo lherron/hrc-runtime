@@ -525,12 +525,15 @@ fn provider_transcript(
 }
 
 fn participant_fenced(db: &Connection, invocation: &str) -> Result<bool> {
-    let attempt: Option<(String, String, String)> = db
-        .query_row("SELECT attempt_id, registration_id, state FROM participant_registration_attempts WHERE invocation_id = ?", [invocation], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    let attempt: Option<(String, String, String, bool)> = db
+        .query_row("SELECT a.attempt_id, a.registration_id, a.state, p.lifecycle_owner IS 'externally-owned' FROM participant_registration_attempts a JOIN participant_registrations p USING (registration_id) WHERE a.invocation_id = ?", [invocation], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
         .optional()?;
-    let Some((attempt, registration, state)) = attempt else {
+    let Some((attempt, registration, state, external)) = attempt else {
         return Ok(false);
     };
+    if !external {
+        return Ok(true);
+    }
     let current: Option<String> = db
         .query_row("SELECT attempt_id FROM participant_registration_attempts WHERE registration_id = ? ORDER BY attach_epoch DESC LIMIT 1", [&registration], |r| r.get(0))
         .optional()?;

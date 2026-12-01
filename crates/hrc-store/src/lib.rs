@@ -27,7 +27,7 @@ mod index;
 mod invocation_payloads;
 pub use index::retain_latest_generation;
 mod lifecycle_owner;
-pub use lifecycle_owner::{external_lifecycle, participant_served};
+pub use lifecycle_owner::{external_lifecycle, historical_participant, participant_served};
 mod maintenance;
 pub use maintenance::fail_unresolved_absorbed;
 pub mod collective_history;
@@ -50,8 +50,7 @@ pub mod transcript_index;
 pub use metadata::{MetadataWrite, validate_metadata};
 pub use monitor_read::{MonitorFilters, escape_like, event_row, parse_task_id};
 pub use participants::{
-    HRC_LAUNCHED, ParticipantAbandon, ParticipantBookkeepingConflict, ParticipantJoin,
-    ParticipantRelease, PredecessorEvidence, attempt_can_reattach,
+    ParticipantBookkeepingConflict, ParticipantJoin, ParticipantRelease, attempt_can_reattach,
 };
 
 pub fn canonical_lane(lane: &str) -> String {

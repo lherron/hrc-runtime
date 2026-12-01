@@ -38,7 +38,6 @@ machine-checked records and how to regenerate their summaries.
 | Document | Kind | Code | Grader |
 | --- | --- | --- | --- |
 | [Host participant lifecycle](../architecture/contracts/host-participant-lifecycle.md) | spec | `crates/hrc-native/src/server/broker/participants/**`, `crates/hrc-store/src/participants.rs`, `crates/hrc-native/src/server/placement/runtime_views.rs` | `crates/hrc-native/e2e/participant_*.py`, `crates/hrc-native/e2e/participants.py` |
-| [Self-brokered seat launch](../architecture/contracts/self-brokered-seat-launch.md) | spec | `crates/hrc-native/src/server/broker/participants/**`, `crates/hrc-native/src/server/broker/lease.rs` | `crates/hrc-native/e2e/self_brokered.py`, `crates/hrc-native/e2e/self_brokered_lifecycle.py` |
 | [Session and turn project events](../architecture/contracts/session-project-events.md) | spec | `crates/hrc-native/src/server/lifecycle/publication.rs` | `crates/hrc-native/e2e/n3_publication.py` |
 | [Federation peer HTTP](federation-peer-protocol.md) | spec | `crates/hrc-native/src/server/placement/federation/**` | `crates/hrc-native/e2e/n4_federation.py`, `crates/hrc-native/e2e/peer_events_page.py` |
 | [Lifecycle event tail](lifecycle-event-tail.md) | spec | `crates/hrc-native/src/server/projection/lifecycle_events.rs`, `crates/hrc-store/src/events.rs` | `crates/hrc-native/e2e/n3_events.py`, `crates/hrc-native/e2e/events_kind_filter.py` |

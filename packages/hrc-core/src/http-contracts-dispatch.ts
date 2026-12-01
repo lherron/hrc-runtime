@@ -150,11 +150,11 @@ export type ClaimStartColdBirth = { promptMode: 'append-to-priming' }
  * `coldBirth`. `delivered: true` names the launch run and its broker
  * submission id. `runtime_reused`: this call's start found the runtime live (a
  * replay, or a concurrent birth won the continuity gate) and delivered
- * nothing. `self_brokered`: the participant branch, which never delivers.
+ * nothing.
  */
 export type StartRuntimeInitialPrompt =
   | { delivered: true; runId: string; submissionId: string }
-  | { delivered: false; reason: 'runtime_reused' | 'self_brokered' }
+  | { delivered: false; reason: 'runtime_reused' }
 
 export type SuffixStartRuntimeRequest = {
   /** Base session ref (`<scopeRef>/lane:<lane>`); the roster is derived from it. */

@@ -44,7 +44,7 @@ client follows it with a separately admitted turn. With
 `coldBirth: {"promptMode":"append-to-priming"}`, a birth carries the prompt
 as part of priming, under the turn-admission lease. Check
 `initialPrompt.delivered`, `runId` and `submissionId` to prove delivery.
-An already live runtime or a self-brokered birth reports
+An already live runtime reports
 `initialPrompt.delivered: false`. See
 `crates/hrc-native/src/server/broker/start.rs#Claim.start`.
 

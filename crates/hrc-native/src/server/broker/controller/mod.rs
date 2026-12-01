@@ -700,7 +700,7 @@ pub async fn after_mapped(server: &Shared, runtime: &str, envelope: &Value, outc
         db::runtime(&db.sqlite, runtime)
             .ok()
             .flatten()
-            .is_some_and(|r| participant_served(&r))
+            .is_some_and(|r| external_lifecycle(&r))
     };
     let terminal = kind == "invocation.exited"
         || (kind == "invocation.failed" && envelope["payload"]["retryable"] != true);
@@ -717,20 +717,6 @@ pub async fn after_mapped(server: &Shared, runtime: &str, envelope: &Value, outc
                 "broker.external_participant_terminal.failed",
                 json!({"runtimeId":runtime,"invocationId":invocation,"error":error.to_string()}),
             );
-        }
-        let owned = {
-            let Ok(db) = server.read() else {
-                return;
-            };
-            db::runtime(&db.sqlite, runtime)
-                .ok()
-                .flatten()
-                .is_some_and(|rt| {
-                    rt.state_object()["participant"]["lifecycleOwner"] == hrc_store::HRC_LAUNCHED
-                })
-        };
-        if owned && !is_terminating(server, runtime) {
-            super::lease::reap(server, runtime, "participant_exit").await;
         }
     } else if !participant && terminal {
         flush_gap(server, &invocation).await;
@@ -892,21 +878,6 @@ pub fn consume(
                 return;
             };
             super::lease::reap(&server, &runtime_id, "broker_close").await;
-            return;
-        }
-        if runtime.is_some_and(|rt| {
-            rt.state_object()["participant"]["lifecycleOwner"] == hrc_store::HRC_LAUNCHED
-        }) {
-            // A closed participant connection need not mean process death.
-            // Let the child/supervisor verdict own the terminal reason.
-            if let Err(error) = super::lease::reconcile_liveness(&server, &runtime_id).await {
-                log(
-                    "warn",
-                    "self-brokered liveness failed",
-                    json!({"runtimeId":runtime_id,"error":error.to_string()}),
-                );
-            }
-            delete_active(&server, &runtime_id);
             return;
         }
         if broker_pane_alive(&server, &runtime_id).await {

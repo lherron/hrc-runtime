@@ -1,11 +1,7 @@
 pub mod delivery;
 mod descriptor;
 mod establishment;
-pub mod launch;
-pub use launch::launch;
 mod start_validation;
-#[cfg(test)]
-mod tests;
 use super::{ApiError, Server};
 use axum::{
     Json,
@@ -225,173 +221,6 @@ async fn register_core(server: &super::Shared, body: Value) -> Result<Answer, Ap
     })
 }
 
-/// HRC's statement that the processes it launched for a scope's previous
-/// incarnation are gone. The caller confirms it under its start gate; this
-/// module takes it as the predecessor's retirement evidence and probes nothing.
-pub struct PredecessorGone {
-    pub detail: String,
-}
-/// The continuation an allocation offers its launcher (T-13434 section 6).
-#[derive(Clone, Copy)]
-pub enum Continuation {
-    /// The session's continuation when it is reusable.
-    Continue,
-    /// None, after `prae runtime archive --continuation drop`.
-    Fresh,
-}
-
-/// HRC as the registrant of a self-brokered seat (T-13434 sections 5 and 6).
-/// Mints a host incarnation and records the registration: the first for the
-/// scope as `hrc-launched`, every later one as a host succession over the
-/// latest binding, generation + 1 with a new host session. Over an
-/// externally-owned predecessor (the cutover) it probes that endpoint first and
-/// refuses `host_binding_conflict` unless it is dead. The allocation is one
-/// store transaction; `Done` is the register route's created-registration body.
-#[cfg(test)]
-pub async fn allocate_hrc_launched(
-    server: &super::Shared,
-    scope: &str,
-    lane: &str,
-    workspace_cwd: &Path,
-    socket_path: &Path,
-    continuation: Continuation,
-    gone: &PredecessorGone,
-) -> Result<Answer, ApiError> {
-    allocate_hrc_launched_claim(
-        server,
-        scope,
-        lane,
-        workspace_cwd,
-        socket_path,
-        continuation,
-        gone,
-        None,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn allocate_hrc_launched_claim(
-    server: &super::Shared,
-    scope: &str,
-    lane: &str,
-    workspace_cwd: &Path,
-    socket_path: &Path,
-    continuation: Continuation,
-    gone: &PredecessorGone,
-    claim: Option<&super::start::ClaimRow>,
-) -> Result<Answer, ApiError> {
-    let incarnation = format!("hrc-launch-{}", uuid::Uuid::new_v4());
-    let body = parse_registration(json!({
-        "registrationMode":"direct","requestedSessionRef":scope,"hostIncarnationId":incarnation,
-        "laneRef":lane,"workspaceCwd":workspace_cwd.to_string_lossy(),
-        "socketPath":socket_path.to_string_lossy(),
-        "continuation":match continuation {Continuation::Continue=>"continue",Continuation::Fresh=>"fresh"},
-    }))?;
-    local_scope(server, scope).await?;
-    let home = participant_home(server);
-    let external = {
-        let db = server.read()?;
-        match db.participant_registration_by_scope(scope)? {
-            Some(reg) if reg["lifecycle_owner"] == "externally-owned" => {
-                db.participant_latest_attempt(reg["registration_id"].as_str().unwrap_or(""))?
-            }
-            _ => None,
-        }
-    };
-    let probed = match external {
-        Some(attempt) => Some((
-            attempt["attempt_id"].as_str().unwrap_or("").to_owned(),
-            establishment::observe_transport_evidence(&attempt).await,
-        )),
-        None => None,
-    };
-    let evidence = match &probed {
-        Some((attempt_id, (outcome, detail))) => hrc_store::PredecessorEvidence::Probe {
-            attempt_id,
-            outcome,
-            detail,
-        },
-        None => hrc_store::PredecessorEvidence::Gone {
-            detail: &gone.detail,
-        },
-    };
-    let joined = server.write(|db| db
-        .allocate_hrc_launched_participant_then(&body, &home, evidence, |tx, reply| {
-            if let Some(claim) = claim {
-                // A replay after a failed/retired launch succeeds the same
-                // claim. Never rewrite a different request's global key.
-                let changed = tx.execute(
-                    "INSERT INTO roster_claims(idempotency_key,request_hash,base_scope,claimed_scope,successor_host_session_id,created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(idempotency_key) DO UPDATE SET successor_host_session_id=excluded.successor_host_session_id WHERE roster_claims.request_hash=excluded.request_hash AND roster_claims.base_scope=excluded.base_scope AND roster_claims.claimed_scope=excluded.claimed_scope",
-                    rusqlite::params![claim.idempotency_key,claim.request_hash,claim.subject_scope,scope,reply["hostSessionId"].as_str(),hrc_store::timestamp()],
-                )?;
-                anyhow::ensure!(changed == 1, "claim key belongs to a different request");
-            }
-            Ok(())
-        }))?;
-    Ok(match joined {
-        hrc_store::ParticipantJoin::Registered(v) => {
-            server.ledger_committed();
-            Answer::Done(v)
-        }
-        hrc_store::ParticipantJoin::Refused(v) => Answer::Refused(v),
-        hrc_store::ParticipantJoin::Succession { .. } => Answer::refused(
-            "pending",
-            "participant_successor_gate_changed",
-            "replacement requires another retirement observation",
-        ),
-    })
-}
-
-/// The attach route's work for HRC's own launcher, which hands HRC the
-/// descriptor file it wrote. Validation is the route's, including the one
-/// `hrc-launched` relaxation `attach` applies (a descriptor without the
-/// offered continuation: the seat chose to start fresh).
-pub async fn attach_hrc_launched(
-    server: &super::Shared,
-    registration_id: &str,
-    attempt_id: &str,
-    attach_epoch: u64,
-    descriptor: Value,
-) -> Result<Answer, ApiError> {
-    let answer = attach_core(
-        server,
-        json!({"registrationId":registration_id,"attemptId":attempt_id,"attachEpoch":attach_epoch,"descriptor":descriptor}),
-    )
-    .await?;
-    server.ledger_committed();
-    Ok(answer)
-}
-
-/// End an `hrc-launched` attempt whose establishment did not complete (a
-/// failed start or `launch_interrupted`): abandon it and retire its binding.
-/// An exhausted initial replay may have activated; a completed ACTIVE seat
-/// always requires termination instead.
-pub fn abandon_hrc_launched(
-    server: &super::Shared,
-    attempt_id: &str,
-    reason: &str,
-) -> Result<Answer, ApiError> {
-    if reason.trim().is_empty() {
-        return Err(malformed(
-            "abandon reason must be non-empty",
-            Some("reason"),
-        ));
-    }
-    let abandoned = server.write(|db| db.abandon_hrc_launched_attempt(attempt_id, reason))?;
-    Ok(match abandoned {
-        hrc_store::ParticipantAbandon::Abandoned { changed } => {
-            if changed {
-                server.ledger_committed();
-            }
-            Answer::Done(
-                json!({"status":"abandoned","attemptId":attempt_id,"reason":reason,"changed":changed}),
-            )
-        }
-        hrc_store::ParticipantAbandon::Refused(v) => Answer::Refused(v),
-    })
-}
-
 pub fn release(
     server: &super::Shared,
     headers: &axum::http::HeaderMap,
@@ -600,20 +429,8 @@ pub async fn attach(server: &super::Shared, body: Value) -> Result<Response, Api
     Ok(attach_core(server, body).await?.into_response())
 }
 /// The descriptor's start request must express exactly the continuation HRC
-/// selected for the attempt. One relaxation: an hrc-launched seat may decline
-/// an offered continuation and start fresh (T-13434 section 4); the attempt
-/// attach freezes then records that it requested none.
-fn continuation_agreement(
-    reg: &Value,
-    mut attempt: Value,
-    supplied: Option<&Value>,
-) -> Result<Value, Answer> {
-    if reg["lifecycle_owner"] == hrc_store::HRC_LAUNCHED
-        && attempt["continuation_carried"] == 1
-        && supplied.is_none()
-    {
-        attempt["continuation_carried"] = 0.into();
-    }
+/// selected for the attempt.
+fn continuation_agreement(attempt: &Value, supplied: Option<&Value>) -> Result<(), Answer> {
     if attempt["continuation_carried"] != 1 && supplied.is_some() {
         return Err(Answer::refused(
             "rejected",
@@ -631,14 +448,14 @@ fn continuation_agreement(
             "the descriptor start request does not express exactly the continuation HRC selected for this attempt",
         ));
     }
-    Ok(attempt)
+    Ok(())
 }
 async fn attach_core(server: &super::Shared, body: Value) -> Result<Answer, ApiError> {
     let body = parse_attach(body)?;
     let reg_id = body["registrationId"].as_str().unwrap();
     let (reg, attempt) = {
         let db = server.read()?;
-        let Some(reg) = db.participant_registration(reg_id)? else {
+        let Some(reg) = db.external_participant_registration(reg_id)? else {
             return Ok(Answer::refused(
                 "rejected",
                 "participant_registration_unknown",
@@ -678,11 +495,10 @@ async fn attach_core(server: &super::Shared, body: Value) -> Result<Answer, ApiE
     }
     // Initial identities can exist before their runtime. An ended attempt
     // whose runtime was pruned cannot replay a previously durable attach.
-    if reg["lifecycle_owner"] == "externally-owned"
-        && (attempt["broker_identity_json"].is_string()
-            || ["ABANDONED", "TERMINAL", "SUPERSEDED"]
-                .iter()
-                .any(|state| attempt["state"] == *state))
+    if attempt["broker_identity_json"].is_string()
+        || ["ABANDONED", "TERMINAL", "SUPERSEDED"]
+            .iter()
+            .any(|state| attempt["state"] == *state)
     {
         let runtime_id = attempt["runtime_id"].as_str().unwrap_or("");
         let db = server.read()?;
@@ -711,10 +527,9 @@ async fn attach_core(server: &super::Shared, body: Value) -> Result<Answer, ApiE
     }
     let d = &body["descriptor"];
     let supplied = d["harnessInvocation"]["startRequest"]["spec"].get("continuation");
-    let attempt = match continuation_agreement(&reg, attempt, supplied) {
-        Ok(attempt) => attempt,
-        Err(refused) => return Ok(refused),
-    };
+    if let Err(refused) = continuation_agreement(&attempt, supplied) {
+        return Ok(refused);
+    }
     let mut issues = descriptor::validate_outer(d);
     if issues.is_empty() {
         issues = descriptor::agreement(d, &reg, &attempt);
@@ -791,7 +606,10 @@ async fn attach_core(server: &super::Shared, body: Value) -> Result<Answer, ApiE
             });
         }
     } else {
-        let current = server.read()?.participant_registration(reg_id)?.unwrap();
+        let current = server
+            .read()?
+            .external_participant_registration(reg_id)?
+            .unwrap();
         if let Err(error) = establishment::hosting(server, &current, &persisted) {
             super::stderr_json(
                 "error",

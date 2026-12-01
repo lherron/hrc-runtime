@@ -327,13 +327,6 @@ pub async fn assert_reserved_address_allows_birth(
     door: &str,
 ) -> Result<(), ApiError> {
     let refusal = server.read()?.target_birth_refusal(scope, lane)?;
-    if refusal.is_some()
-        && super::policy::launch_command(server, scope)
-            .await?
-            .is_some()
-    {
-        return Ok(());
-    }
     match refusal {
         None => Ok(()),
         Some(message) => Err(ApiError::domain(

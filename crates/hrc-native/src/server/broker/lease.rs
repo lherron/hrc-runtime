@@ -204,18 +204,6 @@ fn ev(db: &Connection, rt: &db::Rt, now: &str) -> events::Ev {
         ..Default::default()
     }
 }
-/// Settle the process-owned participant graph in the caller's transaction.
-/// This never releases its address or changes the session continuation. It also
-/// retires an already-TERMINAL attempt's binding (producer exit may race us).
-pub fn retire_hrc_launched(db: &Connection, rt: &db::Rt, now: &str, reason: &str) -> Result<()> {
-    if rt.state_object()["participant"]["lifecycleOwner"] != hrc_store::HRC_LAUNCHED {
-        return Ok(());
-    }
-    db.execute("UPDATE participant_registration_attempts SET state='TERMINAL',disposition_reason=?,establishment_work_state='completed',establishment_next_attempt_at=NULL,updated_at=? WHERE runtime_id=? AND state NOT IN ('ABANDONED','TERMINAL','SUPERSEDED')", params![reason,now,rt.runtime_id])?;
-    db.execute("UPDATE participant_host_bindings SET state='RETIRED',retired_at=?,disposition_reason=?,updated_at=? WHERE runtime_id=? AND state!='RETIRED'", params![now,reason,now,rt.runtime_id])?;
-    Ok(())
-}
-
 /// markRuntimeStale
 pub fn mark_stale(db: &Transaction<'_>, rt: &db::Rt, payload: &Value) -> Result<()> {
     let now = hrc_store::timestamp();
@@ -253,12 +241,6 @@ pub fn mark_stale(db: &Transaction<'_>, rt: &db::Rt, payload: &Value) -> Result<
             ("updated_at", db::text(now.as_str())),
             ("runtime_state_json", db::text(state.to_string())),
         ],
-    )?;
-    retire_hrc_launched(
-        db,
-        rt,
-        &now,
-        payload["reason"].as_str().unwrap_or("reconcile_not_live"),
     )?;
     events::append(db, "runtime.stale", &ev(db, rt, &now), payload)?;
     Ok(())
@@ -298,7 +280,6 @@ pub fn mark_terminated_after_user_exit(
             ("runtime_state_json", db::text(state.to_string())),
         ],
     )?;
-    retire_hrc_launched(db, rt, &now, "user_initiated_session_end")?;
     let mut out = payload.clone();
     out["reason"] = "user_initiated_session_end".into();
     events::append(db, "runtime.terminated", &ev(db, rt, &now), &out)?;
@@ -361,7 +342,7 @@ pub async fn reconcile_liveness(server: &Server, runtime_id: &str) -> Result<()>
     };
     let Some(rt) = rt else { return Ok(()) };
     let supervisor = hrcpty::substrate(&rt);
-    if controller::external_lifecycle(&rt)
+    if controller::participant_served(&rt)
         || rt.controller_kind.as_deref() != Some("harness-broker")
         || !(rt.transport == "tmux" || leased_substrate(&rt) || supervisor.is_some())
         || unavailable(&rt.status)
@@ -461,7 +442,7 @@ pub(super) async fn reconcile_aging_hrcpty(
     socket: &std::path::Path,
     pid: Option<i64>,
 ) -> Result<bool> {
-    if controller::external_lifecycle(rt)
+    if controller::participant_served(rt)
         || rt.controller_kind.as_deref() != Some("harness-broker")
         || db::runtime(&reader.sqlite, &rt.runtime_id)?.as_ref() != Some(rt)
     {
@@ -474,15 +455,8 @@ pub(super) async fn reconcile_aging_hrcpty(
 }
 
 /// The same seat-specific verdict for the broker-close condemnation guard.
-pub(crate) async fn hrcpty_broker_alive(
-    rt: &db::Rt,
-    socket: &std::path::Path,
-    pid: Option<i64>,
-) -> bool {
+pub(crate) async fn hrcpty_broker_alive(socket: &std::path::Path, pid: Option<i64>) -> bool {
     let status = hrcpty_status(socket, pid).await;
-    if rt.state_object()["participant"]["lifecycleOwner"] == hrc_store::HRC_LAUNCHED {
-        return status.is_some() && hrcpty_dead_reason(rt, status.as_ref()).is_none();
-    }
     status.is_some_and(|s| s["broker"]["state"] == "running")
 }
 
@@ -495,11 +469,6 @@ pub(crate) fn hrcpty_dead_reason(rt: &db::Rt, status: Option<&Value>) -> Option<
     let Some(status) = status else {
         return Some("broker_hrcpty_supervisor_missing");
     };
-    // The participant is the terminal child; broker.state=none is intentional.
-    // No aspd selection or execution release exists for this launch.
-    if rt.state_object()["participant"]["lifecycleOwner"] == hrc_store::HRC_LAUNCHED {
-        return (status["child"]["state"] != "running").then_some("broker_hrcpty_child_exited");
-    }
     if status["broker"]["state"] != "running" {
         return Some("broker_hrcpty_broker_exited");
     }
@@ -589,7 +558,7 @@ pub async fn reap(server: &Shared, runtime_id: &str, reason: &str) {
             db::runtime(&db.sqlite, runtime_id)?
         };
         let Some(rt) = rt else { return Ok(()) };
-        if controller::external_lifecycle(&rt)
+        if controller::participant_served(&rt)
             || rt.controller_kind.as_deref() != Some("harness-broker")
         {
             return Ok(());
@@ -689,7 +658,7 @@ pub fn reap_after_summary(server: &Shared, runtime_id: &str, reason: &str) {
 
 /// hasBrokerLeasedTmux
 pub fn has_leased_tmux(rt: &db::Rt) -> bool {
-    !controller::external_lifecycle(rt)
+    !controller::participant_served(rt)
         && (leased_substrate(rt)
             || hrcpty::substrate(rt).is_some()
             || (hosting(rt).is_none() && socket_path(rt).is_some()))
@@ -697,7 +666,7 @@ pub fn has_leased_tmux(rt: &db::Rt) -> bool {
 /// teardownBrokerLeasedTmux: kill the lease session and its server, refusing
 /// a socket outside this daemon's runtime root.
 pub async fn teardown(server: &Server, rt: &db::Rt, message: &str) {
-    if controller::external_lifecycle(rt) {
+    if controller::participant_served(rt) {
         return;
     }
     if let Some((socket, pid)) = hrcpty::substrate(rt) {

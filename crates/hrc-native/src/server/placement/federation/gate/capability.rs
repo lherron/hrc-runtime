@@ -1,5 +1,5 @@
 //! Local materialization checks (summon-capability.ts createSummonCapabilityObserver).
-use super::super::policy::{Policy, policy_for, scope_parts};
+use super::super::policy::scope_parts;
 use super::{Evaluation, Request, refuse};
 use crate::server::{Shared, aspc};
 use serde_json::{Value, json};
@@ -293,13 +293,6 @@ async fn observe_capability(
             ),
             None,
         ));
-    }
-    // Self-brokered launch owns its harness and credentials and has no aspd
-    // preparation. Checkout and agent-home presence above still apply.
-    if let Policy::Resolved { policy, .. } = policy_for(server, scope).await
-        && policy["placement"]["launch"] == "self-brokered"
-    {
-        return None;
     }
     let harness = adapter_id(hint, effective.as_deref());
     let Some(harness) = harness else {

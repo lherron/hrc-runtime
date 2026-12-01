@@ -31,10 +31,8 @@ the Praesidium kernel's mail-delivery module. See the
 
 External participants retain host process authority when they register an
 address with HRC. HRC manages the continuity and can observe or disconnect a
-participant without claiming its process. A self-brokered declaration is the
-case where HRC provisions the terminal child and it serves the broker
-protocol. See the [host participant contract](../architecture/contracts/host-participant-lifecycle.md)
-and [self-brokered launch contract](../architecture/contracts/self-brokered-seat-launch.md).
+participant without claiming its process. See the
+[host participant contract](../architecture/contracts/host-participant-lifecycle.md).
 
 The [crate dependency invariant](../architecture/records/invariants/hrc-runtime.rust-crate-edges.yaml)
 records the native boundaries. The [development workflow](development-workflow.md)

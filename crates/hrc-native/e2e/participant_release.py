@@ -2,7 +2,7 @@
 """A participant broker's hello.release is its runtime's executionRelease (T-13703).
 
 The steer-door gate reads every broker's release from GET /v1/runtimes
-runtimeStateJson.executionRelease.sourceCommit. HRC-launched brokers carry the
+runtimeStateJson.executionRelease.sourceCommit. Ordinary HRC-hosted brokers carry the
 release aspd prepared; a participant carries what its own broker.hello reports.
 
 Fixture cases (real ASP broker CLI from --broker-module with its idle

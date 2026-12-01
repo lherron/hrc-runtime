@@ -8,34 +8,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// The lifecycle owner of a participant HRC registers and starts itself
-/// (T-13434 section 6). Every other registration is externally owned.
-pub const HRC_LAUNCHED: &str = "hrc-launched";
-const EXTERNALLY_OWNED: &str = "externally-owned";
-
-/// Evidence that the predecessor of an hrc-launched allocation is gone.
-pub enum PredecessorEvidence<'a> {
-    /// HRC's own statement, made under its start gate, that the processes it
-    /// launched for the predecessor are gone. It admits a succession over an
-    /// hrc-launched registration only.
-    Gone { detail: &'a str },
-    /// A transport probe of an externally-owned predecessor's endpoint, made
-    /// outside the store lock. Only `transport_dead` for the attempt that is
-    /// still current admits the cutover.
-    Probe {
-        attempt_id: &'a str,
-        outcome: &'a str,
-        detail: &'a str,
-    },
-}
-pub enum ParticipantAbandon {
-    /// `changed` is false for a replay over an already abandoned attempt.
-    Abandoned {
-        changed: bool,
-    },
-    Refused(Value),
-}
-
 pub enum ParticipantJoin {
     Registered(Value),
     Refused(Value),
@@ -190,10 +162,10 @@ pub(crate) fn raw_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     }
     Ok(out.into())
 }
-fn registration(db: &Connection, id: &str) -> Result<Option<Value>> {
+fn external_registration(db: &Connection, id: &str) -> Result<Option<Value>> {
     Ok(db
         .query_row(
-            "SELECT * FROM participant_registrations WHERE registration_id=?",
+            "SELECT * FROM participant_registrations WHERE registration_id=? AND lifecycle_owner='externally-owned'",
             [id],
             raw_row,
         )
@@ -276,7 +248,7 @@ fn succession_unsupported(
 /// A participant attempt still authorized to reconnect or finish establishment.
 pub fn attempt_can_reattach(db: &Connection, runtime_id: &str) -> Result<bool> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM participant_registration_attempts WHERE runtime_id=? AND (state='ACTIVE' OR establishment_work_state IN ('pending','retry_wait')))",
+        "SELECT EXISTS(SELECT 1 FROM participant_registration_attempts WHERE runtime_id=? AND registration_id IN (SELECT registration_id FROM participant_registrations WHERE lifecycle_owner='externally-owned') AND (state='ACTIVE' OR establishment_work_state IN ('pending','retry_wait')))",
         [runtime_id],
         |row| row.get(0),
     )?)
@@ -361,165 +333,29 @@ impl Store {
         let tx = self
             .sqlite
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let joined = register_direct(&tx, body, home, EXTERNALLY_OWNED)?;
+        let joined = register_direct(&tx, body, home)?;
         if !matches!(joined, ParticipantJoin::Refused(_)) {
             tx.commit()?;
         }
         Ok(joined)
     }
-    /// HRC as the registrant (T-13434 section 6). The first allocation for a
-    /// scope registers it `hrc-launched`; every later one is a host succession
-    /// over the latest binding, with HRC supplying the expected predecessor and
-    /// `evidence` that it is gone. One transaction: a refusal writes nothing.
-    pub fn allocate_hrc_launched_participant(
-        &mut self,
-        body: &Value,
-        home: &str,
-        evidence: PredecessorEvidence<'_>,
-    ) -> Result<ParticipantJoin> {
-        self.allocate_hrc_launched_participant_then(body, home, evidence, |_, _| Ok(()))
-    }
-
-    /// Record launch-associated state in the allocation transaction. A failed
-    /// callback rolls back registration, succession and its claim together.
-    pub fn allocate_hrc_launched_participant_then(
-        &mut self,
-        body: &Value,
-        home: &str,
-        evidence: PredecessorEvidence<'_>,
-        record: impl FnOnce(&Connection, &Value) -> Result<()>,
-    ) -> Result<ParticipantJoin> {
-        let scope = body["requestedSessionRef"]
-            .as_str()
-            .context("validated scope")?;
-        let tx = self
-            .sqlite
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let lane = body["laneRef"].as_str().unwrap_or("main");
-        if let Some(refused) = released_registration_refusal(&tx, scope, lane)? {
-            return Ok(refused);
-        }
-        let reg = tx
-            .query_row(
-                "SELECT * FROM participant_registrations WHERE scope_ref=?",
-                [scope],
-                raw_row,
-            )
-            .optional()?;
-        let joined = match reg {
-            None => register_direct(&tx, body, home, HRC_LAUNCHED)?,
-            Some(reg) => succession::hrc_launched(&tx, &reg, body, evidence)?,
-        };
-        Ok(match joined {
-            ParticipantJoin::Registered(reply) => {
-                record(&tx, &reply)?;
-                tx.commit()?;
-                ParticipantJoin::Registered(reply)
-            }
-            // A freshly minted incarnation at an unregistered scope cannot
-            // name a predecessor; never commit a two-phase admission here.
-            ParticipantJoin::Succession { .. } => refusal(
-                "pending",
-                "participant_successor_gate_changed",
-                "the address gained a registration during allocation",
-            ),
-            refused => refused,
-        })
-    }
-    /// End an hrc-launched attempt that never reached ACTIVE (a failed or
-    /// interrupted launch): abandon it, complete its establishment work so no
-    /// recovery resumes it, and retire its binding. The reservation stays held.
-    pub fn abandon_hrc_launched_attempt(
-        &mut self,
-        attempt_id: &str,
-        reason: &str,
-    ) -> Result<ParticipantAbandon> {
-        anyhow::ensure!(!reason.trim().is_empty(), "abandon reason is required");
-        let tx = self
-            .sqlite
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let refused = |reason: &str, detail: String| {
-            Ok(ParticipantAbandon::Refused(
-                json!({"status":"rejected","reason":reason,"detail":detail}),
-            ))
-        };
-        let Some(a) = tx
-            .query_row(
-                "SELECT * FROM participant_registration_attempts WHERE attempt_id=?",
-                [attempt_id],
-                raw_row,
-            )
-            .optional()?
-        else {
-            return refused(
-                "participant_attempt_unknown",
-                format!("no participant attempt {attempt_id}"),
-            );
-        };
-        let reg = registration(&tx, a["registration_id"].as_str().unwrap_or(""))?
-            .context("attempt registration")?;
-        if reg["lifecycle_owner"] != HRC_LAUNCHED {
-            return refused(
-                "participant_not_hrc_launched",
-                format!(
-                    "registration {} is {}; HRC abandons only an attempt it launched",
-                    js(&reg["registration_id"]),
-                    js(&reg["lifecycle_owner"])
-                ),
-            );
-        }
-        let absorbing = ["ABANDONED", "TERMINAL", "SUPERSEDED"]
-            .iter()
-            .any(|s| a["state"] == *s);
-        // Activation precedes replay. If replay exhausts during initial launch,
-        // the launch still failed and owns cleanup; a completed ACTIVE seat is
-        // never an abandoned start (its caller must terminate it instead).
-        let failed_establishment = a["establishment_work_state"] == "exhausted";
-        if !absorbing
-            && !failed_establishment
-            && (a["state"] == "ACTIVE" || !a["initial_activation_confirmed_at"].is_null())
-        {
-            return refused(
-                "participant_attempt_active",
-                format!(
-                    "attempt {attempt_id} reached ACTIVE; ending it is a termination, not an abandoned start"
-                ),
-            );
-        }
-        let now = timestamp();
-        let changed = abandon_attempt(&tx, &a, reason, &now, failed_establishment)?;
-        tx.commit()?;
-        Ok(ParticipantAbandon::Abandoned { changed })
-    }
 }
 
-fn abandon_attempt(
-    db: &Connection,
-    a: &Value,
-    reason: &str,
-    now: &str,
-    failed_establishment: bool,
-) -> Result<bool> {
+fn abandon_attempt(db: &Connection, a: &Value, reason: &str, now: &str) -> Result<bool> {
     let attempt_id = a["attempt_id"].as_str().context("attempt identity")?;
     let mut changed = db.execute("UPDATE participant_registration_attempts SET state='ABANDONED',disposition_reason=?,establishment_work_state='completed',establishment_next_attempt_at=NULL,establishment_last_error=?,updated_at=? WHERE attempt_id=? AND state NOT IN ('ABANDONED','TERMINAL','SUPERSEDED')",params![reason,reason,now,attempt_id])? == 1;
     changed |= db.execute("UPDATE participant_registration_attempts SET recovery_disposition='abandoned',recovery_reason=?,updated_at=? WHERE attempt_id=? AND recovery_disposition='unresolved'",params![reason,now,attempt_id])? == 1;
     if let Some(binding) = a["host_binding_id"].as_str() {
         changed |= db.execute("UPDATE participant_host_bindings SET state='RETIRED',retired_at=?,disposition_reason=?,updated_at=? WHERE binding_id=? AND state!='RETIRED'",params![now,reason,now,binding])? == 1;
     }
-    db.execute("UPDATE runtimes SET status='failed',status_changed_at=?,lifecycle_terminal_reason=?,updated_at=? WHERE runtime_id=? AND (status='starting' OR ?)", params![now,reason,now,a["runtime_id"].as_str(),failed_establishment])?;
-    db.execute("UPDATE runtime_operations SET status='failed',completed_at=?,updated_at=? WHERE operation_id=? AND (status='starting' OR ?)", params![now,now,a["operation_id"].as_str(),failed_establishment])?;
+    db.execute("UPDATE runtimes SET status='failed',status_changed_at=?,lifecycle_terminal_reason=?,updated_at=? WHERE runtime_id=? AND status='starting'", params![now,reason,now,a["runtime_id"].as_str()])?;
+    db.execute("UPDATE runtime_operations SET status='failed',completed_at=?,updated_at=? WHERE operation_id=? AND status='starting'", params![now,now,a["operation_id"].as_str()])?;
     db.execute("UPDATE broker_invocations SET invocation_state='failed',updated_at=? WHERE invocation_id=? AND invocation_state IN ('starting','ready')", params![now,a["invocation_id"].as_str()])?;
     Ok(changed)
 }
 
 /// Direct registration in the caller's transaction, which commits it.
-/// `owner` is the new registration's lifecycle owner.
-fn register_direct(
-    tx: &Connection,
-    body: &Value,
-    home: &str,
-    owner: &str,
-) -> Result<ParticipantJoin> {
+fn register_direct(tx: &Connection, body: &Value, home: &str) -> Result<ParticipantJoin> {
     let scope = body["requestedSessionRef"]
         .as_str()
         .context("validated scope")?;
@@ -532,7 +368,7 @@ fn register_direct(
         .context("validated incarnation")?;
     let existing = tx
         .query_row(
-            "SELECT * FROM participant_registrations WHERE scope_ref=? AND host_incarnation_id=?",
+            "SELECT * FROM participant_registrations WHERE scope_ref=? AND host_incarnation_id=? AND lifecycle_owner='externally-owned'",
             [scope, incarnation],
             raw_row,
         )
@@ -625,9 +461,22 @@ fn register_direct(
         }
         uuid("participant-reservation")
     };
+    let historical: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM participant_registrations WHERE scope_ref=? AND lifecycle_owner!='externally-owned')",
+        [scope],
+        |row| row.get(0),
+    )?;
+    if historical {
+        return Ok(refusal(
+            "rejected",
+            "participant_scope_occupied",
+            format!("{scope} is held by a historical participant registration"),
+        ));
+    }
     let occupant:Option<String>=tx.query_row("SELECT registration_id FROM participant_host_bindings WHERE reservation_id=? AND state IN ('BINDING','BOUND','DETACHED','RETIRING')",[&reservation_id],|r|r.get(0)).optional()?;
     if let Some(id) = occupant {
-        let (Some(registration), Some(predecessor)) = (registration(tx, &id)?, latest(tx, &id)?)
+        let (Some(registration), Some(predecessor)) =
+            (external_registration(tx, &id)?, latest(tx, &id)?)
         else {
             return Ok(refusal(
                 "pending",
@@ -662,41 +511,8 @@ fn register_direct(
         return Ok(refused);
     }
     let now = timestamp();
-    // targets/ensure can precede the first HRC launch (mail delivery does
-    // this). Adopt its provisional session in this registration transaction;
-    // there has been no process, so the first process remains generation 1.
-    // External registration keeps its existing allocation semantics.
-    let provisional = if owner == HRC_LAUNCHED {
-        tx.query_row(
-            "SELECT s.* FROM continuities c JOIN sessions s ON s.host_session_id=c.active_host_session_id WHERE c.scope_ref=? AND c.lane_ref=?",
-            params![scope, lane], raw_row,
-        ).optional()?
-    } else {
-        None
-    };
-    if let Some(session) = &provisional {
-        let used: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM runtimes WHERE host_session_id=?)",
-            [session["host_session_id"].as_str()],
-            |r| r.get(0),
-        )?;
-        if used {
-            return Ok(refusal(
-                "rejected",
-                "host_binding_conflict",
-                "an unregistered session with a runtime cannot be adopted as a first participant launch",
-            ));
-        }
-    }
-    let host = provisional
-        .as_ref()
-        .and_then(|s| s["host_session_id"].as_str())
-        .map(str::to_owned)
-        .unwrap_or_else(|| uuid("hsid"));
-    let generation = provisional
-        .as_ref()
-        .and_then(|s| s["generation"].as_i64())
-        .unwrap_or(1);
+    let host = uuid("hsid");
+    let generation = 1;
     let reg = uuid("participant-registration");
     let binding = uuid("participant-binding");
     let attempt = uuid("participant-attempt");
@@ -708,13 +524,7 @@ fn register_direct(
     if reservation.is_none() {
         tx.execute("INSERT INTO participant_address_reservations(reservation_id,class_id,scope_ref,lane_ref,home_node_id,state,created_at,updated_at) VALUES (?,?,?,?,?,'held',?,?)",params![reservation_id,opt("classId"),scope,lane,home,now,now])?;
     }
-    if provisional.is_some() {
-        // No continuation belongs to this agent's process yet. In particular,
-        // never offer a stale key that happened to be on the provisional row.
-        tx.execute("UPDATE sessions SET status='active',continuation_json=NULL,continuation_reuse_disabled=0,updated_at=? WHERE host_session_id=?", params![now,host])?;
-    } else {
-        tx.execute("INSERT INTO sessions(host_session_id,scope_ref,lane_ref,generation,status,created_at,updated_at) VALUES (?,?,?,?,'active',?,?)",params![host,scope,lane,generation,now,now])?;
-    }
+    tx.execute("INSERT INTO sessions(host_session_id,scope_ref,lane_ref,generation,status,created_at,updated_at) VALUES (?,?,?,?,'active',?,?)",params![host,scope,lane,generation,now,now])?;
     let identity = derive_identity(scope);
     let new_continuity = !tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM continuities WHERE scope_ref=? AND lane_ref=?)",
@@ -725,21 +535,19 @@ fn register_direct(
     if new_continuity {
         crate::seat_work::initialize_seat(tx, scope, lane)?;
     }
-    tx.execute("INSERT INTO participant_registrations(registration_id,class_id,join_direction,participant_key,scope_ref,lane_ref,host_session_id,generation,workspace_cwd,serving_socket_path,address_policy,continuity_policy,lifecycle_owner,replay_semantics,host_incarnation_id,created_at,updated_at) VALUES (?,?,'participant-served',?,?,?,?,?, ?,?,'selected-scope','host-incarnation',?,'full-source-replay',?,?,?)",params![reg,opt("classId"),opt("participantKey"),scope,lane,host,generation,opt("workspaceCwd"),opt("socketPath"),owner,incarnation,now,now])?;
+    tx.execute("INSERT INTO participant_registrations(registration_id,class_id,join_direction,participant_key,scope_ref,lane_ref,host_session_id,generation,workspace_cwd,serving_socket_path,address_policy,continuity_policy,lifecycle_owner,replay_semantics,host_incarnation_id,created_at,updated_at) VALUES (?,?,'participant-served',?,?,?,?,?, ?,?,'selected-scope','host-incarnation','externally-owned','full-source-replay',?,?,?)",params![reg,opt("classId"),opt("participantKey"),scope,lane,host,generation,opt("workspaceCwd"),opt("socketPath"),incarnation,now,now])?;
     tx.execute("INSERT INTO participant_host_bindings(binding_id,reservation_id,registration_id,host_incarnation_id,host_session_id,generation,runtime_id,state,admitted_at,updated_at) VALUES (?,?,?,?,?,?,?,'BINDING',?,?)",params![binding,reservation_id,reg,incarnation,host,generation,runtime,now,now])?;
     Store::set_participant_disposition(tx, &reservation_id, None, &now)?;
     tx.execute("INSERT INTO participant_registration_attempts(attempt_id,registration_id,attach_epoch,request_id,operation_id,invocation_id,runtime_id,host_binding_id,state,recovery_disposition,establishment_work_state,establishment_attempt_count,continuation_carried,continuation_reason,continuation_resume_state,created_at,updated_at) VALUES (?,?,1,?,?,?,?,?,'IDENTITY_MINTED','unresolved','pending',0,0,'no_continuation','not_requested',?,?)",params![attempt,reg,request,operation,invocation,runtime,binding,now,now])?;
-    if provisional.is_none() {
-        crate::append_event_at(
-            tx,
-            &json!({"hostSessionId":host,"scopeRef":scope,"laneRef":lane,"generation":generation}),
-            "session.created",
-            &json!({"created":true}),
-            &now,
-        )?;
-    }
+    crate::append_event_at(
+        tx,
+        &json!({"hostSessionId":host,"scopeRef":scope,"laneRef":lane,"generation":generation}),
+        "session.created",
+        &json!({"created":true}),
+        &now,
+    )?;
     let reply = registered(
-        &registration(tx, &reg)?.context("new registration")?,
+        &external_registration(tx, &reg)?.context("new registration")?,
         &latest(tx, &reg)?.context("new attempt")?,
         true,
     )?;
@@ -747,19 +555,9 @@ fn register_direct(
 }
 
 impl Store {
-    /// The runtime id is minted by allocation. Bind its deterministic IPC path
-    /// before launching, while the attempt is still identity-minted.
-    pub fn set_hrc_launch_endpoint(&self, attempt: &str, socket: &std::path::Path) -> Result<()> {
-        let changed = self.sqlite.execute("UPDATE participant_registrations SET serving_socket_path=? WHERE lifecycle_owner='hrc-launched' AND registration_id=(SELECT registration_id FROM participant_registration_attempts WHERE attempt_id=? AND state='IDENTITY_MINTED')", params![socket.to_string_lossy(),attempt])?;
-        anyhow::ensure!(
-            changed == 1,
-            "self-brokered launch endpoint allocation fence changed"
-        );
-        Ok(())
-    }
-    /// Canonical participant rows used to fence attachment against the latest epoch.
-    pub fn participant_registration(&self, id: &str) -> Result<Option<Value>> {
-        registration(&self.sqlite, id)
+    /// Only an external registration can establish or attach an attempt.
+    pub fn external_participant_registration(&self, id: &str) -> Result<Option<Value>> {
+        external_registration(&self.sqlite, id)
     }
     pub fn participant_latest_attempt(&self, registration_id: &str) -> Result<Option<Value>> {
         latest(&self.sqlite, registration_id)
@@ -820,7 +618,7 @@ impl Store {
         ).optional()?)
     }
     pub fn participant_resume_unsupported(&self, attempt: &Value, reason: &str) -> Result<bool> {
-        Ok(self.sqlite.execute("UPDATE participant_registration_attempts SET continuation_resume_state='unsupported',continuation_resume_reason=?,updated_at=? WHERE attempt_id=? AND attach_epoch=?",params![reason,timestamp(),attempt["attempt_id"].as_str(),attempt["attach_epoch"].as_i64()])?==1)
+        Ok(self.sqlite.execute("UPDATE participant_registration_attempts SET continuation_resume_state='unsupported',continuation_resume_reason=?,updated_at=? WHERE attempt_id=? AND attach_epoch=? AND registration_id IN (SELECT registration_id FROM participant_registrations WHERE lifecycle_owner='externally-owned')",params![reason,timestamp(),attempt["attempt_id"].as_str(),attempt["attach_epoch"].as_i64()])?==1)
     }
     /// The profile and dispatch environment are paired write-once columns.
     /// A converging caller compares the already frozen descriptor after false.
@@ -882,7 +680,7 @@ impl Store {
 
 impl Store {
     pub fn pending_participant_work(&self) -> Result<Vec<(String, String)>> {
-        Ok(self.sqlite.prepare("SELECT registration_id,attempt_id FROM participant_registration_attempts WHERE establishment_work_state IN ('pending','retry_wait') AND ((prepared_profile_json IS NOT NULL AND hosting_intent_json IS NOT NULL) OR replacement_intent_json IS NOT NULL)")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(self.sqlite.prepare("SELECT registration_id,attempt_id FROM participant_registration_attempts WHERE registration_id IN (SELECT registration_id FROM participant_registrations WHERE lifecycle_owner='externally-owned') AND establishment_work_state IN ('pending','retry_wait') AND ((prepared_profile_json IS NOT NULL AND hosting_intent_json IS NOT NULL) OR replacement_intent_json IS NOT NULL)")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
     }
     pub fn participant_work_failed(
         &self,
@@ -930,8 +728,6 @@ impl Store {
         let now = timestamp();
         let transport = if realized["presentation"]["kind"] == "tmux-tui" {
             "tmux"
-        } else if realized["presentation"]["kind"] == "hrcpty" {
-            "hrcpty"
         } else {
             "headless"
         };
@@ -955,16 +751,6 @@ impl Store {
             "participant broker hello did not report its negotiated protocol"
         );
         let state = json!({"schemaVersion":"runtime-state/v1","kind":"harness-broker","runtimeId":attempt["runtime_id"],"hostSessionId":reg["host_session_id"],"generation":reg["generation"],"status":"starting","lifecycleOwner":"external","participantRegistration":{"registrationId":reg["registration_id"],"attemptId":attempt["attempt_id"],"attachEpoch":attempt["attach_epoch"],"join":reg["join_direction"]},"broker":{"protocolVersion":hello["protocolVersion"],"endpoint":realized["endpoint"],"substrate":realized["substrate"],"presentation":realized["presentation"]},"invocation":{"invocationId":attempt["invocation_id"],"state":"ready","driver":descriptor["brokerDriver"]},"control":{"mode":"broker-ipc","brokerAttached":false}});
-        // A self-brokered seat is HRC's to start and stop, and its broker is
-        // still the participant's own (T-13434 §7). Externally-owned state is
-        // exactly what it was.
-        let launched = reg["lifecycle_owner"] == HRC_LAUNCHED;
-        let mut state = state;
-        if launched {
-            state["lifecycleOwner"] = "hrc".into();
-            state["participant"] = json!({"lifecycleOwner":HRC_LAUNCHED});
-            state["broker"]["brokerPid"] = realized["brokerPid"].clone();
-        }
         let tx = self.sqlite.unchecked_transaction()?;
         let existing = tx
             .query_row(
@@ -980,8 +766,7 @@ impl Store {
                 .map(serde_json::from_str::<Value>)
                 .transpose()?
                 .unwrap_or_else(|| json!({}));
-            let owner_drift = runtime_state["lifecycleOwner"] != state["lifecycleOwner"]
-                || (launched && runtime_state["participant"]["lifecycleOwner"] != HRC_LAUNCHED);
+            let owner_drift = runtime_state["lifecycleOwner"] != state["lifecycleOwner"];
             if advance {
                 runtime_state["status"] = "starting".into();
                 runtime_state["participantRegistration"] = state["participantRegistration"].clone();
@@ -989,9 +774,6 @@ impl Store {
             }
             if owner_drift {
                 runtime_state["lifecycleOwner"] = state["lifecycleOwner"].clone();
-                if launched {
-                    runtime_state["participant"]["lifecycleOwner"] = HRC_LAUNCHED.into();
-                }
             }
             if advance {
                 tx.execute("UPDATE runtimes SET active_operation_id=?,active_invocation_id=?,selected_profile_hash=?,status='starting',status_changed_at=?,runtime_state_json=?,updated_at=? WHERE runtime_id=?",params![attempt["operation_id"].as_str(),attempt["invocation_id"].as_str(),descriptor["descriptorHash"].as_str(),now,runtime_state.to_string(),now,attempt["runtime_id"].as_str()])?;
@@ -1007,15 +789,6 @@ impl Store {
             }
         } else {
             tx.execute("INSERT INTO runtimes(runtime_id,host_session_id,scope_ref,lane_ref,generation,transport,harness,provider,status,status_changed_at,supports_inflight_input,controller_kind,active_operation_id,active_invocation_id,selected_profile_hash,runtime_state_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'starting',?,1,'harness-broker',?,?,?,?,?,?)",params![attempt["runtime_id"].as_str(),reg["host_session_id"].as_str(),reg["scope_ref"].as_str(),reg["lane_ref"].as_str(),reg["generation"].as_i64(),transport,harness,provider,now,attempt["operation_id"].as_str(),attempt["invocation_id"].as_str(),descriptor["descriptorHash"].as_str(),state.to_string(),now,now])?;
-        }
-        if launched {
-            tx.execute(
-                "UPDATE runtimes SET presentation_json=? WHERE runtime_id=?",
-                params![
-                    json!({"operatorAttachable":true,"viewerRequested":false}).to_string(),
-                    attempt["runtime_id"].as_str()
-                ],
-            )?;
         }
         tx.execute("INSERT INTO runtime_operations(operation_id,runtime_id,host_session_id,generation,operation_kind,controller,selected_profile_id,selected_profile_hash,startup_method,turn_delivery,status,route_decision_json,capability_resolution_json,created_at,started_at,updated_at) SELECT ?,?,?,?,'broker_invocation','harness-broker',?,?,'broker.ensureInvocation','invocation.input','starting',?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM runtime_operations WHERE operation_id=?)",params![attempt["operation_id"].as_str(),attempt["runtime_id"].as_str(),reg["host_session_id"].as_str(),reg["generation"].as_i64(),descriptor["descriptorId"].as_str(),descriptor["descriptorHash"].as_str(),json!({"origin":"participant-registration","join":reg["join_direction"]}).to_string(),json!({"brokerHello":hello.get("capabilities").unwrap_or(&json!({}))}).to_string(),now,now,now,attempt["operation_id"].as_str()])?;
         let existing=tx.query_row("SELECT operation_id,runtime_id,start_request_hash,selected_profile_hash FROM broker_invocations WHERE invocation_id=?",[attempt["invocation_id"].as_str()],raw_row).optional()?;
@@ -1038,12 +811,6 @@ impl Store {
                 &mut stored,
             )?;
             tx.execute("INSERT INTO broker_invocations(invocation_id,operation_id,runtime_id,execution_format,broker_protocol,broker_driver,invocation_state,capabilities_json,spec_hash,start_request_hash,selected_profile_hash,spec_projection_json,start_request_projection_json,lifecycle_policy_hash,created_at,updated_at) VALUES (?,?,?,'format1',?,?,'ready',?,?,?,?,?,?,?,?,?)",params![attempt["invocation_id"].as_str(),attempt["operation_id"].as_str(),attempt["runtime_id"].as_str(),hello["protocolVersion"].as_str(),descriptor["brokerDriver"].as_str(),hello.get("capabilities").unwrap_or(&json!({})).to_string(),descriptor["harnessInvocation"]["specHash"].as_str(),descriptor["harnessInvocation"]["startRequestHash"].as_str(),descriptor["descriptorHash"].as_str(),stored["spec"].to_string(),stored.to_string(),intent["lifecyclePolicy"]["policyHash"].as_str(),now,now])?;
-        }
-        if launched {
-            tx.execute(
-                "UPDATE broker_invocations SET broker_pid=COALESCE(broker_pid,?) WHERE invocation_id=?",
-                params![realized["brokerPid"].as_i64(), attempt["invocation_id"].as_str()],
-            )?;
         }
         tx.commit()?;
         Ok(())
@@ -1123,8 +890,6 @@ impl Store {
             )?;
             let transport = if state["broker"]["presentation"]["kind"] == "tmux-tui" {
                 "tmux"
-            } else if state["broker"]["presentation"]["kind"] == "hrcpty" {
-                "hrcpty"
             } else {
                 "headless"
             };

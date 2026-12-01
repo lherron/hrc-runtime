@@ -26,7 +26,6 @@ pub(super) fn mark_terminal(
         }
         let now = hrc_store::timestamp();
         super::super::submission_loss::settle_runtime(&tx, &rt, &now, "participant_exit")?;
-        super::super::lease::retire_hrc_launched(&tx, &rt, &now, "participant_exit")?;
         let occurred = envelope["time"].as_str().unwrap_or(&now);
         let message = format!(
             "external_participant_exit: invocation {invocation} exited cleanly; HRC no longer observes this turn, its native outcome is unknown"
