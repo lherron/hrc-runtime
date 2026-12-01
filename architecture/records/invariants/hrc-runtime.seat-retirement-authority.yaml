@@ -35,7 +35,7 @@ authority: >
 source:
   - wrkq:T-14454
   - wrkq:T-14698
-  - architecture/records/invariants/hrc-runtime.self-brokered-seat-launch.yaml
+  - architecture/records/invariants/hrc-runtime.participant-session-lifecycle.yaml
   - architecture/records/invariants/hrc-runtime.hrcpty-seat-supervision.yaml
   - architecture/records/invariants/hrc-runtime.operator-owner-authority.yaml
   - crates/hrc-store/src/presentation.rs

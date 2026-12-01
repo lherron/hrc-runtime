@@ -2,15 +2,17 @@
 
 HRC owns the participant address, continuity, registration, attempt allocation
 and activation. The participant owns its native conversation. For an external
-participant, the host process and its broker are externally owned. The
-[self-brokered launch contract](self-brokered-seat-launch.md) defines the case
-where HRC starts the process while the participant serves the broker protocol.
+participant, the host process and its broker are externally owned. T-14923
+retires self-brokered launch. Its stored registrations, attempts,
+bindings and runtimes remain readable history. Active participant recovery,
+establishment, attachment and delivery require an externally owned registration.
 
 The [participant session lifecycle invariant](../records/invariants/hrc-runtime.participant-session-lifecycle.yaml)
 records the governing approvals and acceptance requirements. Its authority
 includes the direct-join revision (T-08504), key-scoped retirement (T-10146),
 participant-owned continuation selection (T-11435), absence-only exhaustion
-reporting (T-12431) and the self-brokered exception (T-13434).
+reporting (T-12431), explicit address release (T-14921) and launch retirement
+(T-14923).
 
 ## 1. Address and direct registration
 
@@ -85,8 +87,7 @@ The descriptor must agree with the selected continuation. Recheck its validity
 before the first freeze. A mismatch or invalidated selection cannot silently
 rewrite a persisted descriptor. A registration or an accepted attach can
 describe a resume request. Only producer evidence can establish native resume.
-The self-brokered launch contract permits that launcher to decline an offered
-continuation by omitting it. See
+See the continuation agreement and registration paths in
 `crates/hrc-native/src/server/broker/participants/mod.rs#continuation_agreement`
 and `crates/hrc-store/src/participants.rs#registered`.
 

@@ -4,17 +4,12 @@ status: active
 owner_project: hrc-runtime
 scope: generic participant registration, observer attempts, session continuity, and recovery under T-08344
 predicate: >
-  T-13434's self-brokered launch is the explicit exception governed by
-  hrc-runtime.self-brokered-seat-launch. HRC is its direct registrant and
-  process owner; the committed registration and runtime-derived IPC paths
-  correlate the launch without an external returning registration or launchId.
-  Its allocation precedes descriptor freeze, its participant-served broker
-  is the HRC-launched terminal child, and an offered continuation may be
-  declined by omitting it from the descriptor. Unfinished HRC-owned launch
-  disposal follows that record rather than making IDENTITY_MINTED runnable.
-  The external-registration, no-participant-broker-spawn, managed-host
-  returning-registration, and exact-continuation clauses below retain their
-  existing scope outside this explicitly declared launch.
+  With the T-14923 retirement, retained hrc-launched registrations, attempts,
+  bindings and runtimes remain readable history. Shared participant recovery,
+  establishment, attachment and delivery are restricted to externally owned
+  registrations. HRC never recovers, reconciles liveness for or relaunches a
+  historical hrc-launched runtime. Explicit address release still acts on an
+  eligible held reservation regardless of the recorded owner.
   HRC owns protocol registration, addresses, sessions, attempt identity and
   activation. A participant's own registration message creates an available
   address without ASP admit, adapter availability, or descriptor/evidence-file
@@ -84,8 +79,8 @@ predicate: >
   still nonterminal. Release atomically settles eligible attempts, records
   the caller and reason, and appends the
   release event. A released reservation confers no participant ownership at
-  scope or session admission and refuses both direct and HRC-launched
-  registration. Historical runtime ownership remains available to operations
+  scope or session admission and refuses direct registration.
+  Historical runtime ownership remains available to operations
   on those runtimes. External operator eviction atomically finalizes HRC
   runtime and open runs, makes its participant
   attempt absorbing and audits operator_evict, then removes HRC's attach-token
@@ -216,12 +211,11 @@ predicate: >
   coordinated cutover.
 authority: T-12431 absence-only exhausted-establishment inspect amendment approved by Daedalus in reply to EN-44920, 2026-11-03, following Mable fix-forward direction and failed production acceptance EN-44918; supersedes the existing-row refusal approved in EN-44895 / bb66cd24 (design approval only); Lance direct instruction 2026-09-15 to complete protocol join without another Daedalus round, Astra revision 7 resolves EN-12457 functional gaps and supersedes prior admission clauses; retained Daedalus approvals of T-08344 DESIGN.md rev 6 (C-21192 / EN-08780) and ADAPTER-SEAM.md rev 2 (C-21247 / EN-08846), 2026-09-09; host participant lifecycle revision 5 at 0c1fecaaebfc231f9335057504f193e58d3c6d65 (reply to EN-12283), 2026-09-15; wrkq:T-08207 revision 11 participant F1 fence, Daedalus approval 2026-09-26; Lance ruling 2026-10-20 on participant-owned direct-join continuity, T-11435 contract amendment at a0312402d2bdbd156f7db1af8266a2dd6a5de6c8 approved by Daedalus on resubmission EN-32589, contract approval only
 source:
+  - wrkq:T-14923
   - wrkq:T-14921
   - crates/hrc-native/src/server/turns/restart.rs
   - wrkq:T-13691
   - crates/hrc-native/src/server/broker/controller/terminal.rs
-  - wrkq:T-13434
-  - architecture/records/invariants/hrc-runtime.self-brokered-seat-launch.yaml
   - wrkq:T-12431
   - crates/hrc-native/src/server/placement/runtime_views.rs
   - crates/hrc-native/src/server/broker/participants/establishment.rs
@@ -244,7 +238,8 @@ source:
   - crates/hrc-native/src/server/broker/participants/descriptor.rs
   - crates/hrc-native/src/server/broker/participants/mod.rs
 required_tests:
-  - T-14921 isolated owner acceptance proves ordinary turn birth and session restart with a retained participant runtime, refusal at both registration entrances without a new binding, refusal of release on a live binding, and repeat release readback
+  - T-14921 isolated owner acceptance as revised by T-14923 proves ordinary turn birth and session restart with a retained participant runtime, direct-registration refusal without a new binding, refusal of release on a live binding, and repeat release readback
+  - T-14923 isolated owner acceptance proves retained hrc-launched attempts are unchanged at boot, resumeUnsupported is refused without a write, and externally owned registration, attachment and resume still succeed
   - T-12619 crates/hrc-native/e2e/participant_eviction.py proves both terminate and context eviction with a real ASP broker fixture, HRC token removal, old-attempt refusal after owner restart, idempotent audit, preserved external process and presentation, continuation, placement and held reservation
   - T-12431 isolated real broker and native daemon prove exhausted attempt without runtime row returns 409 participant_establishment_exhausted, exhausted attempt with runtime row retains the previous runtime inspect view, and unrelated unknown runtime returns 404 unknown_runtime; installed Foundry waiter observes no-row terminal refusal with bounded inspect calls in the native owner log
   - T-12431 after activation observe ten full minutes with zero injector inspect 409s and zero periodic_sweep_failed, comparing inspect and broker-event query rates with the pre-activation 2026-11-04 01:20:54-01:30:54Z baseline; no ACP change
@@ -278,6 +273,7 @@ last_verified:
   date: 2026-09-15
   evidence: Revision 7 records Lance operator direction and Astra functional resolutions of EN-12457; not Daedalus approval. T-08349 accepted at 0e5a0557 under its previous contract; T-08504 implementation and installed proof remain pending. Phase 5 completeness remains withheld.
 reopen_when:
+  - historical hrc-launched records become eligible for active recovery, attachment or delivery
   - external participant attachment status, runtime.detached meaning, or external submission settlement authority changes
   - exhausted-establishment inspect refusal admission or preservation of existing runtime views changes
   - protocol join optional post-join preparation or the pre-hosting post-realization and pre-ensure persistence boundaries change
@@ -296,6 +292,9 @@ reopen_when:
 supersedes: []
 superseded_by: []
 design_review: >
+  2026-11-30 Daedalus approved T-14923 etag 5 in reply to EN-67003 under
+  Lance's direction to retire self-brokered launch. Implementation and owner
+  acceptance evidence are pending.
   2026-11-30 Daedalus approved T-14921 etag 6 in reply to EN-66927. The
   release authority and post-release ownership rules apply to the approved
   design. Implementation and owner acceptance are pending.

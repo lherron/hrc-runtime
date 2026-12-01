@@ -64,9 +64,8 @@ predicate: >
   with the text and obtains the launch run's broker submission identity can
   report delivered true, including a same-key retry that births. A live reuse
   reports runtime_reused for that call and establishes no prior delivery
-  outcome. The mobile consumer does not steer on runtime_reused. The
-  self-brokered branch does not carry the prompt. A different door can win the
-  birth of the claimed host, leaving the mobile text undelivered.
+  outcome. The mobile consumer does not steer on runtime_reused. A different
+  door can win the birth of the claimed host, leaving the mobile text undelivered.
   Callers omitting materialization retain claim-and-start. The closed first_turn
   materialization token is part of the request hash; its localized intent,
   successor, continuity, and claim row commit as one fact for both mint and
@@ -96,6 +95,7 @@ predicate: >
   exact-start and establish) restores the receiver.
 authority: Lance / wrkq:T-07398 / wrkq:T-07655 / wrkq:T-08407; T-13508 r1 sender-runtime designation amendment approved by Daedalus in reply to EN-56871, 2026-11-17; T-14472 r4 launch-carried initial text approved by Daedalus in reply to EN-60529, 2026-11-23
 source:
+  - wrkq:T-14923
   - wrkq:T-14472
   - wrkq:T-13508
   - crates/hrc-native/src/server/placement/federation/registry_listener.rs
