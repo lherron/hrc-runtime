@@ -76,6 +76,8 @@ pub struct Plan {
     pub report_runtime: Option<db::Rt>,
     pub run_id: Option<String>,
     pub intent: Value,
+    // Keep the call's value separate from the applied intent inherited for birth.
+    pub requested_tools: Option<String>,
     pub observation: Observation,
 }
 pub enum Admitted {
@@ -499,6 +501,13 @@ async fn steps(
         .to_owned();
     trace.push("passed");
     // execution-presentation
+    let requested_tools = req
+        .runtime_intent
+        .map(crate::server::compile::requested_tools)
+        .transpose()
+        .inspect_err(|_| trace.push("refused"))?
+        .flatten()
+        .map(str::to_owned);
     let intent = match req.runtime_intent {
         Some(i) => i.clone(),
         None => crate::server::resume::omit_selection(session["lastAppliedIntentJson"].clone()),
@@ -553,6 +562,7 @@ async fn steps(
         report_runtime,
         run_id: req.run_id.clone(),
         intent,
+        requested_tools,
         observation,
     })))
 }

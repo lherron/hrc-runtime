@@ -50,7 +50,7 @@ pub async fn with_active(
         server,
         runtime,
         method,
-        params,
+        |invocation| Ok(params(invocation)),
         codes,
         retire_on_timeout,
         ACTIVE_RPC_TIMEOUT,
@@ -62,7 +62,7 @@ async fn with_active_within(
     server: &Shared,
     runtime: &str,
     method: &str,
-    params: impl FnOnce(&str) -> Value,
+    params: impl FnOnce(&str) -> Result<Value, BrokerError>,
     codes: (&str, &str),
     retire_on_timeout: bool,
     timeout: Duration,
@@ -74,7 +74,7 @@ async fn with_active_within(
         timeout,
         client.request_within(
             method,
-            params(&invocation),
+            params(&invocation)?,
             timeout + Duration::from_secs(1),
         ),
     )
@@ -139,6 +139,8 @@ async fn with_active_within(
 
 pub struct Submit<'a> {
     pub runtime_id: &'a str,
+    /// The exact invocation whose compiled policy admitted a restricted turn.
+    pub expected_invocation: Option<&'a str>,
     pub run_id: Option<&'a str>,
     /// Minted by HRC before the call and sent as `submissionId` (T-13704), so
     /// a retry of a lost reply is the same submission to the broker.
@@ -151,6 +153,21 @@ pub struct Submit<'a> {
     pub fresh_context: Option<bool>,
     pub ttl_ms: Option<i64>,
     pub turn_policy: Option<&'a str>,
+}
+
+impl Submit<'_> {
+    fn require_invocation(&self, invocation: &str) -> Result<(), BrokerError> {
+        if let Some(expected) = self.expected_invocation
+            && invocation != expected
+        {
+            return Err(BrokerError {
+                code: "broker_invocation_changed".into(),
+                message: "the checked broker invocation is no longer active".into(),
+                detail: json!({"expectedInvocationId":expected,"actualInvocationId":invocation}),
+            });
+        }
+        Ok(())
+    }
 }
 
 fn classes(server: &Shared, invocation: &str) -> Option<Vec<String>> {
@@ -252,12 +269,21 @@ pub async fn submit(server: &Shared, s: Submit<'_>) -> Result<Value, BrokerError
                 json!({"runtimeId":s.runtime_id,"runId":s.run_id,"method":method,"mintedSubmissionId":s.submission_id}),
             );
             let legacy = |invocation: &str| {
+                s.require_invocation(invocation)?;
                 let mut p = params(invocation);
                 p.as_object_mut().map(|o| o.remove("submissionId"));
-                p
+                Ok(p)
             };
-            let (invocation, response) =
-                with_active(server, s.runtime_id, method, legacy, codes, true).await?;
+            let (invocation, response) = with_active_within(
+                server,
+                s.runtime_id,
+                method,
+                legacy,
+                codes,
+                true,
+                ACTIVE_RPC_TIMEOUT,
+            )
+            .await?;
             (invocation, response, false)
         }
         other => {
@@ -347,8 +373,9 @@ async fn with_retries(
             s.runtime_id,
             method,
             |invocation| {
+                s.require_invocation(invocation)?;
                 bound.get_or_insert_with(|| invocation.to_owned());
-                params(invocation)
+                Ok(params(invocation))
             },
             codes,
             true,
@@ -433,7 +460,7 @@ pub async fn withdraw_within(
         |_| {
             let mut p = target.clone();
             p["reason"] = reason.into();
-            p
+            Ok(p)
         },
         ("broker_withdraw_failed", "broker_withdraw_timeout"),
         false,
@@ -505,7 +532,7 @@ mod tests {
             server,
             "rt",
             "submission.steer",
-            |i| json!({"invocationId":i,"body":"slow"}),
+            |i| Ok(json!({"invocationId":i,"body":"slow"})),
             ("broker_steer_failed", "broker_steer_timeout"),
             true,
             Duration::from_millis(300),

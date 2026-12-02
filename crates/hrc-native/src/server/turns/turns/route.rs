@@ -312,6 +312,7 @@ async fn input_turn(
         server,
         Submit {
             runtime_id: &rt.runtime_id,
+            expected_invocation: plan.requested_tools.as_ref().map(|_| invocation.as_str()),
             run_id: Some(o.run_id),
             submission_id: &minted,
             door,
@@ -698,6 +699,21 @@ async fn live_unbound(server: &Shared, host: &str) -> Result<Option<db::Rt>, Api
         .then_some(rt))
 }
 
+/// Check the actual target's applied provision before a new call reuses it.
+async fn reuse_turn(
+    server: &Shared,
+    plan: &Plan,
+    rt: &db::Rt,
+    o: &Options<'_>,
+    attach_pending: Option<bool>,
+) -> Result<Value, ApiError> {
+    crate::server::compile::require_runtime_tools(server, rt, plan.requested_tools.as_deref())?;
+    if let Some(attach_pending) = attach_pending {
+        publish_presentation(server, &rt.runtime_id, attach_pending)?;
+    }
+    input_turn(server, plan, rt, o).await
+}
+
 /// executeAdmittedTurn (format1): the live seat, else a birth. Returns the
 /// enriched route receipt.
 pub async fn execute(server: &Shared, plan: &Plan, o: &Options<'_>) -> Result<Value, ApiError> {
@@ -712,7 +728,7 @@ pub async fn execute(server: &Shared, plan: &Plan, o: &Options<'_>) -> Result<Va
             wait_for_completion: false,
             ..*o
         };
-        let body = input_turn(server, plan, &rt, &o).await?;
+        let body = reuse_turn(server, plan, &rt, &o, None).await?;
         return enrich(server, body, plan);
     }
     let host = plan.session["hostSessionId"]
@@ -732,11 +748,9 @@ pub async fn execute(server: &Shared, plan: &Plan, o: &Options<'_>) -> Result<Va
         Some(rt) => {
             // Delivery into a live seat may wait for the turn; never under the gate.
             drop(gate);
-            if rt.transport == "tmux" {
-                // attachedRunSelected: the attached door marks the seat operator-attach-pending.
-                publish_presentation(server, &rt.runtime_id, o.attach.is_some())?;
-            }
-            input_turn(server, plan, &rt, o).await?
+            // attachedRunSelected: the attached door marks the seat operator-attach-pending.
+            let attach_pending = (rt.transport == "tmux").then_some(o.attach.is_some());
+            reuse_turn(server, plan, &rt, o, attach_pending).await?
         }
         None => {
             if let Some(held) = live_unbound(server, &host).await? {

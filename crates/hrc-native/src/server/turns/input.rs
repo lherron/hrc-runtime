@@ -106,6 +106,16 @@ impl Literal<'_> {
 pub async fn literal_by_selector(server: &Shared, body: Value) -> Result<Response, ApiError> {
     let request = body.clone();
     let (body, session_ref) = selector_request(&body)?;
+    if let Some(intent) = body.get("runtimeIntent") {
+        for slot in ["provision", "summonDirectives"] {
+            if intent[slot].get("tools").is_some() {
+                return Err(ApiError::bad(
+                    "literal input does not accept a tools policy",
+                    Some(json!({"field":format!("runtimeIntent.{slot}.tools")})),
+                ));
+            }
+        }
+    }
     let Some(text) = body.get("text").and_then(Value::as_str).map(str::to_owned) else {
         return Err(ApiError::bad(
             "text is required",

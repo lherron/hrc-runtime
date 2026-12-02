@@ -962,6 +962,7 @@ pub async fn continue_cold(
         report_runtime: None,
         run_id: Some(run_id.to_owned()),
         intent: Value::Null,
+        requested_tools: None,
         observation: admission::Observation {
             lifecycle_from_seq,
             broker_after: Default::default(),

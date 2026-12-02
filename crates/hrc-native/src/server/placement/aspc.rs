@@ -379,7 +379,13 @@ pub async fn resolve_intent(server: &super::Server, input: Value) -> Result<Valu
             context["agentSources"] = value;
         }
     }
-    let directives = scalars(&body["provision"]);
+    let mut directives = scalars(&body["provision"]);
+    // Tools is a birth-compile directive. The declaration door deliberately
+    // refuses it, including when it is served by a newer ASP.
+    let tools = super::compile::requested_tools(&body)?;
+    if let Some(map) = directives.as_object_mut() {
+        map.remove("tools");
+    }
     if directives.as_object().is_some_and(|v| !v.is_empty()) {
         context["provisionDirectives"] = directives.clone();
     }
@@ -423,7 +429,10 @@ pub async fn resolve_intent(server: &super::Server, input: Value) -> Result<Valu
     if let Some(prompt) = body.get("initialPrompt") {
         intent["initialPrompt"] = prompt.clone();
     }
-    let provision = scalars(&observed["provisioning"]["scalars"]);
+    let mut provision = scalars(&observed["provisioning"]["scalars"]);
+    if let Some(tools) = tools {
+        provision["tools"] = tools.into();
+    }
     if provision.as_object().is_some_and(|p| !p.is_empty()) {
         intent["provision"] = provision;
     }

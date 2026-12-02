@@ -146,6 +146,7 @@ async fn wait_attached_client(lease: &Value) -> Result<()> {
 async fn prepare_dispatch(server: &Shared, birth: &Birth<'_>) -> Result<(Value, Value), ApiError> {
     let session = &birth.session;
     let intent = birth.intent.clone();
+    let requested_tools = compile::requested_tools(&intent)?.map(str::to_owned);
     let prompt = birth.prompt;
     let run_id = birth.run_id;
     let idempotency = birth.idempotency;
@@ -224,7 +225,7 @@ async fn prepare_dispatch(server: &Shared, birth: &Birth<'_>) -> Result<(Value, 
     if run.is_some() {
         intent["initialPrompt"] = prompt.into();
     }
-    let unpinned_directives = intent.get("summonDirectives").cloned();
+    let unpinned_directives = compile::summon_directives(&intent);
     if let Some(pin) = &pin {
         // The directives reach the compile only: a stored intent never replays them.
         compile::direct_pin(&mut intent, pin);
@@ -286,15 +287,19 @@ async fn prepare_dispatch(server: &Shared, birth: &Birth<'_>) -> Result<(Value, 
         }
         result => result?,
     };
+    let spec = &prepared.response["plan"]["execution"]["dispatchRequest"]["startRequest"]["spec"];
+    compile::require_tools(
+        requested_tools.as_deref(),
+        spec["harness"]["toolPolicy"].as_str(),
+        string(&identity, "runtimeId")?,
+    )?;
     if pin.is_some() {
         // The stored provision names what ran, so the next pin carries it.
         compile::record_selection(&mut stored, &prepared.response["plan"]["selection"]);
     }
     // ASP's process spec is the final launch cwd. Refuse before even committing
     // the preparation: launch, leases, start graph and watch all follow it.
-    let process = &prepared.response["plan"]["execution"]["dispatchRequest"]["startRequest"]["spec"]
-        ["process"];
-    compile::require_cwd(string(process, "cwd")?, &host, scope)?;
+    compile::require_cwd(string(&spec["process"], "cwd")?, &host, scope)?;
     let record = preparation(&prepared, &stored, &server.runtime, idempotency)?;
     server.write(|db| -> Result<()> {
         db.prepare_broker(&record)?;

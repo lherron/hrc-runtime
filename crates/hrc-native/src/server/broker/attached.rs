@@ -164,6 +164,7 @@ pub async fn start_carrying(
     gate: Option<&Mutex<Option<broker::AttachGate>>>,
     carry: Option<Carry<'_>>,
 ) -> Result<(Value, Option<Value>), ApiError> {
+    let requested_tools = super::compile::requested_tools(&intent)?;
     // The attached door marks the selected seat operator-attach-pending.
     let attach_door = gate.is_some();
     let host = session["hostSessionId"].as_str().unwrap_or("").to_owned();
@@ -200,6 +201,7 @@ pub async fn start_carrying(
         None => None,
     };
     if let Some(rt) = live.filter(|_| !fresh_pty) {
+        super::compile::require_runtime_tools(server, &rt, requested_tools)?;
         drop(seat);
         turns::publish_presentation(server, &rt.runtime_id, attach_door)?;
         return Ok((start_response(server, &rt.runtime_id)?, None));

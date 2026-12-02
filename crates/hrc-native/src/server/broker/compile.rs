@@ -2,6 +2,7 @@
 use super::{ApiError, aspc::AspSession};
 use anyhow::{Context, Result, ensure};
 use axum::http::StatusCode;
+use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
@@ -255,6 +256,92 @@ pub fn normalize_placement(mut intent: Value, session: &Value, run_id: Option<&s
     intent
 }
 
+/// Validate the caller's policy before routing or preparing a birth.
+pub fn requested_tools(intent: &Value) -> Result<Option<&str>, ApiError> {
+    let requested = intent["provision"].get("tools");
+    let policy = requested
+        .map(|value| {
+            value.as_str().ok_or_else(|| {
+                ApiError::bad(
+                    "provision.tools must be a string",
+                    Some(json!({"field":"provision.tools"})),
+                )
+            })
+        })
+        .transpose()?;
+    if let Some(raw) = intent["summonDirectives"].get("tools")
+        && Some(raw) != requested
+    {
+        return Err(ApiError::bad(
+            "summonDirectives.tools must agree with provision.tools",
+            Some(json!({"field":"summonDirectives.tools","requestedTools":policy})),
+        ));
+    }
+    Ok(policy)
+}
+
+pub fn require_tools(
+    requested: Option<&str>,
+    applied: Option<&str>,
+    runtime_id: &str,
+) -> Result<(), ApiError> {
+    if requested == applied {
+        return Ok(());
+    }
+    Err(super::turns::admission::not_written(ApiError::domain(
+        StatusCode::CONFLICT,
+        "provision_tools_mismatch",
+        "requested provision.tools differs from the invocation's compiled tool policy",
+        Some(json!({
+            "requestedTools": requested,
+            "appliedTools": applied,
+            "runtimeId": runtime_id,
+        })),
+    )))
+}
+
+pub fn require_runtime_tools(
+    server: &super::Shared,
+    rt: &super::projection::db::Rt,
+    requested: Option<&str>,
+) -> Result<(), ApiError> {
+    let applied: Option<String> = if let Some(invocation) = &rt.active_invocation_id {
+        let store = server.read()?;
+        // Only HRC-compiled invocations attest to the applied launch policy.
+        // An externally owned participant can supply a descriptor but does not
+        // go through HRC's compile-and-start fence.
+        store
+            .sqlite
+            .query_row(
+                "SELECT spec_projection_json ->> '$.harness.toolPolicy'
+                 FROM broker_invocations JOIN runtime_operations USING (operation_id)
+                 WHERE invocation_id=? AND broker_invocations.runtime_id=?
+                   AND startup_method='broker.startInvocationFromRequest'
+                   AND json_type(spec_projection_json, '$.harness.toolPolicy')='text'",
+                (invocation, &rt.runtime_id),
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(anyhow::Error::from)?
+    } else {
+        None
+    };
+    require_tools(requested, applied.as_deref(), &rt.runtime_id)
+}
+
+pub fn summon_directives(intent: &Value) -> Option<Value> {
+    let directives = intent.get("summonDirectives");
+    let Some(tools) = intent["provision"]["tools"].as_str() else {
+        return directives.cloned();
+    };
+    let mut directives = directives
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    directives.insert("tools".into(), tools.into());
+    Some(Value::Object(directives))
+}
+
 /// buildV2CompileRequest, in Bun's key order.
 pub fn request(
     intent: &Value,
@@ -333,11 +420,10 @@ pub fn request(
     }
     correlation["scopeRef"] = scope.into();
     let mut request = json!({"schemaVersion":"agent-runtime-compile-request/v2","agent":{"id":agent["agentId"]},"identity":identity,"placement":placement});
-    if intent["summonDirectives"]
-        .as_object()
-        .is_some_and(|m| !m.is_empty())
+    if let Some(directives) =
+        summon_directives(intent).filter(|value| value.as_object().is_some_and(|m| !m.is_empty()))
     {
-        request["selectionContext"] = json!({"summonDirectives":intent["summonDirectives"]});
+        request["selectionContext"] = json!({"summonDirectives":directives});
     }
     request["requested"] = requested;
     request["materialization"] = material;
