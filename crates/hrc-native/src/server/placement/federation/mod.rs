@@ -165,6 +165,7 @@ pub struct Node {
     /// home-authority.ts `foreignHomeMemo`: one consult per scope per process.
     memo: Mutex<HashMap<String, Binding>>,
     session_home: Mutex<session_home::Cache>,
+    pub(in crate::server) index_reachability: projection::IndexReachability,
     /// The peer and registry listeners: (name, graceful-shutdown signal, task).
     listeners: Mutex<Vec<Listener>>,
     /// The collective-history coordinator. Bun always resolves a federation
@@ -533,6 +534,7 @@ impl Node {
             http,
             memo: Mutex::new(HashMap::new()),
             session_home: Mutex::default(),
+            index_reachability: projection::IndexReachability::default(),
             listeners: Mutex::new(Vec::new()),
             history: history::Coordinator::default(),
         })

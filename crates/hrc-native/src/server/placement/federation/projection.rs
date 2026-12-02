@@ -14,11 +14,79 @@ use hrc_store::timestamp;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
 const PEER_OBSERVE_TIMEOUT: Duration = Duration::from_millis(1_500);
+const INDEX_PEER_RETRY: Duration = Duration::from_secs(30);
+
+struct IndexFailure {
+    status: Value,
+    retry_at: Instant,
+    checking: bool,
+}
+
+/// The session index remembers transport failures without retaining peer data.
+#[derive(Default)]
+pub(in crate::server) struct IndexReachability(Arc<Mutex<HashMap<String, IndexFailure>>>);
+
+impl IndexReachability {
+    pub(in crate::server) fn mark_unreachable(&self, peer: &FederationPeer, status: Value) {
+        self.0.lock().unwrap().insert(
+            peer.node_id.clone(),
+            IndexFailure {
+                status,
+                retry_at: Instant::now() + INDEX_PEER_RETRY,
+                checking: false,
+            },
+        );
+    }
+
+    pub(in crate::server) fn mark_reachable(&self, peer: &FederationPeer) {
+        self.0.lock().unwrap().remove(&peer.node_id);
+    }
+
+    pub(in crate::server) fn failure(
+        &self,
+        peer: &FederationPeer,
+        client: &reqwest::Client,
+    ) -> Option<Value> {
+        let (status, recheck) = {
+            let mut failures = self.0.lock().unwrap();
+            let failure = failures.get_mut(&peer.node_id)?;
+            let recheck = !failure.checking && Instant::now() >= failure.retry_at;
+            failure.checking |= recheck;
+            (failure.status.clone(), recheck)
+        };
+        if recheck {
+            let failures = self.0.clone();
+            let peer = peer.clone();
+            let client = client.clone();
+            tokio::spawn(async move {
+                let (health, _) = probe(&client, &peer, &[], false).await;
+                let mut failures = failures.lock().unwrap();
+                let Some(failure) = failures.get_mut(&peer.node_id) else {
+                    return;
+                };
+                if !failure.checking {
+                    return;
+                }
+                if health["state"] == "healthy" {
+                    failures.remove(&peer.node_id);
+                    return;
+                }
+                if health["state"] == "unreachable" {
+                    failure.status["checkedAt"] = health["checkedAt"].clone();
+                    failure.status["detail"] = health["detail"].clone();
+                }
+                failure.retry_at = Instant::now() + INDEX_PEER_RETRY;
+                failure.checking = false;
+            });
+        }
+        Some(status)
+    }
+}
 
 /// peer-runtime-projection-cache.ts: last good answer per peer and filter.
 static CACHE: LazyLock<Mutex<HashMap<String, (String, Value)>>> = LazyLock::new(Default::default);
@@ -90,7 +158,7 @@ fn runtimes_of(body: &Value) -> Option<Value> {
 
 /// probePeerHealth: (health observation, runtimes when `include_runtimes`).
 async fn probe(
-    node: &Node,
+    client: &reqwest::Client,
     peer: &FederationPeer,
     query: &[(String, String)],
     include_runtimes: bool,
@@ -117,8 +185,7 @@ async fn probe(
         }
     }
     let call = async {
-        let response = node
-            .http_client()
+        let response = client
             .get(url)
             .header("authorization", format!("Bearer {}", peer.token))
             .headers(request_headers())
@@ -245,7 +312,7 @@ async fn futures_join(node: &Node, query: &[(String, String)]) -> Vec<(Value, Op
         node.config
             .peers
             .iter()
-            .map(|peer| probe(node, peer, query, true)),
+            .map(|peer| probe(node.http_client(), peer, query, true)),
     )
     .await
 }
@@ -259,7 +326,7 @@ pub async fn peer_health(node: &Node) -> Vec<Value> {
         node.config
             .peers
             .iter()
-            .map(|peer| probe(node, peer, &[], false)),
+            .map(|peer| probe(node.http_client(), peer, &[], false)),
     )
     .await;
     node.config

@@ -234,6 +234,11 @@ async fn fetch_peer(
     path: &str,
     params: &[(String, String)],
 ) -> Result<Value, Value> {
+    let reachability = &server.federation.index_reachability;
+    let client = server.federation.http_client();
+    if let Some(status) = reachability.failure(peer, client) {
+        return Err(status);
+    }
     let checked_at = timestamp();
     let failure = |state: &str, detail: String| {
         json!({
@@ -244,9 +249,7 @@ async fn fetch_peer(
         .and_then(|url| url.join(path))
         .map_err(|error| failure("unreachable", error.to_string()))?;
     let call = async {
-        let response = server
-            .federation
-            .http_client()
+        let response = client
             .get(url)
             .header("authorization", format!("Bearer {}", peer.token))
             .headers(federation::request_headers())
@@ -255,10 +258,15 @@ async fn fetch_peer(
             .await?;
         Ok::<_, reqwest::Error>((response.status(), response.bytes().await?))
     };
+    let unreachable = |detail| {
+        let status = failure("unreachable", detail);
+        reachability.mark_unreachable(peer, status.clone());
+        status
+    };
     let (status, body) = tokio::time::timeout(PEER_TIMEOUT, call)
         .await
-        .map_err(|_| failure("unreachable", "The operation timed out.".into()))?
-        .map_err(|error| failure("unreachable", federation::transport_text(&error)))?;
+        .map_err(|_| unreachable("The operation timed out.".into()))?
+        .map_err(|error| unreachable(federation::transport_text(&error)))?;
     let body = serde_json::from_slice(&body).map_err(|_| {
         failure(
             "invalid-response",
@@ -341,6 +349,7 @@ async fn peer_page(
                 && item["hostSessionId"].is_string()
         })
     {
+        server.federation.index_reachability.mark_reachable(peer);
         return Ok(Page {
             items,
             more: body.get("nextCursor").is_some(),
@@ -434,6 +443,7 @@ async fn peer_facets(
                 .is_some_and(|counts| counts.values().all(Value::is_u64))
         })
     {
+        server.federation.index_reachability.mark_reachable(peer);
         body["nodeFacetCount"] = body["byNodeId"][&peer.node_id]
             .as_u64()
             .map_or_else(|| body["total"].clone(), Value::from);
