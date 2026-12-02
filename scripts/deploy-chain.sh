@@ -56,8 +56,12 @@ locked_deploy() (
 
 verify=''
 for ((attempt=0; attempt<240; attempt++)); do
-  verify="$(gh run list --workflow post-push-verify.yml --commit "$sha" --limit 1 \
-    --json status,conclusion --jq '.[] | .status + ":" + .conclusion' 2>/dev/null)" || verify=''
+  # Match headSha in the recent run list: GitHub's --commit filter can lag the
+  # listing by ten minutes or more for a run that has already completed.
+  verify="$(gh run list --workflow post-push-verify.yml --limit 30 \
+    --json headSha,status,conclusion \
+    --jq "[.[] | select(.headSha == \"$sha\")][0] | select(. != null) | .status + \":\" + .conclusion" \
+    2>/dev/null)" || verify=''
   case "$verify" in
     completed:success) say "VERIFY green $(date -u +%TZ)"; break ;;
     completed:*) say "VERIFY $verify"; stop verify-red ;;
