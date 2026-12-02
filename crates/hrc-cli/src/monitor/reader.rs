@@ -380,7 +380,7 @@ fn not_found(sel: &Sel) -> Value {
     )
 }
 
-fn resolve_parts(state: &State, sel: &Sel) -> Option<Parts> {
+pub(super) fn resolve_parts(state: &State, sel: &Sel) -> Option<Parts> {
     match sel {
         Sel::Session { session_ref, .. } => {
             parts_from_session(state, latest_by_session_ref(state, session_ref))

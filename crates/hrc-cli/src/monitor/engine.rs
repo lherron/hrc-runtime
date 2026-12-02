@@ -72,7 +72,7 @@ struct Evaluation {
     runtime: Option<String>,
 }
 
-fn runtime_for_selector<'a>(state: &'a State, sel: &Sel) -> Option<&'a Value> {
+fn runtime_for_selector(state: &State, sel: &Sel) -> Option<Value> {
     match sel {
         Sel::Runtime { id, .. } => state
             .runtimes
@@ -97,16 +97,11 @@ fn runtime_for_selector<'a>(state: &'a State, sel: &Sel) -> Option<&'a Value> {
             let id = message.and_then(|m| m.get("runtimeId"));
             state.runtimes.iter().find(|r| r.get("runtimeId") == id)
         }
-        _ => {
-            let scope = spec::scope_for_selector(state, sel);
-            let session = state
-                .sessions
-                .iter()
-                .rfind(|c| s(c, "scopeRef") == scope.as_deref());
-            let id = session.and_then(|c| c.get("runtimeId"));
-            state.runtimes.iter().find(|r| r.get("runtimeId") == id)
+        Sel::Target { .. } | Sel::Scope { .. } | Sel::Session { .. } => {
+            return reader::resolve_parts(state, sel).map(|parts| parts.runtime);
         }
     }
+    .cloned()
 }
 
 /// `resolveMembers`: (runtimeId, runtime, scopeRef), keyed by runtime.
@@ -119,16 +114,16 @@ fn resolve_members(state: &State, specs: &[Spec]) -> Vec<(String, Value, String)
         let scope = Some(candidate.scope.clone())
             .filter(|s| !s.is_empty())
             .or_else(|| {
-                s(runtime, "scopeRef")
+                s(&runtime, "scopeRef")
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
             })
             .or_else(|| spec::scope_for_selector(state, &candidate.selector))
             .unwrap_or_default();
-        let id = s(runtime, "runtimeId").unwrap_or_default().to_owned();
+        let id = s(&runtime, "runtimeId").unwrap_or_default().to_owned();
         match out.iter_mut().find(|(k, _, _)| *k == id) {
-            Some(slot) => *slot = (id, runtime.clone(), scope),
-            None => out.push((id, runtime.clone(), scope)),
+            Some(slot) => *slot = (id, runtime, scope),
+            None => out.push((id, runtime, scope)),
         }
     }
     out
