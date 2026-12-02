@@ -10,7 +10,7 @@ use axum::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{path::Path, sync::Arc, time::Duration};
 
 const ZOMBIE_INTERVAL: Duration = Duration::from_secs(300);
 const ZOMBIE_TIMEOUT_SECS: i64 = 1800;
@@ -242,37 +242,111 @@ fn candidates(db: &Connection, cutoff_ms: i64) -> anyhow::Result<Vec<Candidate>>
         let Some(run) = db::run(db, &id)? else {
             continue;
         };
-        if let Some(runtime_id) = &run.runtime_id
-            && let Some(rt) = db::runtime(db, runtime_id)?
-        {
-            if controller::external_lifecycle(&rt) {
-                continue;
-            }
-            // A run parked on a user prompt is silent while it waits.
-            if let Some(invocation) = &rt.active_invocation_id
-                && (projected::open_ask(db, invocation, &run.run_id)?
-                    || pending_permission(
-                        db,
-                        invocation,
-                        &run.run_id,
-                        rt.active_run_id.as_deref(),
-                    )?)
-            {
-                continue;
-            }
-        }
-        let (observed_at, source, latest_event_at) = observed(db, &run)?;
-        match db::parse_ms(&observed_at) {
-            Some(ms) if ms <= cutoff_ms => out.push(Candidate {
-                run,
-                observed_at,
-                source,
-                latest_event_at,
-            }),
-            _ => {}
+        if let Some(candidate) = candidate(db, run, cutoff_ms)? {
+            out.push(candidate);
         }
     }
     Ok(out)
+}
+
+fn candidate(db: &Connection, run: db::Run, cutoff_ms: i64) -> anyhow::Result<Option<Candidate>> {
+    if run.completed_at.is_some()
+        || !matches!(run.status.as_str(), "accepted" | "started" | "running")
+        || run.transport != "headless"
+    {
+        return Ok(None);
+    }
+    if let Some(runtime_id) = &run.runtime_id
+        && let Some(rt) = db::runtime(db, runtime_id)?
+    {
+        if controller::external_lifecycle(&rt) {
+            return Ok(None);
+        }
+        // A run parked on a user prompt is silent while it waits.
+        if let Some(invocation) = &rt.active_invocation_id
+            && (projected::open_ask(db, invocation, &run.run_id)?
+                || pending_permission(db, invocation, &run.run_id, rt.active_run_id.as_deref())?)
+        {
+            return Ok(None);
+        }
+    }
+    let (observed_at, source, latest_event_at) = observed(db, &run)?;
+    Ok(db::parse_ms(&observed_at)
+        .filter(|ms| *ms <= cutoff_ms)
+        .map(|_| Candidate {
+            run,
+            observed_at,
+            source,
+            latest_event_at,
+        }))
+}
+
+/// Observe the owning invocation without recording a seat observation or
+/// retiring its binding when a probe fails.
+async fn live_broker_turn(server: &Shared, run: &db::Run) -> anyhow::Result<bool> {
+    let Some(runtime_id) = &run.runtime_id else {
+        return Ok(false);
+    };
+    let runtime = {
+        let store = server.read()?;
+        db::runtime(&store.sqlite, runtime_id)?
+    };
+    let Some(rt) = runtime.filter(|rt| {
+        rt.controller_kind.as_deref() == Some("harness-broker")
+            // An active turn does not protect other queued runs on this runtime.
+            && rt.active_run_id.as_deref() == Some(&run.run_id)
+    }) else {
+        return Ok(false);
+    };
+    let Some(invocation) = rt.active_invocation_id.as_deref() else {
+        return Ok(false);
+    };
+    if run
+        .invocation_id
+        .as_deref()
+        .is_some_and(|id| id != invocation)
+    {
+        return Ok(false);
+    }
+    let bound = controller::PROBE_TIMEOUT;
+    let probe = async {
+        let client = if let Some((id, client)) = controller::active(server, runtime_id)
+            && id == invocation
+            && !client.is_closed()
+        {
+            client
+        } else {
+            let state = rt.state_object();
+            let hosting = super::startup::hosting(&state, rt.generation)?;
+            let path = Path::new(hosting.endpoint["socketPath"].as_str()?);
+            let (client, _events) = super::rpc::JsonRpc::connect_broker(
+                path,
+                bound,
+                controller::permission_handler(Arc::downgrade(server)),
+            )
+            .await
+            .ok()?;
+            super::broker::hello(&client, &state["executionRelease"])
+                .await
+                .ok()?;
+            client
+        };
+        client
+            .request_within("seat.probe", json!({"invocationId":invocation}), bound)
+            .await
+            .ok()
+    };
+    Ok(tokio::time::timeout(bound, probe)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|reply| {
+            reply["invocationId"] == invocation
+                && matches!(
+                    reply["seat"]["state"].as_str(),
+                    Some("turn-active" | "turn-observed")
+                )
+        }))
 }
 
 fn result(c: &Candidate, status: &str) -> Value {
@@ -476,6 +550,18 @@ pub async fn sweep_zombies(
             continue;
         }
         // Never hold the store mutex or zombie transaction across broker I/O.
+        if live_broker_turn(server, &c.run).await? {
+            let now = chrono::Utc::now().timestamp_millis();
+            let silence = db::parse_ms(&c.observed_at).map(|at| (now - at) as f64 / 1000.0);
+            super::stderr_json(
+                "info",
+                "sweep",
+                "run.zombie_skipped_live_broker",
+                json!({"runId":c.run.run_id,"runtimeId":c.run.runtime_id,"silenceSeconds":silence}),
+            );
+            results.push(result(c, "skipped"));
+            continue;
+        }
         if let Err(e) = withdraw_zombie(server, &c.run).await {
             super::stderr_json(
                 "warn",
@@ -486,7 +572,14 @@ pub async fn sweep_zombies(
         }
         let outcome = server.write(|db| {
             let tx = db.sqlite.unchecked_transaction()?;
-            let r = zombie(&tx, c, threshold)?;
+            // A turn may have advanced while the broker RPCs were in flight.
+            let r = match db::run(&tx, &c.run.run_id)? {
+                Some(run) => match candidate(&tx, run, cutoff)? {
+                    Some(current) => zombie(&tx, &current, threshold)?,
+                    None => result(c, "skipped"),
+                },
+                None => result(c, "skipped"),
+            };
             tx.commit()?;
             anyhow::Ok(r)
         });
