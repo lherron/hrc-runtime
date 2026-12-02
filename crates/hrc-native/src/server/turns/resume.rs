@@ -257,6 +257,7 @@ pub(super) fn mint(
             .get("lastAppliedIntentJson")
             .filter(|v| !v.is_null())
             .cloned()
+            .map(omit_selection)
     });
     let tx = db.unchecked_transaction().map_err(anyhow::Error::from)?;
     tx.execute(

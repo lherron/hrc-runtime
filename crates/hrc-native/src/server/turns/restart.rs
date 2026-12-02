@@ -21,8 +21,8 @@ pub struct Request {
     pub expected_generation: i64,
     pub force: bool,
     /// Per-restart overrides (the summon `provision` shape). They land in the
-    /// successor's summonDirectives and provision, so later plain restarts
-    /// keep them.
+    /// successor's summonDirectives and provision for this start only; a later
+    /// plain restart follows the profile (T-14984).
     pub provision: Option<serde_json::Map<String, Value>>,
 }
 
@@ -75,7 +75,7 @@ pub fn provision(
 /// directive block would apply them: summonDirectives drives the compile and
 /// provision records what was applied.
 pub fn overridden(intent: Value, overrides: &serde_json::Map<String, Value>) -> Value {
-    let mut intent = context::without_operator_choice(intent);
+    let mut intent = context::without_directives(context::without_operator_choice(intent));
     for slot in ["summonDirectives", "provision"] {
         if !intent[slot].is_object() {
             intent[slot] = json!({});

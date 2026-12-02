@@ -89,6 +89,15 @@ pub async fn clear_context(server: &Shared, body: Value) -> Result<Response, Api
     Ok(Json(rotate(server, &session, rotation).await?).into_response())
 }
 
+/// An explicit model or effort applies to the start that asked for it; a
+/// successor inherits none and follows the profile (Lance 2026-12-01, T-14984).
+pub(super) fn without_directives(mut intent: Value) -> Value {
+    if let Some(m) = intent.as_object_mut() {
+        m.shift_remove("summonDirectives");
+    }
+    intent
+}
+
 /// withoutPerBirthOperatorChoice: a dropped continuation re-consults node
 /// presentation policy unless the caller chose one.
 pub(super) fn without_operator_choice(mut intent: Value) -> Value {
@@ -250,7 +259,8 @@ pub async fn rotate(server: &Shared, session: &Value, o: Rotation) -> Result<Val
     let inherited = session
         .get("lastAppliedIntentJson")
         .filter(|v| !v.is_null())
-        .cloned();
+        .cloned()
+        .map(without_directives);
     let successor = o.runtime_intent.clone().or_else(|| match inherited {
         Some(i) if o.drop_continuation => Some(without_operator_choice(i)),
         other => other,
