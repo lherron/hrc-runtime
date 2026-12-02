@@ -68,6 +68,23 @@ impl Store {
             [scope, lane],
             |row| row.get(0),
         ).optional()?;
+        // A binding whose runtime row is gone (pruned) or ended has no host
+        // left to end it through its own lifecycle, since the self-brokered
+        // launch path is retired. Release retires it; a refusal below rolls
+        // this back with the transaction.
+        let now = timestamp();
+        let orphaned = tx.execute(
+            &format!(
+                "UPDATE participant_host_bindings
+                 SET state='RETIRED',retired_at=?1,disposition_reason='address_released_orphan',updated_at=?1
+                 WHERE reservation_id=?2 AND state IN ('BINDING','BOUND','DETACHED','RETIRING')
+                   AND runtime_id IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM runtimes r
+                                   WHERE r.runtime_id=participant_host_bindings.runtime_id AND r.{})",
+                status::live_sql()
+            ),
+            params![now, id],
+        )?;
         let host_live: bool = tx.query_row(
             &format!(
                 "SELECT EXISTS (
@@ -110,7 +127,6 @@ impl Store {
             stmt.query_map([&registration], raw_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let now = timestamp();
         for attempt in &attempts {
             // A release only fails rows left starting. The launch-failure
             // path also updates materialized rows after exhausted replay.
@@ -136,6 +152,7 @@ impl Store {
                 payload_json: &json!({
                     "reservationId":id, "registrationId":registration,
                     "reason":reason, "releasedBy":principal, "abandonedAttempts":abandoned,
+                    "retiredOrphanBindings":orphaned,
                 })
                 .to_string(),
                 ..Default::default()
@@ -147,6 +164,7 @@ impl Store {
         detail["releasedBy"] = principal.into();
         detail["releaseReason"] = reason.into();
         detail["abandonedAttempts"] = abandoned.into();
+        detail["retiredOrphanBindings"] = orphaned.into();
         Ok(ParticipantRelease::Released(detail))
     }
 }
