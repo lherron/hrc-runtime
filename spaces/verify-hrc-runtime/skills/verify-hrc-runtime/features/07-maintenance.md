@@ -20,8 +20,8 @@ retention: `broker/ledger_prune.rs`, `broker/ledger_prune/retention.rs` and
   `reconcile-active` first withdraws unwritten broker submissions (`broker.zombie_withdraw`, 98e11490, b386d2e2), and a
   non-dry `reconcile-active` settles dead-broker submissions on its own read connection (`broker.submission.settled`,
   e8adf1dd); a dry-run shows neither (source-only, 2026-11-23; this skill never `--yes`es live).
-  Bun only: the accepted-never-started settlement (`unstarted_submission_settled` rows, ed974915) is "not yet
-  native" (the module doc at `crates/hrc-native/src/server/broker/reconcile.rs:5-6`).
+  The Bun-only accepted-never-started settlement emits `unstarted_submission_settled` rows (ed974915).
+  The native reconciliation passes are in `crates/hrc-native/src/server/broker/reconcile.rs#once`.
 - `~/.bun/bin/hrc admin metrics report [--since D] [--json]`: `commands`, `counters`, `routes`, `slowest`, `largest`,
   `launch`, `diagnostics`, `uncorrelatedServerCount`. Since fda12fed it reads every dated
   `<writer>-YYYY-MM-DD.ndjson` file (`cli`, `rusthrc-server`, `script`; the Bun `server` files have aged out, 15/16/15

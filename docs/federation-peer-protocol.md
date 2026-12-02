@@ -14,7 +14,8 @@ availability is discovered from health capabilities and route presence.
 
 | Method | Route | Purpose |
 | --- | --- | --- |
-| `GET` | `/v1/federation/health` | Health, observation time, and additive capabilities; optional runtime projection. |
+| `GET` | `/v1/federation/health` | Health, observation time, and additive capabilities. `includeRuntimes=true` adds local runtime rows with attach and armed-restart information where present. |
+| `POST` | `/v1/runtimes/read` | Node-local batch read (T-14810). Accepts 1–500 total selectors across `scopeRefs`, `runtimeIds` and `hostSessionIds`, plus optional boolean `omitState`. Returns `{ runtimes }` with the peer projection, including recent terminal rows. |
 | `POST` | `/v1/federation/locate` | Resolve one scope using the receiver's local placement view. |
 | `POST` | `/v1/federation/observed-runtimes` | This node's runtimes for one scope (`{scopeRef}`), from the local store only; the registry host asks every peer when an unbound sender's first mail needs a birth designation (T-13508). A `404` (older release) counts as not running it. |
 | `POST` | `/v1/federation/establish` | Ask the selected home to perform an ordinary implicit establishment. |
@@ -23,6 +24,7 @@ availability is discovered from health capabilities and route presence.
 | `GET` | `/v1/sessions/page` | Read a bounded node-local session page. |
 | `GET` | `/v1/sessions/facets` | Read node-local session facets. |
 | `GET` | `/v1/sessions/get` | Read home-node continuity, identity, facts and metadata; literal `localOnly=true` refuses `403 local_only_forbidden` on peers. |
+| `GET` / `PUT` | `/v1/sessions/work` | Read or write the session's work link on the continuity home. |
 | `GET` / `PATCH` | `/v1/sessions/metadata` | Read or patch API metadata on the continuity home; cosmetic writes need no additional authority check. |
 | `GET` / `PUT` | `/v1/sessions/annotations` | Read or put annotations on the home; GET with literal `localOnly=true` refuses `403 local_only_forbidden`. |
 | `POST` | `/v1/sessions/annotations/delete` | Delete a home annotation with its fence. |
@@ -31,11 +33,12 @@ availability is discovered from health capabilities and route presence.
 | `GET` | `/v1/events/tail` | Scope-filtered bounded tail page from the home ledger (T-10418); `scopeRef` required. |
 | `GET` | `/v1/events/page` | Node-local covering event page (T-12257); required `afterSeq` and `limit`, valid limits clamped to 200. |
 | `GET` | `/v1/events/bounded-stream` | With `scopeRef`: scope-filtered bounded follow on the home ledger (T-10418). Without: bounded follow of the receiving node's own ledger (T-12432), same validation as the local route. |
-| `GET` | `/v1/runs` | Scope-filtered run list on the home (T-10418); `scopeRef` required. |
+| `GET` | `/v1/runs` | Scope-filtered run list on the home (T-10418). Requires `scopeRef`, supports exact `dispatchIdempotencyKey` filtering and returns `400` for unknown query keys. |
 | `POST` | `/v1/federation/history/replicate` | Replicate one collective-history record. |
 | `POST` | `/v1/federation/history/query` | Query collective history. |
 | `POST` | `/v1/federation/history/checkpoint` | Record a history checkpoint. |
 | `POST` | `/v1/federation/server-lifecycle` | Attested remote HRC restart (T-09861); advertised by the `serverLifecycle` health capability. |
+| `POST` | `/v1/federation/interrupt` | Interrupt a runtime on the receiving node (T-12177). Requires `runtimeId` and drops any `node` field before local dispatch. |
 | `GET` | `/v1/federation/stream` | Carried seat stream (T-13420 spec 3.4, `hrc-runtime.seat-streams`): the `GET /v1/streams/open` query and `hrc-stream/1` upgrade, answered from the home's own seats without consulting placement, so a carry is one hop. Advertised by `capabilities.streams` (the kinds served, `["pty","screen"]`). |
 
 The four T-10418 session-read routes are dispatched `localOnly` on the home, so a
@@ -45,7 +48,7 @@ stream record by record (see `hrc-runtime.bounded-lifecycle-event-observation`)
 and tags forwarded answers with `x-hrc-home-node`. Health advertises the
 `federatedSessionRead` capability.
 
-Per-peer session pages/facets, event pages and unscoped bounded follows answer
+Per-peer runtime batch reads, session pages/facets, event pages and unscoped bounded follows answer
 only the receiving node;
 they do not fan out or route to another home. Event pages keep the local
 exclusive `afterSeq`, optional `ledgerIncarnationId` fence and response fields
@@ -76,6 +79,10 @@ There is no placement epoch, birth class, establishment provenance, prior-home
 field, or movement transition. A receiver that is not the established home
 refuses or redirects discovery to the current home. Registry failure is never
 collapsed into "unbound".
+
+For an implicit birth designated from an unbound sender's observed runtime,
+placement refusals describe the designated node as the node running the sender.
+When the designation comes from a binding, they describe it as the sender's home.
 
 Retirement is a local daemon operation, not a peer route. The authenticated old
 home durably fences itself before conditionally deleting its registry row; see

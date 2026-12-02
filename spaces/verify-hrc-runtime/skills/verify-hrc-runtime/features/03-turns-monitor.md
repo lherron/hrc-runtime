@@ -14,9 +14,9 @@ is native (`crates/hrc-cli/src/monitor/search.rs`, with the FTS index in
 
 - `~/.bun/bin/hrc turn <target> [prompt] [--dry-run] [--wait final] [--timeout D] [--as P] [--queue|--steer|--preempt]`:
   the default door is steer (`POST /v1/submissions/{steer,enqueue,preempt}`, `crates/hrc-cli/src/turn/mod.rs#waited`; a scope with no
-  session births through `/v1/messages/turn-handoff`, `turn/mod.rs:310`; a session with no applied runtime intent falls through
+  session births through `/v1/messages/turn-handoff`, `crates/hrc-cli/src/turn/mod.rs#dispatch`; a session with no applied runtime intent falls through
   to the same birth after its steer is refused `missing_runtime_intent`, notice "the session has no applied runtime
-  intent; birthing it with the resolved intent", :264-274, ac0783f8, source-only). `--wait` takes only `final`
+  intent; birthing it with the resolved intent", ac0783f8, source-only). `--wait` takes only `final`
   ("unsupported --wait mode for turn", rc 2) and defaults to `--timeout 45m`; `--queue|--preempt --wait` add
   `turnPolicy: guarded` (source-only, 2026-11-16: `crates/hrc-cli/src/turn/options.rs#parse`, `crates/hrc-cli/src/turn/mod.rs#dispatch`). `--dry-run` prints the plan (`placementResolution`,
   `runtimeIntent`) without dispatching. `--wait final` blocks and prints one JSON with `outcome`, `effectiveDoor`,
