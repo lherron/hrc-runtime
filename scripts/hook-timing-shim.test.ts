@@ -17,7 +17,8 @@ import { environmentWithoutGitOverrides } from 'hrc-core'
  *   - change_kind disagrees with what the gate decided;
  *   - a missing or broken wrkp blocks a commit.
  *
- * A fake `wrkp` under the fixture home records its argv. It is outside PATH.
+ * A fake `wrkp` under the fixture home records its argv. A decoy on PATH
+ * records an empty argv so an accidental PATH lookup cannot hit the real ledger.
  */
 
 interface Fixture {
@@ -83,6 +84,9 @@ async function makeFixture(wrkpBody: string): Promise<Fixture> {
   await mkdir(binDir, { recursive: true })
   await mkdir(dirname(wrkpPath), { recursive: true })
   await writeFile(wrkpPath, `#!/bin/sh\n${wrkpBody}\n`)
+  await writeFile(join(binDir, 'wrkp'), `#!/bin/sh\nprintf '%s\\n' '[]' >> "$POST_LOG"\n`, {
+    mode: 0o755,
+  })
   // `probe <name>` logs its name and exits with $GATE_RC.
   await writeFile(
     join(binDir, 'probe'),
@@ -236,6 +240,7 @@ describe('.githooks timing shim', () => {
     ok(['commit', '-m', 'missing wrkp'], fixture.work, env(fixture))
     expect(ok(['rev-list', '--count', 'HEAD'], fixture.work).trim()).toBe('3')
     expect(await lines(fixture.probeLog)).toEqual(['code', 'code'])
+    expect(await posts(fixture, 0)).toEqual([])
   })
 
   test('pre-push stdin reaches code-validation untouched and the push posts once', async () => {
