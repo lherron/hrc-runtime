@@ -252,12 +252,44 @@ async fn prepare_dispatch(server: &Shared, birth: &Birth<'_>) -> Result<(Value, 
                 request["selectionContext"] = json!({"summonDirectives":directives});
             }
             // Exactly one second compile; its refusal propagates unchanged.
-            let prepared = compile::Compiled::prepare(request, operator).await?;
-            compile::record_selection(&mut stored, &prepared.response["plan"]["selection"]);
-            prepared
+            compile::Compiled::prepare(request, operator).await?
+        }
+        Err(error)
+            if pin.is_some()
+                && compile::profile_model_refused(&error)
+                && unpinned_directives
+                    .as_ref()
+                    .is_none_or(|d| d.get("model").is_none_or(Value::is_null)) =>
+        {
+            // T-14984: the profile's model cannot run under the pinned harness
+            // (a drifted profile), so the conversation keeps the model and
+            // effort it ran with. An explicit caller directive still wins.
+            let mut directives = pin
+                .as_ref()
+                .unwrap()
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            let model = compile::conversation_model_pin(session);
+            directives.extend(model.as_object().cloned().unwrap_or_default());
+            if let Some(explicit) = unpinned_directives.as_ref().and_then(Value::as_object) {
+                directives.extend(explicit.clone());
+            }
+            controller::log(
+                "warn",
+                "conversation_pin.model_kept",
+                json!({"hostSessionId":host,"scopeRef":scope,"harness":directives.get("harness"),"model":directives.get("model")}),
+            );
+            request["selectionContext"] = json!({"summonDirectives":directives});
+            // Exactly one second compile; its refusal propagates unchanged.
+            compile::Compiled::prepare(request, operator).await?
         }
         result => result?,
     };
+    if pin.is_some() {
+        // The stored provision names what ran, so the next pin carries it.
+        compile::record_selection(&mut stored, &prepared.response["plan"]["selection"]);
+    }
     // ASP's process spec is the final launch cwd. Refuse before even committing
     // the preparation: launch, leases, start graph and watch all follow it.
     let process = &prepared.response["plan"]["execution"]["dispatchRequest"]["startRequest"]["spec"]

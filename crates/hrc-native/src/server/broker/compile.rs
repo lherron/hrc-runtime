@@ -50,10 +50,16 @@ fn provider_family(provider: &str) -> Option<&'static str> {
     }
 }
 
-/// The selection keys a carried conversation pins (T-12419). They are the
-/// harness and the model it ran. A harness pinned without its model would let
-/// a drifted profile's model (opus) refuse under codex-hrcpty.
-const PINNED: [&str; 4] = ["harness", "model_provider", "model", "reasoning_effort"];
+/// The selection keys a carried conversation pins (T-12419): the harness and
+/// its provider. The model and effort follow the profile (T-14984): a seat
+/// that last ran fable resumes on the profile's opus.
+const PINNED: [&str; 2] = ["harness", "model_provider"];
+
+/// What a pin adds when ASP refuses the profile's model under the pinned
+/// harness (`profile_model_refused`): the model and effort that ran with it.
+/// That is the T-12419 drift case, a codex thread under a profile now naming
+/// claude-hrcpty and opus.
+const PINNED_MODEL: [&str; 2] = ["model", "reasoning_effort"];
 
 /// T-12419: a birth that carries a continuation resumes a conversation that
 /// one harness produced. ASP resolves the harness from the CURRENT profile
@@ -69,13 +75,37 @@ pub fn conversation_pin(intent: &Value, session: &Value) -> Option<Value> {
     }
     let applied = &session["lastAppliedIntentJson"]["provision"];
     applied["harness"].as_str()?;
+    Some(applied_keys(applied, &PINNED))
+}
+
+/// The pin's model and effort, for the one retry `profile_model_refused`
+/// permits.
+pub fn conversation_model_pin(session: &Value) -> Value {
+    applied_keys(
+        &session["lastAppliedIntentJson"]["provision"],
+        &PINNED_MODEL,
+    )
+}
+
+fn applied_keys(applied: &Value, keys: &[&str]) -> Value {
     let mut pin = json!({});
-    for key in PINNED {
-        if let Some(value) = applied.get(key).filter(|v| v.is_string()) {
-            pin[key] = value.clone();
+    for key in keys {
+        if let Some(value) = applied.get(*key).filter(|v| v.is_string()) {
+            pin[*key] = value.clone();
         }
     }
-    Some(pin)
+    pin
+}
+
+/// ASP refused the profile's model under the pinned harness. Only this
+/// refusal adds the conversation's model to the pin; any other propagates.
+pub fn profile_model_refused(error: &ApiError) -> bool {
+    error.code == "aspd_compile_rejected"
+        && error.detail.as_ref().is_some_and(|detail| {
+            detail["diagnostics"].as_array().is_some_and(|diagnostics| {
+                diagnostics.iter().any(|d| d["code"] == "unsupported_model")
+            })
+        })
 }
 
 /// Record a conversation pin in the applied provision, so the stored intent
@@ -116,11 +146,12 @@ pub fn unusable_pin(error: &ApiError) -> bool {
         })
 }
 
-/// Replace the unusable stored selection with the selection that actually ran.
+/// Replace the stored selection with the selection that actually ran, so a
+/// later pin carries what ran rather than an older provision.
 pub fn record_selection(intent: &mut Value, selection: &Value) {
     if let Some(provision) = intent["provision"].as_object_mut() {
-        for key in PINNED {
-            provision.remove(key);
+        for key in PINNED.iter().chain(&PINNED_MODEL) {
+            provision.remove(*key);
         }
     }
     let mut pin = json!({});
