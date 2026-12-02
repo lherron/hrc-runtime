@@ -16,7 +16,7 @@ predicate: >
   503 session_home_unknown rather than found:false or empty local history. A
   missing or unreachable home peer refuses retryably with 503
   session_home_unreachable before stream headers. This routing is shared by
-  sessions/get, sessions/metadata, resolve with create absent or false, and
+  sessions with a nonblank scopeRef, sessions/get, sessions/metadata, resolve with create absent or false, and
   scope-filtered events/tail, events/bounded-stream and runs reads. Resolve with
   create true keeps its existing local summon and birth path. The authenticated
   peer resolve route admits exactly sessionRef and optional create false,
@@ -37,15 +37,17 @@ predicate: >
   Each peer answers only its own ledger; no peer-page or unscoped peer-follow
   request forwards to another node. Per-node projector observation creates no
   write or input authority.
-  GET /v1/sessions/annotations and GET /v1/sessions/get on the local unix
+  GET /v1/sessions, GET /v1/sessions/annotations and GET /v1/sessions/get on the local unix
   dispatch have an explicit node-local observation exception: only literal
   localOnly=true bypasses scope-home routing and uses the existing local
   handler with its scope, lane and filter validation and response shape.
   Annotations read this node's db.list_annotations; sessions/get reads its
-  stored continuity, identity, generation, seat state, facts and metadata.
+  stored continuity, identity, generation, seat state, facts and metadata;
+  sessions lists its session generations in ascending order and stays local
+  when scopeRef is absent or blank.
   These are explicit local observations, not claims of current home authority.
   Absent or false preserves home routing, including retired-placement refusal.
-  Authenticated peers refuse literal localOnly=true on both GET routes with
+  Authenticated peers refuse literal localOnly=true on these GET routes with
   403 local_only_forbidden before internal local dispatch; ordinary forwarded
   reads remain unchanged.
   This exception grants no write or home-binding authority and changes no
@@ -70,6 +72,7 @@ predicate: >
   lifecycle facts only; agent-message delivery remains on the shared wrkq ledger.
 authority: T-12432 r1 kernel HRC ingest driven by events APPROVE EN-44916, 2026-11-03; Daedalus approval of wrkq:T-10418 Spec rev 3, task etag 5, 2026-10-06; explicit-node interrupt separation clarified by T-12177 rev 2 APPROVE EN-39461, 2026-10-31; bounded per-peer observation adopted by praesidium-kernel r1.6 section 2.3 and T-12257; T-12362 local-only annotations-read design APPROVE on EN-41761 and sessions/get extension APPROVE on EN-41778, 2026-11-02
 source:
+  - wrkq:T-15141
   - wrkq:T-12432
   - crates/hrc-native/src/server/projection/streams.rs
   - wrkq:T-12362

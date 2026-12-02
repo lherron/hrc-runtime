@@ -579,6 +579,11 @@
     {
       "listener": "peer",
       "method": "GET",
+      "route": "/v1/sessions"
+    },
+    {
+      "listener": "peer",
+      "method": "GET",
       "route": "/v1/sessions/annotations"
     },
     {

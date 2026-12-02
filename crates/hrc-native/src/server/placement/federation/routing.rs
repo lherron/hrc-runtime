@@ -49,7 +49,10 @@ pub fn scope_of(
         resolve: false,
     };
     match (method.clone(), path) {
-        (Method::GET, "/v1/runs" | "/v1/events/tail" | "/v1/events/bounded-stream") => {
+        (
+            Method::GET,
+            "/v1/sessions" | "/v1/runs" | "/v1/events/tail" | "/v1/events/bounded-stream",
+        ) => {
             let scope = query
                 .get("scopeRef")
                 .map(|s| s.trim())

@@ -19,7 +19,7 @@ use axum::{
 use hrc_store::timestamp;
 use serde_json::{Map, Value, json};
 
-pub const ROUTE_KEYS: [&str; 29] = [
+pub const ROUTE_KEYS: [&str; 30] = [
     "GET /v1/federation/health",
     "POST /v1/runtimes/read",
     "GET /v1/sessions/work",
@@ -30,6 +30,7 @@ pub const ROUTE_KEYS: [&str; 29] = [
     "PUT /v1/sessions/annotations",
     "POST /v1/sessions/annotations/delete",
     "POST /v1/sessions/annotations/act",
+    "GET /v1/sessions",
     "GET /v1/sessions/get",
     "GET /v1/sessions/page",
     "GET /v1/sessions/facets",
@@ -232,7 +233,7 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
     if method == Method::GET
         && matches!(
             path.as_str(),
-            "/v1/sessions/annotations" | "/v1/sessions/get"
+            "/v1/sessions" | "/v1/sessions/annotations" | "/v1/sessions/get"
         )
         && form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
             .find(|(key, _)| key == "localOnly")
@@ -309,7 +310,7 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
         }
         ("GET" | "PUT", "/v1/sessions/work")
         | ("GET" | "PATCH", "/v1/sessions/metadata")
-        | ("GET", "/v1/sessions/get") => {
+        | ("GET", "/v1/sessions" | "/v1/sessions/get") => {
             Ok(local(server, method, uri, &headers, Body::from(body)).await)
         }
         (m, p) if crate::server::sessions::is_annotation_route(m, p) => {
@@ -605,7 +606,7 @@ mod tests {
 
     #[test]
     fn allowlist_names_the_session_writes_once() {
-        assert_eq!(ROUTE_KEYS.len(), 29);
+        assert_eq!(ROUTE_KEYS.len(), 30);
         assert_eq!(
             ROUTE_KEYS.iter().collect::<HashSet<_>>().len(),
             ROUTE_KEYS.len()
@@ -613,6 +614,7 @@ mod tests {
         assert!(!ROUTE_KEYS.contains(&"POST /v1/sessions/read"));
         for key in [
             "POST /v1/runtimes/read",
+            "GET /v1/sessions",
             "GET /v1/sessions/metadata",
             "PATCH /v1/sessions/metadata",
             "GET /v1/sessions/work",

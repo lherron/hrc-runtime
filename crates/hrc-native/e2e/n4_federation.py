@@ -365,6 +365,7 @@ def main():
                     case('events-tail:' + task, 'GET', f'/v1/events/tail?scopeRef={s}&limit=5')
                     case('bounded-bad:' + task, 'GET', f'/v1/events/bounded-stream?scopeRef={s}')
                     case('bounded:' + task, 'GET', f'/v1/events/bounded-stream?scopeRef={s}&ledgerIncarnationId={incarnation}&afterSeq=0&follow=true', stream=True)
+                    case('sessions-list:' + task, 'GET', f'/v1/sessions?scopeRef={s}&laneRef=main&all=true')
                     case('sessions-get:' + task, 'GET', f'/v1/sessions/get?scopeRef={s}&laneRef=main')
                     case('metadata-get:' + task, 'GET', f'/v1/sessions/metadata?scopeRef={s}&laneRef=main')
                     case('resolve:' + task, 'POST', '/v1/sessions/resolve', {'sessionRef': scope(task) + '/lane:main'})

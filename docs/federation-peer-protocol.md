@@ -23,6 +23,7 @@ availability is discovered from health capabilities and route presence.
 | `POST` | `/v1/federation/exact-start` | Provision one exact scope on its authoritative home. |
 | `GET` | `/v1/sessions/page` | Read a bounded node-local session page. |
 | `GET` | `/v1/sessions/facets` | Read node-local session facets. |
+| `GET` | `/v1/sessions` | List session generations in ascending order using the existing filters and response shape. The Unix socket routes a nonblank `scopeRef` to its home and forwards the original query. Unscoped requests and requests with literal `localOnly=true` on the Unix socket read local rows. Peers refuse literal `localOnly=true` with `403 local_only_forbidden`. Home-routing failures use the same errors as `/v1/runs`. |
 | `GET` | `/v1/sessions/get` | Read home-node continuity, identity, facts and metadata; literal `localOnly=true` refuses `403 local_only_forbidden` on peers. |
 | `GET` / `PUT` | `/v1/sessions/work` | Read or write the session's work link on the continuity home. |
 | `GET` / `PATCH` | `/v1/sessions/metadata` | Read or patch API metadata on the continuity home; cosmetic writes need no additional authority check. |
@@ -41,7 +42,7 @@ availability is discovered from health capabilities and route presence.
 | `POST` | `/v1/federation/interrupt` | Interrupt a runtime on the receiving node (T-12177). Requires `runtimeId` and drops any `node` field before local dispatch. |
 | `GET` | `/v1/federation/stream` | Carried seat stream (T-13420 spec 3.4, `hrc-runtime.seat-streams`): the `GET /v1/streams/open` query and `hrc-stream/1` upgrade, answered from the home's own seats without consulting placement, so a carry is one hop. Advertised by `capabilities.streams` (the kinds served, `["pty","screen"]`). |
 
-The four T-10418 session-read routes are dispatched `localOnly` on the home, so a
+Forwarded session reads are dispatched `localOnly` on the home, so a
 forwarded read never takes a second hop, and the three event/run routes refuse
 any non-`GET` method with `403 peer_read_only`. The origin relays the bounded
 stream record by record (see `hrc-runtime.bounded-lifecycle-event-observation`)

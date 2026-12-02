@@ -503,7 +503,10 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
     // refuses this explicit flag before its internal local dispatch.
     let local_only = local_only
         || (method == Method::GET
-            && matches!(uri.path(), "/v1/sessions/annotations" | "/v1/sessions/get")
+            && matches!(
+                uri.path(),
+                "/v1/sessions" | "/v1/sessions/annotations" | "/v1/sessions/get"
+            )
             && query.get("localOnly").map(String::as_str) == Some("true"));
     // T-10418: a scope-keyed read is answered by the scope's home.
     if !local_only
