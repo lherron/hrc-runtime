@@ -711,7 +711,7 @@ export type KillBrokerTmuxLeasesResponse = {
   errors: number
 }
 
-export type SweepRuntimeTransport = 'tmux' | 'headless' | 'sdk'
+export type SweepRuntimeTransport = 'tmux' | 'headless' | 'sdk' | 'hrcpty'
 
 export type SweepRuntimesRequest = {
   transport?: SweepRuntimeTransport | undefined
@@ -895,7 +895,7 @@ export type ReconcileActiveRunResult = {
   runId: string
   hostSessionId: string
   runtimeId: string
-  transport: 'sdk' | 'tmux' | 'headless'
+  transport: SweepRuntimeTransport
   // `repaired` (T-04240): the run was finalized from durable broker terminal
   // evidence (completed/failed/cancelled), distinct from a `reaped` failure.
   status: 'reaped' | 'repaired' | 'matched' | 'suspect' | 'skipped' | 'error'

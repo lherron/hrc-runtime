@@ -36,10 +36,10 @@ fn mutation_gate(args: &[String], noun: &str) -> Result<Gate> {
 fn parse_transport(args: &[String]) -> Result<Option<String>> {
     let transport = parse_flag(args, "--transport")?;
     if let Some(t) = &transport
-        && !["tmux", "headless", "sdk"].contains(&t.as_str())
+        && !["tmux", "headless", "sdk", "hrcpty"].contains(&t.as_str())
     {
         return Err(Error::usage(
-            "--transport must be one of: tmux, headless, sdk",
+            "--transport must be one of: tmux, headless, sdk, hrcpty",
         ));
     }
     Ok(transport)

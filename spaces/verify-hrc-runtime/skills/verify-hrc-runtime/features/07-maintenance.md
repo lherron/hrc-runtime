@@ -14,9 +14,7 @@ retention: `broker/ledger_prune.rs`, `broker/ledger_prune/retention.rs` and
 - `~/.bun/bin/hrc admin runs sweep-zombies|reconcile-active [--older-than D] [--dry-run|--yes] [--json]`: NDJSON, one line
   per matched row and the summary last (`sweep-zombies`: `matched`, `zombied`, `skipped`, `errors`;
   `reconcile-active`: `matched`, `reaped`, `repaired`, `suspect`, `skipped`, `errors`), so read it with
-  `| tail -1`; `--older-than` defaults to 30m. Native `reconcile-active` reaps only active runs with transport
-  `sdk|tmux|headless` (`crates/hrc-native/src/server/broker/reconcile.rs#candidates`); its abandoned pass takes every transport (`crates/hrc-native/src/server/broker/reconcile.rs#abandoned`) and labels
-  any non-sdk/headless row, hrcpty included, `transport: "tmux"` (`crates/hrc-native/src/server/broker/reconcile.rs#transport`). A non-dry `sweep-zombies` or
+  `| tail -1`; `--older-than` defaults to 30m. Native `reconcile-active` checks sdk and tmux runs and runs owned by an hrcpty runtime. For hrcpty it protects an identified supervisor even when the runtime row reports an idle or terminal state, and reports `transport: "hrcpty"` even if the run was recorded as headless (T-12303). Its abandoned pass takes every transport. A non-dry `sweep-zombies` or
   `reconcile-active` first withdraws unwritten broker submissions (`broker.zombie_withdraw`, 98e11490, b386d2e2), and a
   non-dry `reconcile-active` settles dead-broker submissions on its own read connection (`broker.submission.settled`,
   e8adf1dd); a dry-run shows neither (source-only, 2026-11-23; this skill never `--yes`es live).
@@ -51,9 +49,8 @@ retention: `broker/ledger_prune.rs`, `broker/ledger_prune/retention.rs` and
   (summary `matched`, `stale`, `terminated`, `skipped`, `errors`). `~/.bun/bin/hrc runtime prune [--dry-run|--yes]
   [--status S] [--older-than D] [--json]`: deletes orphaned runtime rows (default `stale`, 24h); a dry-run lists
   each match as `status: pruned, reason: dry_run`; a broker runtime whose evidence is held answers `skipped /
-  offline_evidence_held` (`--dispose-retained-evidence` releases it, not driven). **Neither selects hrcpty
-  rows:** `selected()` in `broker/maintenance.rs` admits only `tmux|headless|sdk`, so a terminated hrcpty seat is
-  never pruned by them (2026-11-02, T-12291; still on 2026-11-16; product gap T-12303, open). `runtime prune`
+  offline_evidence_held` (`--dispose-retained-evidence` releases it, not driven). Both accept `--transport hrcpty` and protect an identified hrcpty supervisor. The separate lease aging pass handles
+  broker or harness exits while the supervisor still exists (T-12303). `runtime prune`
   without `--dry-run` or `--yes` refuses "runtime prune requires --yes to mutate when stdout is not a TTY", rc 2.
 - `~/.bun/bin/hrc runtime prune-window [--window D] [--max-minutes N] [--dry-run|--yes] [--json]` (5a27be45, T-12855): the
   mark-gated prune the nightly job runs (POST `/v1/runtimes/prune` `markGated: true`), which selects every
@@ -131,7 +128,7 @@ ls ~/praesidium/var/state/hrc/metrics/ | sed -E 's/-[0-9].*//' | sort | uniq -c 
 hv run <task> -- ~/.bun/bin/hrc capture status $T --json
 hv run <task> -- ~/.bun/bin/hrc admin broker-verify candidates agent:tabularasa:project:hrc-runtime:task:hvprobe --json | head -c 700
 hv run <task> -- ~/.bun/bin/hrc runtime sweep --dry-run --json | tail -1
-hv run <task> -- ~/.bun/bin/hrc runtime prune --dry-run --older-than 1s --status terminated --json   # 0: hrcpty never selected
+hv run <task> -- ~/.bun/bin/hrc runtime prune --dry-run --older-than 1s --status terminated --transport hrcpty --json
 sqlite3 -readonly /tmp/hv/<task>/state/state.sqlite "select runtime_id, transport, status from runtimes where status='terminated'"   # the control
 ~/.bun/bin/hrc runtime sweep --dry-run --json | tail -1                  # live, read-only
 hv run <task> -- ~/.bun/bin/hrc runtime prune-window --dry-run --json; hv run <task> -- ~/.bun/bin/hrc runtime prune-window --window 1s --dry-run --json   # no_window, no_mark
@@ -144,9 +141,9 @@ for f in $(ls -tr ~/praesidium/var/logs/hrc-runtime/rusthrc-owner.log.*.gz); do 
 
 ## Gotchas
 
-- **`runtime prune` matching 0 on a scratch proves nothing about hrcpty.** Show the control: on 2026-11-02 the
-  scratch held 3 hrcpty runtimes terminated more than 1 s earlier and `--older-than 1s --status terminated`
-  matched 0 (T-12291). Before native, the same drive listed the terminated runtime `pruned / dry_run`.
+- **Show eligible and protected rows.** For hrcpty maintenance, record the runtime rows and supervisor state before
+  the drive. Aged, unencumbered terminal rows with no supervisor should be prunable. The reported omission on
+  2026-11-02 (T-12291) was fixed in T-12303.
 - **C1b is daemon-owned (T-13046).** At 04:00 local it ages backups, deletes eligible
   buffers/dispositions/stop counters, ages first-turn bundles, runs the mark-gated prune,
   then returns at most 20,000 free pages in chunks of at most 100. Every phase shares
@@ -164,18 +161,16 @@ for f in $(ls -tr ~/praesidium/var/logs/hrc-runtime/rusthrc-owner.log.*.gz); do 
   printed `write stdout: … Broken pipe` as a panic (now handled by `crates/hrc-cli/src/metrics.rs#stdout`) and exited 1. A check needs
   output bigger than the 64 KB pipe buffer: a 39 KB `monitor events` piped to `head -c 200` passes either way.
 - The dry-run `admin runs` verbs on live answer `matched: 0` in steady state; a non-zero `matched` is the signal
-  to look, not to `--yes` (2026-10-05 `reconcile-active` matched a `run_abandoned_by_runtime` run on
-  `clod@wrkq:T-10327`, T-10350). With hrcpty active runs outside `reconcile-active`'s reap, zero says little about them.
-  This skill never `--yes`es live.
+  to inspect the rows (2026-10-05 `reconcile-active` matched a `run_abandoned_by_runtime` run on
+  `clod@wrkq:T-10327`, T-10350). This skill never `--yes`es live.
 
 ## Proven when
 
 Each verb answers its documented shape on the scratch (zero matches on a clean scratch), `capture status`
 names the scratch runtime with `state: open`, `broker-verify candidates` lists each scratch invocation,
 `runtime prune-window` stops at `no_window`/`no_mark` on the scratch, the rotated live log holds a `complete`
-`retention.report` and `prune.report` per night the rotated files still hold, and the open product gaps (status vacuous T-12306, `runtime
-prune|sweep` skip hrcpty T-12303) still reproduce or are gone with a commit to cite (the broken-pipe panic
-T-12760 is gone since 36e30532).
+`retention.report` and `prune.report` per night the rotated files still hold, and the open product gap (status vacuous T-12306) still reproduces or is gone with a commit to cite.
+T-12303 covers hrcpty maintenance on a native scratch (artifact directory `T-12303`).
 
 Driven 2026-11-30 (T-14885 upkeep) on a native scratch (rusthrc, release-20261128232600682-91308, 66bcf5e0)
 and live read-only (scratch `admin runs` and `runtime sweep|prune` dry-runs all 0 with 2 terminated hrcpty rows as

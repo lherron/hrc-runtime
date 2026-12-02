@@ -495,6 +495,24 @@ pub(crate) async fn hrcpty_status(socket: &std::path::Path, pid: Option<i64>) ->
     }
 }
 
+/// Manual maintenance leaves an identified supervisor for the lease owner to
+/// settle, even when its broker or PTY child has already exited.
+pub(super) async fn hrcpty_lease_guard(rt: &db::Rt) -> Option<&'static str> {
+    let Some((socket, pid)) = hrcpty::substrate(rt) else {
+        return Some("missing_hrcpty_substrate");
+    };
+    if socket.as_os_str().is_empty() || pid.is_none() {
+        return Some("missing_hrcpty_substrate");
+    }
+    // The process check also protects a supervisor whose ops socket is slow.
+    if pid.is_some_and(|pid| hrcpty::identified_by_pid(pid, &socket))
+        || hrcpty::hello(&socket).await.is_some()
+    {
+        return Some("live_broker_lease");
+    }
+    None
+}
+
 /// An hrcpty seat is live while its supervisor answers `hello` as the
 /// recorded pid, still runs the broker and, for a Claude seat, still runs
 /// Claude; otherwise it is stale and its lease ends (§4.6).

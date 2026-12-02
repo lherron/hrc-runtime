@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::process::Command;
 
+const TRANSPORTS: [&str; 4] = ["tmux", "headless", "sdk", "hrcpty"];
+
 #[derive(Default)]
 struct Request {
     transport: Option<String>,
@@ -78,10 +80,10 @@ fn parse(v: &Value, prune: bool) -> std::result::Result<Request, ApiError> {
     let transport = if let Some(v) = v.get("transport") {
         Some(
             v.as_str()
-                .filter(|s| ["tmux", "headless", "sdk"].contains(s))
+                .filter(|s| TRANSPORTS.contains(s))
                 .ok_or_else(|| {
                     bad(
-                        "transport must be one of: tmux, headless, sdk",
+                        "transport must be one of: tmux, headless, sdk, hrcpty",
                         json!({"field":"transport"}),
                     )
                 })?
@@ -174,9 +176,7 @@ pub(super) fn duration(raw: &str) -> std::result::Result<f64, ApiError> {
         .max(0.))
 }
 fn selected(r: &Value, q: &Request, cutoff: f64, statuses: &[String]) -> bool {
-    ["tmux", "headless", "sdk"]
-        .iter()
-        .any(|s| r["transport"] == *s)
+    TRANSPORTS.iter().any(|s| r["transport"] == *s)
         && q.transport.as_ref().is_none_or(|s| r["transport"] == *s)
         && statuses.iter().any(|s| r["status"] == *s)
         && q.scope
@@ -351,6 +351,9 @@ async fn liveness(server: &Server, r: &Value, facts: &Value) -> Result<Option<St
     if facts["unsettledAbsorbed"] == true {
         return Ok(Some("unsettled_absorbed_auxiliary".into()));
     }
+    if r["transport"] == "hrcpty" {
+        return Ok(hrcpty_lease_guard(r).await.map(str::to_owned));
+    }
     let hosting = runtime_views::hosting(r).unwrap_or(Value::Null);
     let socket = nonempty(&r["tmuxJson"]["socketPath"])
         .or_else(|| {
@@ -439,6 +442,15 @@ async fn liveness(server: &Server, r: &Value, facts: &Value) -> Result<Option<St
     }
     Ok(None)
 }
+
+async fn hrcpty_lease_guard(r: &Value) -> Option<&'static str> {
+    let rt = super::projection::db::rt_record(r);
+    if rt.controller_kind.as_deref() != Some("harness-broker") {
+        return Some("missing_hrcpty_substrate");
+    }
+    super::lease::hrcpty_lease_guard(&rt).await
+}
+
 pub(super) async fn prune_guard(
     server: &Server,
     r: &Value,
@@ -511,6 +523,11 @@ fn in_flight(r: &Value, facts: &Value) -> Option<&'static str> {
 }
 async fn aging(r: &Value, facts: &Value) -> Result<Option<String>> {
     if let Some(reason) = in_flight(r, facts) {
+        return Ok(Some(reason.into()));
+    }
+    if r["transport"] == "hrcpty"
+        && let Some(reason) = hrcpty_lease_guard(r).await
+    {
         return Ok(Some(reason.into()));
     }
     if process_live(&r["runtimeStateJson"]["broker"]["brokerPid"])? {

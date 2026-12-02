@@ -55,20 +55,25 @@ impl Plan {
 }
 
 /// reconcileResultTransport
-fn transport(run: &db::Run) -> &str {
-    if run.transport == "sdk" || run.transport == "headless" {
+fn transport<'a>(run: &'a db::Run, rt: &'a db::Rt) -> &'a str {
+    if rt.transport == "hrcpty" {
+        &rt.transport
+    } else if run.transport == "sdk" || run.transport == "headless" {
         &run.transport
     } else {
         "tmux"
     }
 }
-fn ev_transport(t: &str) -> Option<String> {
-    matches!(t, "sdk" | "tmux" | "headless").then(|| t.to_owned())
+fn ev_transport(run: &db::Run, rt: &db::Rt) -> Option<String> {
+    if rt.transport == "hrcpty" {
+        return Some(rt.transport.clone());
+    }
+    matches!(run.transport.as_str(), "sdk" | "tmux" | "headless").then(|| run.transport.clone())
 }
 
 fn candidates(db: &Connection, cutoff: i64) -> anyhow::Result<Vec<Candidate>> {
     let ids: Vec<String> = db
-        .prepare("SELECT run_id FROM runs WHERE status IN ('accepted','started','running') AND transport IN ('sdk','tmux','headless') AND runtime_id IS NOT NULL AND completed_at IS NULL ORDER BY updated_at ASC, run_id ASC")?
+        .prepare("SELECT runs.run_id FROM runs JOIN runtimes ON runtimes.runtime_id=runs.runtime_id WHERE runs.status IN ('accepted','started','running') AND (runs.transport IN ('sdk','tmux') OR runtimes.transport='hrcpty') AND runs.completed_at IS NULL ORDER BY runs.updated_at ASC, runs.run_id ASC")?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let mut out = Vec::new();
@@ -79,10 +84,7 @@ fn candidates(db: &Connection, cutoff: i64) -> anyhow::Result<Vec<Candidate>> {
         let Some(rt) = db::runtime(db, run.runtime_id.as_deref().unwrap_or(""))? else {
             continue;
         };
-        if rt.active_run_id.as_deref() != Some(&run.run_id)
-            || controller::participant_served(&rt)
-            || run.transport == "headless"
-        {
+        if rt.active_run_id.as_deref() != Some(&run.run_id) || controller::participant_served(&rt) {
             continue;
         }
         let (observed_at, source, latest_event_at) = sweeps::observed(db, &run)?;
@@ -131,6 +133,18 @@ async fn plan(server: &Shared, c: &Candidate) -> anyhow::Result<Plan> {
             return Ok(Plan::suspect("runtime_awaiting_submission_terminal"));
         }
     }
+    let unavailable = || {
+        Plan::reap(
+            "runtime_unavailable_with_active_run",
+            "runtime_unavailable_with_active_run",
+            Some("dead"),
+        )
+    };
+    // A PTY seat can own a headless run. Probe its supervisor before trusting
+    // an idle or terminal runtime status, and never fall into the tmux path.
+    if c.rt.transport == "hrcpty" && lease::hrcpty_lease_guard(&c.rt).await.is_some() {
+        return Ok(Plan::suspect("runtime_may_still_be_live"));
+    }
     match c.rt.status.as_str() {
         "terminated" => {
             return Ok(Plan::reap(
@@ -162,13 +176,9 @@ async fn plan(server: &Shared, c: &Candidate) -> anyhow::Result<Plan> {
         }
         _ => {}
     }
-    let unavailable = || {
-        Plan::reap(
-            "runtime_unavailable_with_active_run",
-            "runtime_unavailable_with_active_run",
-            Some("dead"),
-        )
-    };
+    if c.rt.transport == "hrcpty" {
+        return Ok(unavailable());
+    }
     if c.rt.controller_kind.as_deref() == Some("harness-broker") && lease::leased_substrate(&c.rt) {
         let socket = lease::socket_path(&c.rt);
         let pane =
@@ -222,7 +232,7 @@ async fn plan(server: &Shared, c: &Candidate) -> anyhow::Result<Plan> {
 
 /// activeRunReconcileResult
 fn result(c: &Candidate, p: &Plan, status: &str, cleared: bool) -> Value {
-    let mut r = json!({"type":"run","runId":c.run.run_id,"hostSessionId":c.run.host_session_id,"runtimeId":c.rt.runtime_id,"transport":transport(&c.run),"status":status,"reason":p.reason,"observedAt":c.observed_at,"observedSource":c.source,"runtimeStatus":c.rt.status});
+    let mut r = json!({"type":"run","runId":c.run.run_id,"hostSessionId":c.run.host_session_id,"runtimeId":c.rt.runtime_id,"transport":transport(&c.run, &c.rt),"status":status,"reason":p.reason,"observedAt":c.observed_at,"observedSource":c.source,"runtimeStatus":c.rt.status});
     if let Some(n) = p.next_status {
         r["nextRuntimeStatus"] = n.into();
     }
@@ -242,7 +252,7 @@ fn ev(c: &Candidate, now: &str, error_code: Option<&str>) -> events::Ev {
         generation: c.run.generation,
         runtime_id: Some(c.rt.runtime_id.clone()),
         run_id: Some(c.run.run_id.clone()),
-        transport: ev_transport(&c.run.transport),
+        transport: ev_transport(&c.run, &c.rt),
         error_code: error_code.map(str::to_owned),
         ..Default::default()
     }
@@ -264,19 +274,33 @@ fn reap(
         "SELECT 1 FROM runtimes JOIN runs ON active_run_id=run_id
          WHERE runtimes.runtime_id=? AND runs.runtime_id=?1 AND run_id=? AND runs.completed_at IS NULL
            AND runs.status IN ('accepted','started','running')
-           AND runs.transport IN ('sdk','tmux','headless')",
+           AND (runs.transport IN ('sdk','tmux') OR runtimes.transport='hrcpty')",
         params![c.rt.runtime_id, c.run.run_id],
     )?;
     if !preliminary {
         return Ok(result(c, p, "skipped", false));
     }
-    if let Some(current) = db::runtime(db, &c.rt.runtime_id)?
+    let current = db::runtime(db, &c.rt.runtime_id)?;
+    if c.rt.transport == "hrcpty" {
+        let Some(run) = db::run(db, &c.run.run_id)? else {
+            return Ok(result(c, p, "skipped", false));
+        };
+        let (observed_at, source, latest_event_at) = sweeps::observed(db, &run)?;
+        if current.as_ref() != Some(&c.rt)
+            || observed_at != c.observed_at
+            || source != c.source
+            || latest_event_at != c.latest_event_at
+        {
+            return Ok(result(c, p, "skipped", false));
+        }
+    }
+    if let Some(current) = current
         && lease::unavailable(p.next_status.unwrap_or(&current.status))
     {
         super::submission_loss::settle_runtime(db, &current, &now, "reconcile_active")?;
     }
     let claimed = db.execute(
-        "UPDATE runs SET status='failed', completed_at=?, updated_at=?, error_code=?, error_message=? WHERE run_id=? AND runtime_id=? AND status IN ('accepted','started','running') AND transport IN ('sdk','tmux','headless') AND completed_at IS NULL AND EXISTS (SELECT 1 FROM runtimes WHERE runtime_id=? AND active_run_id=?)",
+        "UPDATE runs SET status='failed', completed_at=?, updated_at=?, error_code=?, error_message=? WHERE run_id=? AND runtime_id=? AND status IN ('accepted','started','running') AND completed_at IS NULL AND EXISTS (SELECT 1 FROM runtimes WHERE runtime_id=? AND active_run_id=?)",
         params![now, now, code, format!("{REAPED_MESSAGE}: {}", p.reason), c.run.run_id, c.rt.runtime_id, c.rt.runtime_id, c.run.run_id],
     )?;
     let settled = if claimed == 0 {
@@ -360,7 +384,7 @@ fn abandoned(db: &Connection, cutoff: i64, dry_run: bool) -> anyhow::Result<Vec<
             continue;
         }
         let row = |status: &str| {
-            let mut r = json!({"type":"run","runId":run.run_id,"hostSessionId":run.host_session_id,"runtimeId":rt.runtime_id,"transport":transport(&run),"status":status,"reason":"run_abandoned_by_runtime","observedAt":observed_at,"observedSource":source,"runtimeStatus":rt.status,"runtimeOwnershipCleared":false});
+            let mut r = json!({"type":"run","runId":run.run_id,"hostSessionId":run.host_session_id,"runtimeId":rt.runtime_id,"transport":transport(&run, &rt),"status":status,"reason":"run_abandoned_by_runtime","observedAt":observed_at,"observedSource":source,"runtimeStatus":rt.status,"runtimeOwnershipCleared":false});
             if status == "repaired" {
                 r["finalizedRunStatus"] = "failed".into();
                 r["errorCode"] = "run_abandoned_by_runtime".into();
@@ -393,7 +417,7 @@ fn abandoned(db: &Connection, cutoff: i64, dry_run: bool) -> anyhow::Result<Vec<
             generation: run.generation,
             runtime_id: Some(rt.runtime_id.clone()),
             run_id: Some(run.run_id.clone()),
-            transport: ev_transport(&run.transport),
+            transport: ev_transport(&run, &rt),
             error_code: Some("run_abandoned_by_runtime".into()),
             ..Default::default()
         };
@@ -456,7 +480,10 @@ fn corrupt_awaiting(db: &Connection) -> anyhow::Result<Vec<Value>> {
             .to_owned();
         let identity =
             json!({"invocationId":invocation,"openBrackets":brackets,"latestBrokerSeq":latest});
-        let t = if matches!(rt.transport.as_str(), "sdk" | "tmux" | "headless") {
+        let t = if matches!(
+            rt.transport.as_str(),
+            "sdk" | "tmux" | "headless" | "hrcpty"
+        ) {
             rt.transport.clone()
         } else {
             "headless".into()
@@ -521,7 +548,7 @@ pub async fn once(
             }),
         };
         results.push(outcome.unwrap_or_else(|e| {
-            json!({"type":"run","runId":c.run.run_id,"hostSessionId":c.run.host_session_id,"runtimeId":c.rt.runtime_id,"transport":transport(&c.run),"status":"error","reason":"runtime_unavailable_with_active_run","observedAt":c.observed_at,"observedSource":c.source,"runtimeStatus":c.rt.status,"runtimeOwnershipCleared":false,"errorCode":"internal_error","errorMessage":e.to_string()})
+            json!({"type":"run","runId":c.run.run_id,"hostSessionId":c.run.host_session_id,"runtimeId":c.rt.runtime_id,"transport":transport(&c.run, &c.rt),"status":"error","reason":"runtime_unavailable_with_active_run","observedAt":c.observed_at,"observedSource":c.source,"runtimeStatus":c.rt.status,"runtimeOwnershipCleared":false,"errorCode":"internal_error","errorMessage":e.to_string()})
         }));
     }
     if !dry_run {
