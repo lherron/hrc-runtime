@@ -42,9 +42,17 @@ agree. These are nested fields; a missing field is not a successful check.
 The owner log currently differs by node: max3 uses
 `~/praesidium/var/logs/hrc-runtime/rusthrc-owner.log`; svc and hrcdev use
 `~/praesidium/var/logs/rusthrc-owner.log`. `hrc-owner.sh log-path` reads the
-node's installed plist. The structured log uses JSON lines with `ts`, `level`,
-`component`, `event`, and `data`. `hrc-server.log` is the retired Bun owner's
-frozen log, not the native owner's output.
+node's installed plist. On max3, launchd sends both stdout and stderr to
+`rusthrc-owner.log`. The structured log uses JSON lines with `ts`, `level`,
+`component`, `event`, and `data`.
+
+`hrc-server.log` and `hrc-server.err.log` are historical Bun owner logs.
+Fitkit checks the newest line of each nonempty log in the project directory,
+including files a retired service left behind. If a retired log triggers
+`log-format`, check the loaded job's stream paths and confirm no process has
+the file open. Have the service owner archive the original outside the
+scanned directory and verify the checksum and Fitkit readback. This was the
+remediation for `hrc-server.err.log` in T-15035.
 
 For routine seat/runtime inspection use the kernel projection, avoiding a
 whole-table daemon scan:
