@@ -390,6 +390,30 @@ pub fn project(
         | "turn.interrupted"
         | "turn.stalled"
         | "turn.retry" => {
+            if kind == "turn.started" {
+                let pending: Option<String> = db
+                    .query_row(
+                        &format!(
+                            "SELECT i.broker_continuation_json FROM broker_invocations i
+                             JOIN runtimes r ON r.active_invocation_id=i.invocation_id
+                             WHERE i.invocation_id=? AND r.runtime_id=? AND r.generation=?
+                               AND {} AND r.status<>'stopping'
+                               AND i.broker_continuation_json IS NOT NULL",
+                            hrc_store::status::available_sql()
+                        ),
+                        params![invocation, ctx.runtime_id, ctx.generation],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if let Some(key) = pending {
+                    publish_continuation(db, ctx, &key, now)?;
+                    db::update_invocation(
+                        db,
+                        invocation,
+                        &[("broker_continuation_json", db::opt_text(None))],
+                    )?;
+                }
+            }
             turns::project(db, mem, envelope, ctx, now)?;
         }
         "assistant.message.completed" => {
@@ -463,9 +487,31 @@ pub fn project(
                 &ctx.runtime_id,
                 &db::activity_cols(db, &ctx.runtime_id, time, now)?,
             )?;
-            db.execute("UPDATE sessions SET continuation_json = ?, continuation_reuse_disabled = 0, updated_at = ? WHERE host_session_id = ?", params![continuation.to_string(), now, ctx.host_session_id])?;
+            let continuation_json = continuation.to_string();
+            // Codex reports a thread ID at launch, before it has a rollout.
+            if p["provider"] == "codex"
+                && !db::exists(
+                    db,
+                    "SELECT 1 FROM hrc_events WHERE runtime_id=? AND generation=?
+                     AND event_kind='turn.started' AND evidence_origin IS NULL",
+                    params![ctx.runtime_id, ctx.generation],
+                )?
+            {
+                db::update_invocation(
+                    db,
+                    invocation,
+                    &[("broker_continuation_json", text(continuation_json))],
+                )?;
+            } else {
+                publish_continuation(db, ctx, &continuation_json, now)?;
+            }
         }
         "continuation.cleared" => {
+            db::update_invocation(
+                db,
+                invocation,
+                &[("broker_continuation_json", db::opt_text(None))],
+            )?;
             db.execute("UPDATE sessions SET continuation_reuse_disabled = ?, updated_at = ? WHERE host_session_id = ?", params![1, now, ctx.host_session_id])?;
             if let Some(inv) = db::invocation(db, invocation)?
                 && ![
@@ -503,6 +549,15 @@ pub fn project(
         _ => {}
     }
     let _ = owners::str_field;
+    Ok(())
+}
+
+fn publish_continuation(db: &Connection, ctx: &Ctx, continuation: &str, now: &str) -> Result<()> {
+    db.execute(
+        "UPDATE sessions SET continuation_json=?, continuation_reuse_disabled=0, updated_at=?
+         WHERE host_session_id=?",
+        params![continuation, now, ctx.host_session_id],
+    )?;
     Ok(())
 }
 

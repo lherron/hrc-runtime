@@ -503,11 +503,7 @@ pub fn drop_continuation(server: &Shared, body: Value) -> Result<Response, ApiEr
                 .sqlite
                 .unchecked_transaction()
                 .map_err(anyhow::Error::from)?;
-            tx.execute(
-                "UPDATE sessions SET continuation_reuse_disabled=1, updated_at=? WHERE host_session_id=?",
-                params![now, host],
-            )
-            .map_err(anyhow::Error::from)?;
+            control::disable_continuation_reuse(&tx, &host, &now)?;
             let mut payload = json!({"hostSessionId":host,"previousContinuationKey":previous});
             if let Some(r) = &reason {
                 payload["reason"] = r.as_str().into();

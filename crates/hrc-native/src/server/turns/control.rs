@@ -589,22 +589,34 @@ async fn terminate_runtime(
     };
     let mut response = action_response(rt);
     if dropped {
-        // The session's continuation belongs to its newest runtime. A late or
-        // repeated terminate of a predecessor must not disable a successor's
-        // thread (reproduced live by agent-loop T-14807's scope pool).
+        // Preserve a live or turned successor's conversation. A refused birth
+        // or an archived Codex birth with only a pending key cannot own it.
         let mut superseded = false;
         commit(server, |db| {
             superseded = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM runtimes WHERE host_session_id=?1 AND runtime_id<>?2 \
-                 AND created_at > (SELECT created_at FROM runtimes WHERE runtime_id=?2))",
+                &format!(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM runtimes r WHERE host_session_id=?1 AND runtime_id<>?2
+                        AND created_at > (SELECT created_at FROM runtimes WHERE runtime_id=?2)
+                        AND lifecycle_terminal_reason IS NOT 'broker_start_refused'
+                        AND ({} OR EXISTS(
+                            SELECT 1 FROM hrc_events e WHERE e.runtime_id=r.runtime_id
+                            AND e.generation=r.generation AND e.event_kind='turn.started'
+                            AND e.evidence_origin IS NULL
+                        ) OR EXISTS(
+                            SELECT 1 FROM broker_invocations i
+                            JOIN broker_invocation_events e ON e.invocation_id=i.invocation_id
+                            WHERE i.runtime_id=r.runtime_id AND e.type='continuation.updated'
+                            AND e.projection_status='applied' AND e.evidence_origin IS NULL
+                            AND json_extract(e.broker_event_json, '$.provider')<>'codex'
+                        )))",
+                    hrc_store::status::available_sql()
+                ),
                 params![rt.host_session_id, rt.runtime_id],
                 |r| r.get(0),
             )?;
             if !superseded {
-                db.execute(
-                    "UPDATE sessions SET continuation_reuse_disabled=1, updated_at=? WHERE host_session_id=?",
-                    params![now, rt.host_session_id],
-                )?;
+                disable_continuation_reuse(db, &rt.host_session_id, &now)?;
             }
             Ok(())
         })?;
@@ -694,6 +706,24 @@ async fn terminate_runtime(
         Ok(())
     })?;
     Ok(Json(response).into_response())
+}
+
+pub(super) fn disable_continuation_reuse(
+    db: &rusqlite::Transaction<'_>,
+    host: &str,
+    now: &str,
+) -> anyhow::Result<()> {
+    db.execute(
+        "UPDATE sessions SET continuation_reuse_disabled=1, updated_at=? WHERE host_session_id=?",
+        params![now, host],
+    )?;
+    db.execute(
+        "UPDATE broker_invocations SET broker_continuation_json=NULL
+         WHERE runtime_id IN (SELECT runtime_id FROM runtimes WHERE host_session_id=?)
+         AND broker_continuation_json IS NOT NULL",
+        [host],
+    )?;
+    Ok(())
 }
 
 /// Contract §8.5: detach only HRC's observation. The participant retains its
