@@ -1,14 +1,55 @@
-//! HTTP grammar and local aggregation for session index pages/facets.
-//! Peer transport belongs to N4; local reads use the canonical SQL projection.
-use super::{ApiError, Server};
+//! Session index reads and federation aggregation for pages and facets.
+use super::{ApiError, Server, federation};
 use axum::{
     Json,
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde_json::{Value, json};
+use futures_util::future::join_all;
+use hrc_common::{federation::FederationPeer, js::locale_cmp};
+use hrc_store::timestamp;
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
+
+const PEER_TIMEOUT: Duration = Duration::from_millis(1_500);
+const FILTER_FIELDS: [&str; 6] = [
+    "q",
+    "agentId",
+    "projectId",
+    "laneRef",
+    "effectiveStatus",
+    "executionMode",
+];
+const FACET_MAPS: [&str; 3] = ["byEffectiveStatus", "byExecutionMode", "byAgentId"];
+
+struct Query {
+    filters: HashMap<String, String>,
+    selected: Vec<String>,
+    limit: usize,
+    fingerprint: String,
+    components: Value,
+}
+
+struct Page {
+    items: Vec<Value>,
+    more: bool,
+    highwater: Value,
+}
+
+fn fingerprint(filters: &HashMap<String, String>, selected: &[String]) -> String {
+    // Declaration order is part of Bun's cursor fingerprint.
+    let mut canonical = Map::new();
+    for field in FILTER_FIELDS {
+        canonical.insert(field.into(), json!(filters.get(field)));
+    }
+    canonical.insert("nodes".into(), json!(selected));
+    URL_SAFE_NO_PAD.encode(Sha256::digest(Value::Object(canonical).to_string()))
+}
+
+fn encode_cursor(fingerprint: &str, components: &Value) -> String {
+    URL_SAFE_NO_PAD.encode(json!({"v":5,"f":fingerprint,"n":components}).to_string())
+}
 
 fn bad(message: &str, field: &str) -> ApiError {
     ApiError::bad(message, Some(json!({"field":field})))
@@ -21,19 +62,39 @@ pub async fn handle(
     server: &Server,
     path: &str,
     query: &HashMap<String, String>,
+    local_only: bool,
 ) -> Result<Response, ApiError> {
+    let local = server.federation.node_id();
+    let mut known = vec![local.to_owned()];
+    if !local_only {
+        known.extend(
+            server
+                .federation
+                .config
+                .peers
+                .iter()
+                .map(|peer| peer.node_id.clone()),
+        );
+        known.sort();
+    }
     let page = path == "/v1/sessions/page";
-    let local = server.federation.node_id().to_owned();
-    let known = vec![local.clone()];
+    let parsed = parse(query, local, &known, page)?;
+    let output = if page {
+        pages(server, path, &parsed, local).await?
+    } else {
+        facets(server, path, &parsed, local, &known).await?
+    };
+    Ok(Json(output).into_response())
+}
+
+fn parse(
+    query: &HashMap<String, String>,
+    local: &str,
+    known: &[String],
+    page: bool,
+) -> Result<Query, ApiError> {
     let mut filters = HashMap::new();
-    for field in [
-        "q",
-        "agentId",
-        "projectId",
-        "laneRef",
-        "effectiveStatus",
-        "executionMode",
-    ] {
+    for field in FILTER_FIELDS {
         if let Some(value) = optional(query, field) {
             filters.insert(field.into(), value.into());
         }
@@ -58,7 +119,8 @@ pub async fn handle(
         }
     }
     let selected = match optional(query, "nodes") {
-        None | Some("all") | Some("local") => known.clone(),
+        None | Some("all") => known.to_vec(),
+        Some("local") => vec![local.to_owned()],
         Some(raw) => {
             let mut nodes = raw
                 .split(',')
@@ -86,23 +148,7 @@ pub async fn handle(
             nodes
         }
     };
-    // Declaration order is part of Bun's cursor fingerprint.
-    let mut canonical = json!({});
-    for field in [
-        "q",
-        "agentId",
-        "projectId",
-        "laneRef",
-        "effectiveStatus",
-        "executionMode",
-    ] {
-        canonical[field] = filters
-            .get(field)
-            .map(|v: &String| json!(v))
-            .unwrap_or(Value::Null);
-    }
-    canonical["nodes"] = json!(selected);
-    let fingerprint = URL_SAFE_NO_PAD.encode(Sha256::digest(canonical.to_string()));
+    let fingerprint = fingerprint(&filters, &selected);
     let cursor = optional(query, "cursor");
     if !page {
         if cursor.is_some() {
@@ -169,55 +215,286 @@ pub async fn handle(
             }
         }
     }
-    let peer_status = json!({local.clone():{"state":"healthy","checkedAt":hrc_store::timestamp()}});
-    if page {
-        let (highwater, rows, more) = {
-            let db = server.read()?;
-            let highwater: i64 = db
-                .sqlite
-                .query_row("SELECT COALESCE(MAX(hrc_seq),0) FROM hrc_events", [], |r| {
-                    r.get(0)
-                })
-                .map_err(anyhow::Error::from)?;
-            let component = &components[&local];
-            let cursor = component["t"].as_str().zip(component["h"].as_str());
-            let (rows, more) = db.session_index_page(&filters, cursor, limit)?;
-            (highwater, rows, more)
-        };
-        let mut items = Vec::with_capacity(rows.len());
-        for mut row in rows {
-            row["nodeId"] = local.clone().into();
-            components[&local] = json!({"t":row["lastActivityAt"],"h":row["hostSessionId"]});
-            items.push(hrc_store::ordered(row, ITEM_ORDER));
-        }
-        super::federation::session_home::annotate(server, &mut items).await;
-        // handleSessionPageLocal: nextCursor sits between items and eventHighWater.
-        let mut output = serde_json::Map::new();
-        output.insert("items".into(), items.into());
-        if more {
-            output.insert(
-                "nextCursor".into(),
-                URL_SAFE_NO_PAD
-                    .encode(json!({"v":5,"f":fingerprint,"n":components}).to_string())
-                    .into(),
-            );
-        }
-        output.insert("eventHighWater".into(), json!({local:highwater}));
-        output.insert("complete".into(), true.into());
-        output.insert("peerStatus".into(), peer_status);
-        Ok(Json(Value::Object(output)).into_response())
-    } else {
-        let mut output = server.read()?.session_index_facets(&filters)?;
-        let node_count = output
-            .as_object_mut()
-            .unwrap()
-            .remove("nodeFacetCount")
-            .unwrap();
-        output["byNodeId"] = json!({local:node_count});
-        output["complete"] = true.into();
-        output["peerStatus"] = peer_status;
-        Ok(Json(hrc_store::ordered(output, FACETS_ORDER)).into_response())
+    Ok(Query {
+        filters,
+        selected,
+        limit,
+        fingerprint,
+        components,
+    })
+}
+
+fn healthy() -> Value {
+    json!({"state":"healthy","checkedAt":timestamp()})
+}
+
+async fn fetch_peer(
+    server: &Server,
+    peer: &FederationPeer,
+    path: &str,
+    params: &[(String, String)],
+) -> Result<Value, Value> {
+    let checked_at = timestamp();
+    let failure = |state: &str, detail: String| {
+        json!({
+            "state":state,"checkedAt":checked_at,"detail":detail
+        })
+    };
+    let url = reqwest::Url::parse(&peer.endpoint)
+        .and_then(|url| url.join(path))
+        .map_err(|error| failure("unreachable", error.to_string()))?;
+    let call = async {
+        let response = server
+            .federation
+            .http_client()
+            .get(url)
+            .header("authorization", format!("Bearer {}", peer.token))
+            .headers(federation::request_headers())
+            .query(params)
+            .send()
+            .await?;
+        Ok::<_, reqwest::Error>((response.status(), response.bytes().await?))
+    };
+    let (status, body) = tokio::time::timeout(PEER_TIMEOUT, call)
+        .await
+        .map_err(|_| failure("unreachable", "The operation timed out.".into()))?
+        .map_err(|error| failure("unreachable", federation::transport_text(&error)))?;
+    let body = serde_json::from_slice(&body).map_err(|_| {
+        failure(
+            "invalid-response",
+            format!("peer returned non-JSON HTTP {}", status.as_u16()),
+        )
+    })?;
+    if !status.is_success() {
+        return Err(failure(
+            "refused",
+            format!("peer refused request (HTTP {})", status.as_u16()),
+        ));
     }
+    Ok(body)
+}
+
+fn peer_params(query: &Query) -> Vec<(String, String)> {
+    let mut params: Vec<_> = query
+        .filters
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    params.push(("nodes".into(), "local".into()));
+    params
+}
+
+async fn local_page(server: &Server, query: &Query, local: &str) -> Result<Page, ApiError> {
+    let (highwater, mut items, more) = {
+        let db = server.read()?;
+        // Capture before the snapshot so readers can watch from high-water + 1.
+        let highwater: i64 = db
+            .sqlite
+            .query_row("SELECT COALESCE(MAX(hrc_seq),0) FROM hrc_events", [], |r| {
+                r.get(0)
+            })
+            .map_err(anyhow::Error::from)?;
+        let component = &query.components[local];
+        let cursor = component["t"].as_str().zip(component["h"].as_str());
+        let (rows, more) = db.session_index_page(&query.filters, cursor, query.limit)?;
+        (highwater, rows, more)
+    };
+    for row in &mut items {
+        row["nodeId"] = local.into();
+        *row = hrc_store::ordered(row.take(), ITEM_ORDER);
+    }
+    federation::session_home::annotate(server, &mut items).await;
+    Ok(Page {
+        items,
+        more,
+        highwater: highwater.into(),
+    })
+}
+
+async fn peer_page(
+    server: &Server,
+    path: &str,
+    query: &Query,
+    peer: &FederationPeer,
+) -> Result<Page, Value> {
+    let node = &peer.node_id;
+    let mut params = peer_params(query);
+    params.push(("limit".into(), query.limit.to_string()));
+    // The receiver validates the filter hash against its single-node selection.
+    if let Some(component) = query.components.get(node) {
+        let hash = fingerprint(&query.filters, std::slice::from_ref(node));
+        params.push((
+            "cursor".into(),
+            encode_cursor(&hash, &json!({node:component})),
+        ));
+    }
+    let checked_at = timestamp();
+    let mut body = fetch_peer(server, peer, path, &params).await?;
+    let highwater = body["eventHighWater"][node].clone();
+    let items = body.get_mut("items").map(Value::take);
+    if let Some(Value::Array(items)) = items
+        && body["complete"].is_boolean()
+        && highwater.is_number()
+        && items.iter().all(|item| {
+            item["nodeId"] == node.as_str()
+                && item["lastActivityAt"].is_string()
+                && item["hostSessionId"].is_string()
+        })
+    {
+        return Ok(Page {
+            items,
+            more: body.get("nextCursor").is_some(),
+            highwater,
+        });
+    }
+    Err(json!({
+        "state":"invalid-response","checkedAt":checked_at,"detail":"peer returned a malformed session page"
+    }))
+}
+
+async fn pages(server: &Server, path: &str, query: &Query, local: &str) -> Result<Value, ApiError> {
+    let results = join_all(query.selected.iter().map(|node| async move {
+        let result = if node == local {
+            Ok(local_page(server, query, local).await?)
+        } else {
+            let peer = server
+                .federation
+                .peer(node)
+                .expect("selected configured peer");
+            peer_page(server, path, query, peer).await
+        };
+        Ok::<_, ApiError>((node, result.map(|value| (value, healthy()))))
+    }))
+    .await;
+
+    let mut candidates = Vec::new();
+    let mut peer_status = Map::new();
+    let mut highwater = Map::new();
+    let mut complete = true;
+    let mut more = false;
+    for result in results {
+        let (node, page) = result?;
+        let status = match page {
+            Ok((page, status)) => {
+                candidates.extend(page.items);
+                highwater.insert(node.clone(), page.highwater);
+                more |= page.more;
+                status
+            }
+            Err(status) => {
+                complete = false;
+                status
+            }
+        };
+        peer_status.insert(node.clone(), status);
+    }
+    candidates.sort_by(|a, b| {
+        fn text<'a>(row: &'a Value, field: &str) -> &'a str {
+            row[field].as_str().expect("validated page row")
+        }
+        locale_cmp(text(b, "lastActivityAt"), text(a, "lastActivityAt"))
+            .then_with(|| locale_cmp(text(a, "nodeId"), text(b, "nodeId")))
+            .then_with(|| locale_cmp(text(b, "hostSessionId"), text(a, "hostSessionId")))
+    });
+    more |= candidates.len() > query.limit;
+    candidates.truncate(query.limit);
+
+    let mut output = Map::new();
+    let next = (!complete || more).then(|| {
+        let mut components = query.components.clone();
+        for row in &candidates {
+            components[row["nodeId"].as_str().unwrap()] =
+                json!({"t":row["lastActivityAt"],"h":row["hostSessionId"]});
+        }
+        encode_cursor(&query.fingerprint, &components)
+    });
+    output.insert("items".into(), candidates.into());
+    if let Some(cursor) = next {
+        output.insert("nextCursor".into(), cursor.into());
+    }
+    output.insert("eventHighWater".into(), highwater.into());
+    output.insert("complete".into(), complete.into());
+    output.insert("peerStatus".into(), peer_status.into());
+    Ok(output.into())
+}
+
+async fn peer_facets(
+    server: &Server,
+    path: &str,
+    query: &Query,
+    peer: &FederationPeer,
+) -> Result<Value, Value> {
+    let checked_at = timestamp();
+    let mut body = fetch_peer(server, peer, path, &peer_params(query)).await?;
+    if body["total"].is_u64()
+        && body["byNodeId"].is_object()
+        && FACET_MAPS.iter().all(|field| {
+            body[field]
+                .as_object()
+                .is_some_and(|counts| counts.values().all(Value::is_u64))
+        })
+    {
+        body["nodeFacetCount"] = body["byNodeId"][&peer.node_id]
+            .as_u64()
+            .map_or_else(|| body["total"].clone(), Value::from);
+        return Ok(body);
+    }
+    Err(json!({
+        "state":"invalid-response","checkedAt":checked_at,"detail":"peer returned malformed session facets"
+    }))
+}
+
+async fn facets(
+    server: &Server,
+    path: &str,
+    query: &Query,
+    local: &str,
+    known: &[String],
+) -> Result<Value, ApiError> {
+    // byNodeId excludes the node filter. The other dimensions sum only the
+    // selected nodes; on the peer listener, known contains just this node.
+    let results = join_all(known.iter().map(|node| async move {
+        let result = if node == local {
+            Ok(server.read()?.session_index_facets(&query.filters)?)
+        } else {
+            let peer = server.federation.peer(node).expect("known configured peer");
+            peer_facets(server, path, query, peer).await
+        };
+        Ok::<_, ApiError>((node, result.map(|value| (value, healthy()))))
+    }))
+    .await;
+
+    let mut output = json!({
+        "total":0,"byEffectiveStatus":{},"byExecutionMode":{},"byAgentId":{},
+        "byNodeId":{},"complete":true,"peerStatus":{}
+    });
+    for result in results {
+        let (node, facets) = result?;
+        let (facets, status) = match facets {
+            Ok(answer) => answer,
+            Err(status) => {
+                output["complete"] = false.into();
+                output["peerStatus"][node] = status;
+                continue;
+            }
+        };
+        output["peerStatus"][node] = status;
+        output["byNodeId"][node] = facets["nodeFacetCount"].clone();
+        if query.selected.contains(node) {
+            output["total"] = output["total"]
+                .as_u64()
+                .unwrap()
+                .saturating_add(facets["total"].as_u64().unwrap())
+                .into();
+            for field in FACET_MAPS {
+                for (key, count) in facets[field].as_object().unwrap() {
+                    let existing = output[field][key].as_u64().unwrap_or_default();
+                    output[field][key] = existing.saturating_add(count.as_u64().unwrap()).into();
+                }
+            }
+        }
+    }
+    Ok(output)
 }
 
 /// session-index-repository mapRow, prefixed by localPage's nodeId.
@@ -239,17 +516,6 @@ const ITEM_ORDER: &[&str] = &[
     "disposition",
     "dispositionAt",
 ];
-/// handleSessionFacets' response literal.
-const FACETS_ORDER: &[&str] = &[
-    "total",
-    "byEffectiveStatus",
-    "byExecutionMode",
-    "byAgentId",
-    "byNodeId",
-    "complete",
-    "peerStatus",
-];
-
 #[cfg(test)]
 mod tests {
     use crate::server::{dispatch_inner, turns::admission::tests::server};

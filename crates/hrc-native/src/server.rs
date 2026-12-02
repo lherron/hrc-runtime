@@ -525,6 +525,10 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         federation::bindings(server).await
     } else if method == Method::GET && uri.path() == "/v1/federation/runtimes" {
         federation::runtimes(server, &query, uri.query()).await
+    } else if method == Method::GET
+        && matches!(uri.path(), "/v1/sessions/page" | "/v1/sessions/facets")
+    {
+        index::handle(server, uri.path(), &query, local_only).await
     } else if method == Method::GET && uri.path() == "/v1/runtime-diagnostics" {
         diagnostics::handle(server, &query)
     } else if method == Method::GET && uri.path() == "/v1/doctor" {
@@ -984,9 +988,6 @@ async fn handle(
     }
     if *method == Method::GET && path == "/v1/placement/bindings" {
         return aspc::placement_bindings(server, query);
-    }
-    if *method == Method::GET && ["/v1/sessions/page", "/v1/sessions/facets"].contains(&path) {
-        return index::handle(server, path, query).await;
     }
     if let Some(response) = sessions::handle(server, method, path, query, body, headers).await? {
         return Ok(response);

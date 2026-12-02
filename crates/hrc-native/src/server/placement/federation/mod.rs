@@ -552,7 +552,7 @@ impl Node {
     pub fn peer(&self, node_id: &str) -> Option<&FederationPeer> {
         self.config.peers.iter().find(|p| p.node_id == node_id)
     }
-    pub(super) fn http_client(&self) -> &reqwest::Client {
+    pub(in crate::server) fn http_client(&self) -> &reqwest::Client {
         &self.http
     }
 
