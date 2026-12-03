@@ -162,37 +162,28 @@ pub fn apply_retained(db: &Connection, mem: &mut Memory, envelope: &Value) -> Re
         }
     }
 }
-fn retained_cursor(inv: &db::Inv, db: &Connection) -> Result<i64> {
-    let fence: Option<i64> = db.query_row(
-        "SELECT retained_projected_through_seq FROM broker_invocations WHERE invocation_id = ?",
-        [&inv.invocation_id],
-        |r| r.get(0),
-    )?;
-    Ok(fence.unwrap_or(inv.last_projected_seq))
-}
 fn flush_retained_in_tx(db: &Connection, mem: &Memory, invocation: &str) -> Result<i64> {
     let Some(inv) = db::invocation(db, invocation)? else {
         bail!("broker invocation not found for event: {invocation}");
     };
-    let cursor = retained_cursor(&inv, db)?;
     match mem.retained_ignored.get(invocation) {
-        Some((through, _)) if *through > cursor => {
+        Some((through, _)) if *through > inv.last_projected_seq => {
+            let now = hrc_store::timestamp();
+            // Pending deltas were verified contiguously from the canonical cursor.
+            // The reattach fence can already be ahead of this range.
             db.execute(
-                "UPDATE broker_invocations SET retained_projected_through_seq = ?, updated_at = ? WHERE invocation_id = ?",
-                params![through, hrc_store::timestamp(), invocation],
+                "UPDATE broker_invocations SET last_projected_seq = ?, retained_projected_through_seq = MAX(COALESCE(retained_projected_through_seq, 0), ?), updated_at = ? WHERE invocation_id = ?",
+                params![through, through, now, invocation],
             )?;
-            Ok(*through)
+            advance_cursor(db, invocation, &now)
         }
-        _ => Ok(cursor),
+        _ => Ok(inv.last_projected_seq),
     }
 }
 /// flushIgnoredDeltas(invocation, retained = true)
 pub fn flush_retained(db: &Connection, mem: &mut Memory, invocation: &str) -> Result<i64> {
     if !mem.retained_ignored.contains_key(invocation) {
-        let Some(inv) = db::invocation(db, invocation)? else {
-            return Ok(0);
-        };
-        return retained_cursor(&inv, db);
+        return Ok(db::invocation(db, invocation)?.map_or(0, |i| i.last_projected_seq));
     }
     let tx = db.unchecked_transaction()?;
     let through = flush_retained_in_tx(&tx, mem, invocation)?;
@@ -229,12 +220,7 @@ fn ignore_delta_in(
                     inv.runtime_id
                 );
             }
-            let cursor = if retained {
-                retained_cursor(&inv, db)?
-            } else {
-                inv.last_projected_seq
-            };
-            (cursor, inv.runtime_id)
+            (inv.last_projected_seq, inv.runtime_id)
         }
     };
     if seq > cursor + 1 {

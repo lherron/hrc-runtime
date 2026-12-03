@@ -290,6 +290,38 @@ fn latest(
         .optional()?
         .map(|(o, a, d)| (o, a, serde_json::from_str(&d).unwrap_or(json!({})))))
 }
+
+/// Admit the old final-page cursor defect for a fresh read. Use the gap recorded
+/// in the audit, since the write fence also runs after replay closes that gap.
+fn pending_final_page_repair(db: &Connection, row: &Row, release: &Release) -> Result<bool> {
+    let Some(invocation) = target_invocation(db, row)? else {
+        return Ok(false);
+    };
+    let Some((outcome, attempts, detail)) = latest(db, &row.runtime_id, &invocation)? else {
+        return Ok(false);
+    };
+    if outcome != "reader_contract_violation"
+        || attempts >= RETRY_BUDGET
+        || detail["violation"] != "incomplete_final_page"
+        || detail["integrity"]["status"] != "intact"
+        || detail["releaseId"] != release.release_id.as_str()
+    {
+        return Ok(false);
+    }
+    let (Some(projected), Some(head)) = (
+        detail["projectedThroughSeq"].as_i64(),
+        detail["currentSeq"].as_i64(),
+    ) else {
+        return Ok(false);
+    };
+    Ok(projected >= 0
+        && projected < head
+        && db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM broker_invocations WHERE invocation_id = ? AND retained_projected_through_seq >= ? AND last_event_seq >= ?)",
+            params![invocation, head, head],
+            |r| r.get(0),
+        )?)
+}
 /// retainedEvidenceHold: the outcome clause applies in every status; a
 /// revivable status holds outright until the hold bound.
 pub fn hold(db: &Connection, row: &Row, now: i64) -> Result<Hold> {
@@ -845,7 +877,7 @@ fn require_pending_write(
     };
     if let Some(current) = row(db, &expected.runtime_id)?
         && same_pending_runtime(&current, expected)
-        && triggers::pending_row(db, &current, now_ms())?
+        && triggers::pending_row(db, &current, now_ms(), true)?
         && target_invocation(db, &current)?.as_deref() == Some(invocation)
         && latest(db, &current.runtime_id, invocation)?.as_ref() == prior
     {
@@ -889,7 +921,7 @@ async fn recover_inner(
         };
         if let Some(expected) = expected
             && (!same_pending_runtime(&r, expected)
-                || !triggers::pending_row(&db.sqlite, &r, now_ms())?)
+                || !triggers::pending_row(&db.sqlite, &r, now_ms(), true)?)
         {
             return Ok(None);
         }
@@ -1033,5 +1065,56 @@ pub(crate) mod tests {
             .filter(|h| h["callerTag"].as_str().is_some_and(|t| t.contains(file)))
             .cloned()
             .collect()
+    }
+
+    #[tokio::test]
+    async fn retained_deltas_bridge_semantic_rows_and_flush_the_final_span() -> Result<()> {
+        use super::projection;
+        let (_scratch, server, _) = observed(1)?;
+        server.write(|store| -> Result<()> {
+            let db = &store.sqlite;
+            db.execute("INSERT INTO broker_invocations(invocation_id,operation_id,runtime_id,broker_protocol,broker_driver,invocation_state,capabilities_json,spec_hash,start_request_hash,selected_profile_hash,spec_projection_json,created_at,updated_at) VALUES('inv','op','filler-0000','harness-broker/0.2','test','exited','{}','h','h','h','{}','now','now')", [])?;
+            let envelope = |seq, kind| {
+                serde_json::json!({"invocationId":"inv","seq":seq,"type":kind,"time":"2026-01-01T00:00:00Z","payload":{}})
+            };
+            let delta = |seq| envelope(seq, "assistant.message.delta");
+            let semantic = |seq| envelope(seq, "turn.completed");
+            let cursors = || {
+                db.query_row(
+                    "SELECT last_projected_seq, retained_projected_through_seq FROM broker_invocations WHERE invocation_id = 'inv'",
+                    [],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+                )
+            };
+            let count = |sql| db.query_row(sql, [], |r| r.get::<_, i64>(0));
+            let retained_events = "SELECT COUNT(*) FROM hrc_events WHERE evidence_origin = 'retained' AND event_kind = 'turn.completed'";
+            let mut mem = projection::Memory::default();
+            projection::apply_retained(db, &mut mem, &semantic(1))?;
+            for seq in 2..=3 {
+                assert!(projection::apply_retained(db, &mut mem, &delta(seq))?.ignored_delta);
+            }
+            assert_eq!(cursors()?, (1, 1));
+            projection::apply_retained(db, &mut mem, &semantic(4))?;
+            assert_eq!(cursors()?, (4, 4));
+            projection::apply_retained(db, &mut mem, &delta(5))?;
+            assert_eq!(projection::flush_retained(db, &mut mem, "inv")?, 5);
+            assert_eq!(cursors()?, (5, 5));
+
+            // Reconstruct the old owner's committed semantic island at seq 4.
+            db.execute("UPDATE broker_invocations SET last_projected_seq = 1, retained_projected_through_seq = 4, last_event_seq = 4 WHERE invocation_id = 'inv'", [])?;
+            let error = projection::apply_retained(db, &mut mem, &delta(3)).unwrap_err();
+            assert!(error.to_string().contains("expected 2, received 3"));
+            assert_eq!(projection::flush_retained(db, &mut mem, "inv")?, 1);
+            assert_eq!(cursors()?, (1, 4));
+            for seq in 2..=3 {
+                projection::apply_retained(db, &mut mem, &delta(seq))?;
+            }
+            assert_eq!(projection::flush_retained(db, &mut mem, "inv")?, 4);
+            assert!(projection::apply_retained(db, &mut mem, &semantic(4))?.idempotent);
+            assert_eq!(cursors()?, (4, 4));
+            assert_eq!(count("SELECT COUNT(*) FROM broker_invocation_events WHERE invocation_id = 'inv'")?, 2);
+            assert_eq!(count(retained_events)?, 2);
+            Ok(())
+        })
     }
 }

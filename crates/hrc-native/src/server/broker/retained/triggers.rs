@@ -16,7 +16,7 @@ async fn candidates(server: &Shared) -> Result<(Vec<Candidate>, usize, usize)> {
         {
             if release(&r.state).is_none() {
                 unbound += 1;
-            } else if pending_row(&reader.sqlite, &r, now)? {
+            } else if pending_row(&reader.sqlite, &r, now, true)? {
                 eligible += 1;
                 if candidates.len() < PASS_LIMIT
                     && let Some(invocation) = target_invocation(&reader.sqlite, &r)?
@@ -34,7 +34,8 @@ async fn candidates(server: &Shared) -> Result<(Vec<Candidate>, usize, usize)> {
 }
 static PASS: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
 /// runRetainedEvidencePass: at most 20 bound terminal runtimes whose evidence
-/// is unattempted or retryable. Returns whether eligible work is still pending.
+/// is unattempted, retryable, or eligible for final-page repair. Returns whether
+/// eligible work is still pending.
 pub async fn pass(server: &Shared) -> bool {
     let _single = PASS.lock().await;
     let (selected, eligible, unbound) = match candidates(server).await {
@@ -95,22 +96,27 @@ fn pending_runtime(server: &Shared, id: &str) -> Result<bool> {
     let Some(r) = row(&db.sqlite, id)? else {
         return Ok(false);
     };
-    pending_row(&db.sqlite, &r, now)
+    pending_row(&db.sqlite, &r, now, false)
 }
 
-pub(super) fn pending_row(db: &Connection, r: &Row, now: i64) -> Result<bool> {
-    if !r.broker() || !r.eligible(now) || release(&r.state).is_none() {
+pub(super) fn pending_row(db: &Connection, r: &Row, now: i64, startup_pass: bool) -> Result<bool> {
+    if !r.broker() || !r.eligible(now) {
         return Ok(false);
     }
+    let Some(release) = release(&r.state) else {
+        return Ok(false);
+    };
     let h = hold(db, r, now)?;
     Ok(h.held
-        && h.reason
-            .as_deref()
-            .is_some_and(|reason| reason == "not_attempted" || classify(reason) == "retryable")
         && h.ledger_path
             .as_deref()
             .and_then(|p| Path::new(p).parent())
-            .is_some_and(Path::exists))
+            .is_some_and(Path::exists)
+        && (h
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason == "not_attempted" || classify(reason) == "retryable")
+            || (startup_pass && pending_final_page_repair(db, r, &release)?)))
 }
 /// scheduleRetainedEvidenceRecovery: one background attempt after a
 /// harness-broker runtime is recorded terminated; delayed so the exiting
