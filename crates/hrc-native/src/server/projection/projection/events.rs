@@ -397,6 +397,7 @@ pub fn lifecycle_payload(envelope: &Value, transport: &str) -> Value {
         "tool.call.started" => {
             let mut v = json!({"type":"tool_execution_start","toolUseId":p["toolCallId"],"toolName":p["name"],"input":if p["input"].is_object(){p["input"].clone()}else{json!({})}});
             put_opt(&mut v, "summary", p.get("summary"));
+            put_opt(&mut v, "displayCommand", p.get("displayCommand"));
             v
         }
         "tool.call.completed" => {
