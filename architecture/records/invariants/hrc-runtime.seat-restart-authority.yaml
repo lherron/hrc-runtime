@@ -2,7 +2,7 @@ id: hrc-runtime.seat-restart-authority
 kind: invariant
 status: active
 owner_project: hrc-runtime
-scope: module policy, HRC restart outcomes, and client cutover for T-14486
+scope: module policy, HRC live restart outcomes, and exact reaped-session revival
 predicate: >
   The node-local seat-restart module owns caller policy and the handoff and
   recap prompts. HRC owns restart admission, the continuity fence, rotation,
@@ -25,7 +25,25 @@ predicate: >
   read-only reconcile never starts or rotates a seat. Launching a committed
   successor does not rotate it. ACP never exposes a call whose outcome it did
   not read to the installed phone as a success or a definite refusal.
-  An HRC crash inside a request gets no special handling.
+  An HRC crash inside a live restart request gets no special handling.
+  The separate reaped-session revival door binds a request and its immutable
+  action atomically to one successor of the exact latest local host and
+  generation, after checking terminal runtime evidence and the selected mode's
+  eligibility. Only the seat-restart module may act or retry for recap. The
+  binding preserves either the exact effective native continuation for
+  Continue or a fresh conversation for recap. HRC checks that selection under
+  owner serialization at the frozen startup preparation. A competing
+  in-place change invalidates the staged attempt if it wins that fence. An
+  existing runtime qualifies only when durable owner evidence links its
+  startup and frozen selection to the attempt and current owner evidence
+  establishes live interactive hrcpty literal input.
+  Eligibility and keyed reconciliation are read-only. Ordinary replay causes
+  no new startup or input. An explicit retry after a proved startup failure
+  can start only that still-valid successor. HRC retains the attempt across
+  daemon restart and reports unknown when durable evidence cannot establish
+  the outcome. Recap delivery evidence is independent of startup, and HRC
+  may send the stored recap on retry only if owner evidence proves the prior
+  submission could not land.
 authority: >
   Lance's 2026-11-24 restart policy, ACP gateway boundary, exclusion of armed
   intent persistence, his 2026-11-24 ruling that the doors answer with the
@@ -33,31 +51,43 @@ authority: >
   crash-recovery handling ("'An hrc crash' is not something we should be
   building thousands of workarounds for") in wrkq:T-14486. The build spec is
   r9. Daedalus's approval of r8 (EN-60829) is superseded where r8 exceeded r9.
+  Lance's mobile revival decision in wrkq:T-15339, approved in EN-71742, and
+  the HRC owner design in wrkq:T-15344 specification etag 3 govern the separate
+  reaped-session revival door.
 source:
   - wrkq:T-14486
   - wrkq:T-14488
   - wrkq:T-14489
   - wrkq:T-14491
   - wrkq:T-14496
+  - wrkq:T-15339
+  - wrkq:T-15344
   - architecture/records/invariants/hrc-runtime.self-restart-turn-boundary.yaml
   - architecture/records/invariants/hrc-runtime.mobile-exact-scope-provisioning.yaml
+  - architecture/records/invariants/hrc-runtime.continuation-history-resume.yaml
+  - architecture/records/invariants/hrc-runtime.aspd-prepared-execution-release.yaml
   - crates/hrc-native/src/server/lifecycle/self_restart.rs
   - crates/hrc-native/src/server/lifecycle/seat_restart.rs
   - crates/hrc-native/src/server/lifecycle/force_session.rs
   - crates/hrc-native/src/server/turns/context.rs
   - crates/hrc-native/src/server/turns/restart.rs
+  - crates/hrc-native/src/server/turns/resume.rs
   - crates/hrc-native/src/server/broker/attached.rs
   - crates/hrc-native/src/server/broker/broker.rs
   - crates/hrc-native/src/server/broker/start.rs
+  - crates/hrc-store/src/broker.rs
 required_tests:
   - just architecture-records
   - T-14486 r9 live mid-turn recap, seat projection, and module caller and attribution acceptance
   - T-14486 r9 isolated force replay, conflict, exact creation, launch recovery, read-only reconcile, and model preservation gates
   - T-14486 r9 live Loggia and mobile cutover and bare-door refusal acceptance
+  - T-15344 etag 3 exact predecessor and startup provenance, same-generation continuation bind and drop, desktop startup refusal, durable read-only reconciliation, and startup retry with separate recap delivery evidence
 last_verified: Pending implementation and rollout evidence.
 reopen_when: >
   Module or owner authority, turn-terminal identity, armed and executing
-  semantics, answer timing, replay, or the accepted restart scope changes.
+  semantics, answer timing, replay, the accepted restart scope, or revival
+  eligibility, conversation selection, startup provenance, retry, or delivery
+  semantics change.
 supersedes: []
 superseded_by: []
 design_review: >
