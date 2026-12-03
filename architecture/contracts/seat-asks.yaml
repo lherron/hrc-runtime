@@ -28,9 +28,13 @@ predicate: >
   use the record's own updatedAt CAS. No attention or generation fence
   is imposed on this register. HRC retains common annotation admission,
   the body cap, transaction fences and events unchanged, with no row
-  schema validation or body history. Scope is non-task seats opted in
-  by their controller. Workflow-specific fields belong in the workflow's
-  own annotations, not in this body.
+  schema validation or body history. Scope includes non-task seats opted in
+  by their controller. The verified thread-member exception also permits task
+  seats, role children and off-main lanes that qualify under C2 and ACP's
+  current owner-backed membership policy to publish genuine decisions owed to
+  Lance. Each uses its own exact scope and lane with the existing annotation
+  admission and updatedAt CAS. Workflow-specific fields belong in the
+  workflow's own annotations, not in this body.
   The prae seat asks get operation reads the owner, including updatedAt
   and updatedBy. create maps to a create-only annotation put, using the
   existing expect.updatedAt null fence; update maps to annotation put
@@ -46,7 +50,7 @@ predicate: >
   visibility; storage retention remains governed by
   hrc-runtime.seat-annotations, with no age-based storage deletion added.
   Declaring a typed node, HRC writer enforcement, text deduplication,
-  shared decision records, task-seat adoption and old-card migration
+  shared decision records, general task-seat adoption and old-card migration
   are outside this contract. The c2 backstop, receipts, hosts and
   card-contract revision 4 are governed by the consumer's c2.card-contract
   record and do not change HRC annotation admission.
@@ -74,6 +78,9 @@ authority: >
   admission, storage or operation-fence change is approved here.
   The 2026-11-02 praesidium-kernel r1.9 step 6 ruling governs the read-owner
   transfer and ops-only rusthrc provider (T-12360).
+  Daedalus approval EN-72075 of T-15354 specification etag 4 on 2026-12-03
+  adopts the thread-member scope exception from product ruling R-00991
+  (EN-71814 and implementation go EN-71857).
 source:
   - wrkq:T-12239
   - wrkc:EN-40695
@@ -85,6 +92,9 @@ source:
   - architecture/contracts/seat-annotations.yaml
   - crates/hrc-store/src/annotations.rs
   - wrkq:T-12360
+  - wrkq:T-15354
+  - wrkq:T-15350
+  - architecture/contracts/member-continuity-read.yaml
   - crates/hrc-domain/src/declarations.rs
   - crates/hrc-native/src/server/projection/kernel/mod.rs
 validation_scope: >
@@ -95,6 +105,8 @@ validation_scope: >
   This ruling adds no gate and does not accept implementation or deployment.
   T-12360 validates rusthrc read retirement and retained operator operations;
   Praesidium read parity and consumer mount cutover remain separately gated.
+  T-15354 and T-15350 own the coordinated installed fixture for an authenticated
+  member writer, exact-lane annotation CAS and the retained side-lane path.
 last_verified: >
   2026-11-02 design read of r1.2, the r1-to-r1.2 source delta, the
   existing annotation transaction and monotonic updatedAt, generic
@@ -107,6 +119,8 @@ last_verified: >
   ownership and CAS. No product acceptance is claimed for the clarification.
   2026-11-02 amendment read against praesidium-kernel r1.9 step 6 and
   T-12360; no implementation, installation or activation claim is added.
+  2026-12-03 thread-member amendment reviewed against exact-lane annotation
+  resolution and the existing CAS. Installed acceptance is pending.
 reopen_when: >
   Record key, row grammar or ownership, non-deletion or empty-state
   meaning, detector absence semantics, write fences, action meaning,

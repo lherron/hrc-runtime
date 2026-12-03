@@ -1,0 +1,83 @@
+id: hrc-runtime.member-continuity-read
+kind: contract
+status: active
+owner_project: hrc-runtime
+scope: exact HRC continuity discovery for task, scope role and workstream selectors
+predicate: >-
+  HrcClient.readMemberContinuities sends a read-only POST to
+  /v1/sessions/member-continuities/read. HRC core exports
+  ReadMemberContinuitiesRequest, ReadMemberContinuitiesResponse,
+  MemberContinuityItem and MemberContinuityPeerStatus. hrc-sdk re-exports them.
+  The request admits 1–200 selector entries before deduplication across tasks,
+  roleChildrenOf and workstreamIds. The page limit is an integer from 1 to 200
+  and defaults to 50. Nodes default to all and can be all, local or a
+  comma-separated set of configured node IDs.
+
+  Task selectors match the parsed canonical project slug and the complete
+  task token, including the named-subtask suffix. An unqualified role base
+  matches itself and immediate children with the same parsed agent, project
+  and task. A role-qualified base matches itself. A supplied lane restricts
+  the selection to that exact lane. Workstream selectors match the exact
+  workstreamId on a lane whose current work kind is workstream. HRC unions
+  those results by exact scope/lane. WRKQ supplies task relationships.
+  C2 and ACP apply membership policy.
+
+  Only a materialized current continuity and host qualify, including a
+  stopped lane without a live runtime. The response contains items, complete,
+  peerStatus and optional nextCursor. Each item carries the canonical
+  scopeRef, laneRef and sessionRef, actual owner nodeId, stored identity,
+  current hostSessionId and generation, work and workEtag. The existing exact
+  scope/lane lookup must select that same host. A matching legacy-only or
+  colliding legacy key that the canonical lookup cannot select yields
+  legacy_lane_unsupported. A separately addressable bare row can qualify.
+  Canonical discovery neither aliases nor writes legacy continuities.
+
+  The exact read's authority rules under hrc-runtime.federated-session-read
+  also govern discovery. A confirmed foreign shadow is ineligible. A matching
+  candidate whose exact read would refuse session_home_unknown or
+  session_home_pending yields session_home_unresolved. Either coverage issue
+  makes the responding owner incomplete while verified sibling rows remain
+  eligible. The authenticated peer route executes on the receiving node
+  without another discovery hop. The read grants no send authority and makes
+  no placement, continuity, lifecycle or work mutation, ASP call or wake.
+
+  Pages use bounded local queries with stable scope/lane key order. The opaque
+  cursor binds normalized selectors and the selected node set and tracks
+  positions per owner. Positions advance across consumed candidates,
+  including examined omissions, without skipping eligible unreturned items.
+  A failed owner retains its position when another owner supplies progress.
+  Only a responding owner with remaining candidates can sustain a cursor.
+  Coverage is reported in peerStatus with checkedAt, optional detail and
+  state healthy, invalid-response, refused, unreachable, unsupported or
+  incomplete. Unsupported means the owner lacks the endpoint. Incomplete
+  includes the observed coverageIssues set. A page is complete when every
+  selected owner answers adequately and reports no unverified matching
+  candidate. The walk ends when nextCursor is absent. Trustworthy absence
+  requires every page in every selector batch to be complete. A final
+  incomplete page can have no nextCursor.
+  Renewing coverage starts a new walk. Each page observes current owner
+  state. Actions recheck the exact owner continuity before claiming or sending.
+authority: >-
+  Daedalus approval EN-72075 of wrkq:T-15354 specification etag 4 on 2026-12-03,
+  resubmitted in EN-72070. T-14440 C-39266 governs legacy exact-lane access.
+source:
+  - wrkq:T-15354
+  - wrkq:T-14440
+  - architecture/records/invariants/hrc-runtime.federated-session-read.yaml
+  - architecture/records/invariants/hrc-runtime.session-identity-metadata.yaml
+  - crates/hrc-native/src/server/placement/federation/routing.rs
+  - crates/hrc-native/src/server/projection/sessions.rs
+  - crates/hrc-store/src/seat_work.rs
+  - packages/hrc-core/src/session-read-contracts.ts
+validation_scope: >-
+  T-15354 owns the marked exact-selector, stopped-lane, legacy-key and
+  exact-host parity cases, bounded per-owner pagination, coverage under an
+  unavailable or older peer and under unresolved authority on a responding
+  peer, and native, SDK and installed owner acceptance.
+last_verified: >-
+  2026-12-03 specification etag 4 reviewed against native scope/lane parsing,
+  the store's current host lookup, exact-read authority, peer dispatch and
+  SDK conventions. Implementation and installed acceptance are pending.
+reopen_when: >-
+  Selector meaning, exact-host parity, authority, legacy-lane eligibility, peer
+  routing, pagination or coverage semantics change.
