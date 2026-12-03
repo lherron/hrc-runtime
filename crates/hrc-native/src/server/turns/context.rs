@@ -441,7 +441,7 @@ fn rotation_lane(db: &rusqlite::Connection, session: &Value) -> Result<String, A
 }
 
 /// POST /v1/sessions/drop-continuation (handleDropContinuation, dropSessionContinuation)
-pub fn drop_continuation(server: &Shared, body: Value) -> Result<Response, ApiError> {
+pub async fn drop_continuation(server: &Shared, body: Value) -> Result<Response, ApiError> {
     if !body.is_object() && !body.is_array() {
         return Err(ApiError::bad(
             "request body must be an object",
@@ -469,6 +469,11 @@ pub fn drop_continuation(server: &Shared, body: Value) -> Result<Response, ApiEr
             ));
         }
     };
+    let session = server
+        .read()?
+        .session(&host)?
+        .ok_or_else(|| ApiError::missing_host(&host))?;
+    let _seat = super::broker::session_gate(server, &session).await;
     let (dropped, previous) = server.write(|db| -> Result<_, ApiError> {
         let row = db
             .sqlite

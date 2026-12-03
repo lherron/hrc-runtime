@@ -324,3 +324,22 @@ CREATE TRIGGER session_index_hrc_event_insert
     )?;
     Ok(())
 }
+
+pub(super) fn m0142_session_revivals(db: &Connection) -> anyhow::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE session_revivals (
+            request_id TEXT PRIMARY KEY,
+            request_json TEXT NOT NULL,
+            successor_host_session_id TEXT NOT NULL UNIQUE,
+            intent_json TEXT NOT NULL,
+            continuation_json TEXT NOT NULL,
+            outcome TEXT NOT NULL CHECK (outcome IN ('unknown','start_retry','refused','started')),
+            operation_id TEXT,
+            code TEXT,
+            message TEXT,
+            first_turn_json TEXT,
+            start_revision INTEGER NOT NULL DEFAULT 0
+        ) STRICT;",
+    )?;
+    Ok(())
+}

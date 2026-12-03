@@ -6255,6 +6255,54 @@
     },
     {
       "package": "hrc-sdk",
+      "symbol": "SessionRevivalEligibility",
+      "kind": "type",
+      "file": "packages/hrc-sdk/src/types.ts",
+      "hash": "hrc-sdk|SessionRevivalEligibility|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "SessionRevivalFence",
+      "kind": "type",
+      "file": "packages/hrc-sdk/src/types.ts",
+      "hash": "hrc-sdk|SessionRevivalFence|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "SessionRevivalIdentity",
+      "kind": "type",
+      "file": "packages/hrc-sdk/src/types.ts",
+      "hash": "hrc-sdk|SessionRevivalIdentity|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "SessionRevivalReceipt",
+      "kind": "type",
+      "file": "packages/hrc-sdk/src/types.ts",
+      "hash": "hrc-sdk|SessionRevivalReceipt|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "SessionRevivalRequest",
+      "kind": "type",
+      "file": "packages/hrc-sdk/src/types.ts",
+      "hash": "hrc-sdk|SessionRevivalRequest|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "SessionRevivalRequestSelector",
+      "kind": "type",
+      "file": "packages/hrc-sdk/src/types.ts",
+      "hash": "hrc-sdk|SessionRevivalRequestSelector|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
       "symbol": "SessionTitleRecord",
       "kind": "type",
       "file": "packages/hrc-sdk/src/types.ts",

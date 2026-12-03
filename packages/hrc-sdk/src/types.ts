@@ -82,6 +82,60 @@ export type TranscriptIndexRebuildResponse = {
   index: TranscriptIndexStats
 }
 
+export type SessionRevivalFence = {
+  hostSessionId: string
+  expectedGeneration: number
+}
+
+export type SessionRevivalRequestSelector = SessionRevivalFence & { requestId: string }
+
+export type SessionRevivalIdentity = {
+  scopeRef: string
+  laneRef: string
+  sessionRef: string
+  hostSessionId: string
+  generation: number
+  nodeId: string
+  runtimeId?: string
+}
+
+export type SessionRevivalEligibility = {
+  state: 'reaped' | 'stale' | 'unavailable'
+  canContinue: boolean
+  canRecap: boolean
+  currentSession?: SessionRevivalIdentity
+  transcriptRuntimeId?: string
+  reason?: string
+  continueReason?: string
+  recapReason?: string
+}
+
+export type SessionRevivalRequest = SessionRevivalRequestSelector &
+  (
+    | { mode: 'continue'; retryStart?: true }
+    | { mode: 'recap'; retryStart: true }
+    | {
+        mode: 'recap'
+        retryStart?: never
+        transcriptRuntimeId: string
+        firstTurn: string
+        onBehalfOf: string | Record<string, unknown>
+      }
+  )
+
+export type SessionRevivalReceipt = {
+  requestId: string
+  mode: SessionRevivalRequest['mode']
+  outcome: 'started' | 'start_retry' | 'unknown' | 'refused'
+  session?: SessionRevivalIdentity
+  currentSession?: SessionRevivalIdentity
+  firstTurn?:
+    | { delivered: true; via?: string; runId?: string; submissionId?: string; runtimeId?: string }
+    | { delivered: false; reason: string }
+  code?: string
+  message?: string
+}
+
 // Re-export shared wire DTOs from hrc-core (R-3 deduplication)
 export type {
   AttachRuntimeRequest,

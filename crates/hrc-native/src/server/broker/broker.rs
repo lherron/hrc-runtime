@@ -143,7 +143,11 @@ async fn wait_attached_client(lease: &Value) -> Result<()> {
     bail!("tmux target has no attached client: {session}")
 }
 /// normalizeDispatchIntent / compile: freeze and read back the committed preparation.
-async fn prepare_dispatch(server: &Shared, birth: &Birth<'_>) -> Result<(Value, Value), ApiError> {
+async fn prepare_dispatch(
+    server: &Shared,
+    birth: &Birth<'_>,
+    revival: Option<(&str, &Value)>,
+) -> Result<(Value, Value), ApiError> {
     let session = &birth.session;
     let intent = birth.intent.clone();
     let requested_tools = compile::requested_tools(&intent)?.map(str::to_owned);
@@ -300,8 +304,20 @@ async fn prepare_dispatch(server: &Shared, birth: &Birth<'_>) -> Result<(Value, 
     // ASP's process spec is the final launch cwd. Refuse before even committing
     // the preparation: launch, leases, start graph and watch all follow it.
     compile::require_cwd(string(&spec["process"], "cwd")?, &host, scope)?;
-    let record = preparation(&prepared, &stored, &server.runtime, idempotency)?;
-    server.write(|db| -> Result<()> {
+    let mut record = preparation(&prepared, &stored, &server.runtime, idempotency)?;
+    if let Some((key, seed)) = revival {
+        check_revival_plan(&record, seed)?;
+        record["revivalRequestId"] = key.into();
+    }
+    server.write(|db| -> Result<(), ApiError> {
+        if let Some((_, expected)) = revival {
+            let current = db
+                .session(&host)?
+                .ok_or_else(|| ApiError::missing_host(&host))?;
+            if crate::server::revival::effective_seed(&db.sqlite, &current)? != *expected {
+                return Err(crate::server::revival::successor_changed());
+            }
+        }
         db.prepare_broker(&record)?;
         // Both the initial compile and the unpinned retry carry profile
         // metadata here. Replace only the launch layer; the store retains
@@ -323,7 +339,43 @@ async fn prepare_dispatch(server: &Shared, birth: &Birth<'_>) -> Result<(Value, 
     let record = server
         .read()?
         .broker_preparation(string(&identity, "operationId")?)?;
+    if let Some((_, seed)) = revival {
+        check_revival_plan(&record, seed)?;
+    }
     Ok((identity, record))
+}
+
+fn check_revival_plan(record: &Value, seed: &Value) -> Result<(), ApiError> {
+    let execution = &record["admission"]["execution"];
+    let spec = &execution["dispatchRequest"]["startRequest"]["spec"];
+    if execution["hosting"]["terminalHost"] != "hrcpty"
+        || spec["interaction"]["mode"] != "interactive"
+    {
+        return Err(ApiError::domain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported_launch_target",
+            "ASP did not resolve an interactive hrcpty launch",
+            None,
+        ));
+    }
+    let frozen = &spec["continuation"];
+    let family = |value: &Value| {
+        value["provider"]
+            .as_str()
+            .and_then(compile::provider_family)
+    };
+    let exact = if seed.is_null() {
+        frozen.is_null()
+    } else {
+        family(frozen).is_some()
+            && family(frozen) == family(seed)
+            && frozen["key"] == seed["key"]
+            && frozen["kind"] == seed["kind"]
+    };
+    if !exact {
+        return Err(crate::server::revival::successor_changed());
+    }
+    Ok(())
 }
 
 async fn start_invocation(
@@ -365,6 +417,25 @@ async fn start_invocation(
 }
 
 pub async fn birth(server: &Shared, birth: Birth<'_>) -> Result<Value, ApiError> {
+    birth_impl(server, birth, None).await
+}
+
+/// Revival already holds the continuity gate and refuses an unrelated live
+/// runtime. Pass its expected seed to the same preparation and hosting path.
+pub async fn birth_revival(
+    server: &Shared,
+    birth: Birth<'_>,
+    key: &str,
+    seed: &Value,
+) -> Result<Value, ApiError> {
+    birth_impl(server, birth, Some((key, seed))).await
+}
+
+async fn birth_impl(
+    server: &Shared,
+    birth: Birth<'_>,
+    revival: Option<(&str, &Value)>,
+) -> Result<Value, ApiError> {
     // assertParticipantAddressNotSubstituted: delivery routes a participant
     // into its own runtime before any birth; this backstop is for any caller
     // that reaches a birth with one anyway.
@@ -379,7 +450,7 @@ pub async fn birth(server: &Shared, birth: Birth<'_>) -> Result<Value, ApiError>
     use crate::server::turns::startup_timing;
     startup_timing::field("brokerPath", "birth");
     let prepare = startup_timing::phase("brokerPrepareMs");
-    let (identity, record) = prepare_dispatch(server, &birth).await?;
+    let (identity, record) = prepare_dispatch(server, &birth, revival).await?;
     drop(prepare);
     if let Some(runtime) = identity["runtimeId"].as_str() {
         startup_timing::field("runtimeId", runtime);
@@ -480,17 +551,27 @@ pub async fn birth(server: &Shared, birth: Birth<'_>) -> Result<Value, ApiError>
         Err(error) => return Err(failed_start(server, &record, &attempt, error).await),
     };
     let execution = &record["admission"]["execution"];
+    // An argv-carried prompt has no initialInput: the broker names that turn
+    // only when it observes it, after the binding (waitForLaunchCarriedSubmissionIdentity).
+    let mut submission = execution["dispatchRequest"]["startRequest"]["initialInput"]["inputId"]
+        .as_str()
+        .map(str::to_owned);
+    if let Some((key, _)) = revival {
+        verify_revival_start(
+            server,
+            key,
+            &identity,
+            &allocation,
+            run.zip(submission.as_deref()),
+        )
+        .await?;
+    }
     let snapshot = client
         .request(
             "invocation.snapshot",
             json!({"invocationId":identity["invocationId"]}),
         )
         .await?;
-    // An argv-carried prompt has no initialInput: the broker names that turn
-    // only when it observes it, after the binding (waitForLaunchCarriedSubmissionIdentity).
-    let mut submission = execution["dispatchRequest"]["startRequest"]["initialInput"]["inputId"]
-        .as_str()
-        .map(str::to_owned);
     server.write(|db| {
         db.finish_broker_start(
             &record,
@@ -556,6 +637,37 @@ pub async fn birth(server: &Shared, birth: Birth<'_>) -> Result<Value, ApiError>
         .unwrap()
         .extend(rest.as_object().unwrap().clone());
     Ok(response)
+}
+
+/// Confirm the exact supervisor before recording a revival runtime as live.
+async fn verify_revival_start(
+    server: &Shared,
+    key: &str,
+    identity: &Value,
+    allocation: &Value,
+    submission: Option<(&str, &str)>,
+) -> Result<(), ApiError> {
+    if let Some((run_id, submission_id)) = submission {
+        crate::server::revival::accepted(server, key, run_id, submission_id)?;
+    }
+    let supervisor = &allocation["hrcpty"];
+    let socket = string(supervisor, "socketPath")?;
+    let rt = crate::server::projection::db::runtime(
+        &server.read()?.sqlite,
+        string(identity, "runtimeId")?,
+    )?
+    .context("revival runtime missing after invocation.start")?;
+    let status = super::lease::hrcpty_status(Path::new(socket), supervisor["pid"].as_i64()).await;
+    if super::lease::hrcpty_dead_reason(&rt, status.as_ref()).is_some() {
+        // The invocation accepted above may have delivered its prompt.
+        return Err(ApiError::domain(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "runtime_unavailable",
+            "revival supervisor did not confirm a live interactive runtime",
+            None,
+        ));
+    }
+    Ok(())
 }
 
 /// waitForLaunchCarriedSubmissionIdentity: the projected runs.broker_submission_id

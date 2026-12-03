@@ -61,6 +61,8 @@ const EXACT: &[(&str, &str)] = &[
     ("POST", "/v1/seats/restart"),
     ("POST", "/v1/clear-context"),
     ("POST", "/v1/sessions/restart"),
+    ("GET", super::revival::ROUTE),
+    ("POST", super::revival::ROUTE),
     ("POST", "/v1/sessions/drop-continuation"),
     ("POST", "/v1/sessions/resume-continuation"),
     ("GET", "/v1/runtime-diagnostics"),

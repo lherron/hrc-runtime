@@ -125,6 +125,8 @@ mod preview;
 mod restart;
 #[path = "server/turns/resume.rs"]
 mod resume;
+#[path = "server/turns/revival.rs"]
+mod revival;
 #[path = "server/turns/submissions.rs"]
 mod submissions;
 #[path = "server/turns/turns/mod.rs"]
@@ -663,6 +665,13 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
             Ok(value) => sweeps::handle_sweep_zombies(server, value).await,
             Err(e) => Err(e),
         }
+    } else if method == Method::GET && uri.path() == revival::ROUTE {
+        revival::get(server, &query)
+    } else if method == Method::POST && uri.path() == revival::ROUTE {
+        match parse_body(&body) {
+            Ok(value) => revival::post(server, &headers, value).await,
+            Err(e) => Err(e),
+        }
     } else if method == Method::POST && uri.path() == "/v1/sessions/resume-continuation" {
         match parse_body(&body) {
             Ok(value) => resume::handle(server, value).await,
@@ -675,7 +684,7 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         }
     } else if method == Method::POST && uri.path() == "/v1/sessions/drop-continuation" {
         match parse_body(&body) {
-            Ok(value) => context::drop_continuation(server, value),
+            Ok(value) => context::drop_continuation(server, value).await,
             Err(e) => Err(e),
         }
     } else if method == Method::POST && uri.path() == "/v1/clear-context" {
@@ -857,6 +866,7 @@ fn implemented(method: &Method, path: &str) -> bool {
                 "/v1/streams/open",
                 "/v1/capture",
                 "/v1/targets/by-session-ref",
+                revival::ROUTE,
                 "/v1/targets",
                 "/v1/runtimes/live-refs",
                 "/v1/placement/bindings",
@@ -892,6 +902,7 @@ fn implemented(method: &Method, path: &str) -> bool {
                 "/v1/runs/resume-attached",
                 "/v1/clear-context",
                 "/v1/sessions/drop-continuation",
+                revival::ROUTE,
                 "/v1/sessions/restart",
                 "/v1/sessions/resume-continuation",
                 "/v1/runs/sweep-zombies",

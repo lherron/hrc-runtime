@@ -248,6 +248,21 @@ pub(super) fn mint(
     continuation: Option<&Value>,
     event: Value,
 ) -> Result<String, ApiError> {
+    let tx = db.unchecked_transaction().map_err(anyhow::Error::from)?;
+    let host = mint_in(&tx, prior, generation, intent, continuation, event)?;
+    tx.commit().map_err(anyhow::Error::from)?;
+    Ok(host)
+}
+
+/// Mint into the caller's transaction when a second record owns the successor.
+pub(super) fn mint_in(
+    tx: &rusqlite::Transaction<'_>,
+    prior: &Value,
+    generation: i64,
+    intent: Option<&Value>,
+    continuation: Option<&Value>,
+    event: Value,
+) -> Result<String, ApiError> {
     let host = format!("hsid-{}", Uuid::new_v4());
     let now = hrc_store::timestamp();
     let scope = prior["scopeRef"].as_str().unwrap_or("");
@@ -259,7 +274,6 @@ pub(super) fn mint(
             .cloned()
             .map(omit_selection)
     });
-    let tx = db.unchecked_transaction().map_err(anyhow::Error::from)?;
     tx.execute(
         "UPDATE sessions SET status='archived', updated_at=? WHERE host_session_id=?",
         params![now, prior["hostSessionId"].as_str()],
@@ -292,8 +306,7 @@ pub(super) fn mint(
         generation,
         ..Default::default()
     };
-    events::append(&tx, "session.created", &ev, &event)?;
-    tx.commit().map_err(anyhow::Error::from)?;
+    events::append(tx, "session.created", &ev, &event)?;
     Ok(host)
 }
 
@@ -437,6 +450,7 @@ pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> 
             .and_then(|i| i.get("provision").cloned()),
     };
     let host = with_summon_authority(server, summon, || async {
+        let _seat = super::broker::seat_gate(server, &scope, &lane).await;
         let raced = runtime_views::find_target_session(server, &session_ref(&scope, &lane))?
             .filter(|r| r["hostSessionId"] != prior_host.as_str());
         let historical = raced.as_ref().is_some_and(|c| c.get("continuation").is_some_and(|k| !k.is_null() && !same_continuation(k, &required)));
@@ -446,6 +460,13 @@ pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> 
             assert_reserved_address_allows_birth(server, &scope, &lane, "resume").await?;
         }
         server.write(|db| {
+            if let Some(rt) = live_runtime(&db.sqlite, &prior_host)? {
+                return Err(live_conflict(
+                    format!("cannot resume \"{raw}\": its runtime is still live"),
+                    json!({"sessionRef":raw,"hostSessionId":prior_host}),
+                    rt,
+                ));
+            }
             match raced {
                 Some(current) if historical => {
                     let current_host = current["hostSessionId"].as_str().unwrap_or("").to_owned();

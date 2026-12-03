@@ -82,6 +82,11 @@ pub const FORWARD: &[Forward] = &[
         rebuild: false,
         apply: forward::m0141_session_index_ignores_release_activity,
     },
+    Forward {
+        id: "0142_session_revivals",
+        rebuild: false,
+        apply: forward::m0142_session_revivals,
+    },
 ];
 
 /// Who moved the store, recorded in the `store.migrated` row of an upgrade.

@@ -26,6 +26,14 @@ impl Store {
         let mut stored = record.clone();
         Self::externalize_payloads(&tx, s(id, "runtimeId")?, &mut stored)?;
         tx.execute("INSERT INTO runtime_operations(operation_id,runtime_id,run_id,host_session_id,generation,operation_kind,controller,compile_id,plan_hash,selected_profile_id,selected_profile_hash,startup_method,turn_delivery,status,route_decision_json,preparation_json,created_at,updated_at) VALUES (?,?,?,?,?,'broker_invocation','harness-broker',?,?,?,?,'broker.startInvocationFromRequest','invocation.input','prepared',?,?,?,?)",params![s(id,"operationId")?,s(id,"runtimeId")?,id["runId"].as_str(),s(id,"hostSessionId")?,id["generation"].as_i64(),s(plan,"compileId")?,s(plan,"planHash")?,s(&execution["profile"],"profileId")?,s(&execution["profile"],"profileHash")?,record["dispatch"]["routeDecision"].to_string(),stored.to_string(),now,now])?;
+        if let Some(key) = record["revivalRequestId"].as_str() {
+            let bound = tx.execute(
+                "UPDATE session_revivals SET operation_id=? WHERE request_id=? AND successor_host_session_id=?
+                 AND outcome='unknown' AND operation_id IS NULL",
+                params![s(id, "operationId")?, key, s(id, "hostSessionId")?],
+            )?;
+            ensure!(bound == 1, "revival preparation has no active binding");
+        }
         tx.commit()?;
         Ok(())
     }

@@ -41,7 +41,7 @@ pub fn continuation_ref(session: &Value, reuse_disabled: bool) -> Option<Value> 
 }
 
 /// The continuation provider family, in continuation_ref's vocabulary.
-fn provider_family(provider: &str) -> Option<&'static str> {
+pub(super) fn provider_family(provider: &str) -> Option<&'static str> {
     match provider {
         "anthropic" => Some("anthropic"),
         "openai" | "codex" | "openai-codex" => Some("openai"),

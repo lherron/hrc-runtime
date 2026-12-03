@@ -97,6 +97,11 @@ import type {
   SessionPageRequest,
   SessionPageResponse,
   SessionProjectionResult,
+  SessionRevivalEligibility,
+  SessionRevivalFence,
+  SessionRevivalReceipt,
+  SessionRevivalRequest,
+  SessionRevivalRequestSelector,
   StartRuntimeRequest,
   StartRuntimeResponse,
   SteerSubmissionRequest,
@@ -560,6 +565,33 @@ export class HrcClientRuntimeMethods extends HrcClientTransport {
     request: ResumeContinuationRequest
   ): Promise<ResumeContinuationResponse> {
     return this.postJson<ResumeContinuationResponse>('/v1/sessions/resume-continuation', request)
+  }
+
+  async getSessionRevivalEligibility(
+    request: SessionRevivalFence
+  ): Promise<SessionRevivalEligibility> {
+    return this.getJson<SessionRevivalEligibility>(
+      buildPath('/v1/sessions/revival', {
+        hostSessionId: request.hostSessionId,
+        expectedGeneration: request.expectedGeneration,
+      })
+    )
+  }
+
+  async getSessionRevivalRequest(
+    request: SessionRevivalRequestSelector
+  ): Promise<SessionRevivalReceipt> {
+    return this.getJson<SessionRevivalReceipt>(
+      buildPath('/v1/sessions/revival', {
+        hostSessionId: request.hostSessionId,
+        expectedGeneration: request.expectedGeneration,
+        requestId: request.requestId,
+      })
+    )
+  }
+
+  async reviveSession(request: SessionRevivalRequest): Promise<SessionRevivalReceipt> {
+    return this.postJson<SessionRevivalReceipt>('/v1/sessions/revival', request)
   }
 
   async sendInFlightInput(request: SendInFlightInputRequest): Promise<SendInFlightInputResponse> {
