@@ -19,7 +19,7 @@ use axum::{
 use hrc_store::timestamp;
 use serde_json::{Map, Value, json};
 
-pub const ROUTE_KEYS: [&str; 30] = [
+pub const ROUTE_KEYS: [&str; 31] = [
     "GET /v1/federation/health",
     "POST /v1/runtimes/read",
     "GET /v1/sessions/work",
@@ -33,6 +33,7 @@ pub const ROUTE_KEYS: [&str; 30] = [
     "GET /v1/sessions",
     "GET /v1/sessions/get",
     "GET /v1/sessions/page",
+    "POST /v1/sessions/member-continuities/read",
     "GET /v1/sessions/facets",
     "POST /v1/sessions/resolve",
     "GET /v1/events/tail",
@@ -316,6 +317,11 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
         (m, p) if crate::server::sessions::is_annotation_route(m, p) => {
             Ok(local(server, method, uri, &headers, Body::from(body)).await)
         }
+        ("POST", crate::server::member_continuities::ROUTE) => Ok(
+            crate::server::member_continuities::peer_handle(server, &body)
+                .await
+                .unwrap_or_else(IntoResponse::into_response),
+        ),
         ("GET", "/v1/sessions/page" | "/v1/sessions/facets") => {
             Ok(local(server, method, local_nodes(&uri), &headers, Body::empty()).await)
         }
@@ -606,7 +612,7 @@ mod tests {
 
     #[test]
     fn allowlist_names_the_session_writes_once() {
-        assert_eq!(ROUTE_KEYS.len(), 30);
+        assert_eq!(ROUTE_KEYS.len(), 31);
         assert_eq!(
             ROUTE_KEYS.iter().collect::<HashSet<_>>().len(),
             ROUTE_KEYS.len()
@@ -614,6 +620,7 @@ mod tests {
         assert!(!ROUTE_KEYS.contains(&"POST /v1/sessions/read"));
         for key in [
             "POST /v1/runtimes/read",
+            "POST /v1/sessions/member-continuities/read",
             "GET /v1/sessions",
             "GET /v1/sessions/metadata",
             "PATCH /v1/sessions/metadata",

@@ -29,7 +29,7 @@ A seat's open questions for its human are **one seat-scoped HRC record**, `hrc.a
 | D4 | **The seat writes under its own CAS only:** `--expect-updated-at <prev>`. No attention fence, no generation fence, no touch primitive. | The record is about the seat, not a turn; a generation fence would re-create the rotation defect. |
 | D5 | **Rows carry no workflow fields.** `review` and `sent` are generic (any reviewer, any deliverer, each named in the sub-object). Workflow-specific data goes in that workflow's own annotation keyed by row id, never in this record. | A phone that knows nothing about Vesta or c2 renders the row completely. |
 | D6 | **Typed kernel node later.** v1 projects as a generic `hrc.annotation` (`where {ns: hrc, kind: asks}`); a declared `hrc.asks` node with fields and hints is an additive upgrade. | No consumer needs declared fields yet; declaring them now freezes the row shape before two clients have rendered it. |
-| D7 | **Scope: non-task seats of agents opted in by their controller.** Task seats carry no record (their human is their dispatcher, who reads the task room). | Matches T-12239's scope; widening is a separate ruling. |
+| D7 | **Scope includes opted-in non-task seats and verified thread member seats.** A member task seat, role child or side lane may record a genuine decision owed to Lance at its own scope and lane. | T-15354 adopts the exception under C2 and ACP’s membership policy. Existing annotation admission and updatedAt CAS apply. [Seat asks contract](../../architecture/contracts/seat-asks.yaml) |
 
 ## 3. Record
 
@@ -96,7 +96,7 @@ In the Praesidium data taxonomy (`diagrams/taxonomy.arris-board.json`) this reco
 
 ## 7. Explicitly unsupported
 
-Seat-initiated delete of the record (D-F1: the record persists, empty, until HRC retires it with the seat); HRC-side writer authority or per-kind admission; a touch primitive or attention/generation fence on this record; a declared node type in this revision; body history; dedupe of rows by text; a shared decision record or auto-answering a new row from an old ruling; rows on task seats; HRC reading or validating rows; inferring questions from conversation text (the backstop is a nudge to the seat, never a writer); migration of existing `c2.card` rows (they drain under c2's prune).
+Seat-initiated delete of the record (D-F1: the record persists, empty, until HRC retires it with the seat); HRC-side writer authority or per-kind admission; a touch primitive or attention/generation fence on this record; a declared node type in this revision; body history; dedupe of rows by text; a shared decision record or auto-answering a new row from an old ruling; general task-seat adoption outside D7’s thread-member exception; HRC reading or validating rows; inferring questions from conversation text (the backstop is a nudge to the seat, never a writer); migration of existing `c2.card` rows (they drain under c2's prune).
 
 ## 8. Acceptance (HRC side; the product claims are T-12239's five gates)
 

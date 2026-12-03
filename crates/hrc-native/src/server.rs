@@ -17,6 +17,8 @@ mod front;
 mod hosting;
 #[path = "server/front/index.rs"]
 mod index;
+#[path = "server/projection/member_continuities.rs"]
+mod member_continuities;
 #[path = "server/front/proxy.rs"]
 mod proxy;
 #[path = "server/front/release.rs"]
@@ -531,6 +533,8 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         && matches!(uri.path(), "/v1/sessions/page" | "/v1/sessions/facets")
     {
         index::handle(server, uri.path(), &query, local_only).await
+    } else if method == Method::POST && uri.path() == member_continuities::ROUTE {
+        member_continuities::handle(server, &body).await
     } else if method == Method::GET && uri.path() == "/v1/runtime-diagnostics" {
         diagnostics::handle(server, &query)
     } else if method == Method::GET && uri.path() == "/v1/doctor" {
@@ -840,6 +844,7 @@ fn implemented(method: &Method, path: &str) -> bool {
                 "/v1/presentation/seats/read",
                 "/v1/runtimes/read",
                 "/v1/sessions/read",
+                member_continuities::ROUTE,
                 "/v1/internal/mail/hint-decision",
                 "/v1/internal/mail/stop-decision",
                 "/v1/events/append",

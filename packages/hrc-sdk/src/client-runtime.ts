@@ -78,6 +78,8 @@ import type {
   PrepareAttachedRunResponse,
   PruneRuntimesRequest,
   PruneRuntimesResponse,
+  ReadMemberContinuitiesRequest,
+  ReadMemberContinuitiesResponse,
   ReconcileActiveRunsRequest,
   ReconcileActiveRunsResponse,
   ResolveSessionRequest,
@@ -320,6 +322,15 @@ export class HrcClientRuntimeMethods extends HrcClientTransport {
         ? { withheld: readHeader('X-Hrc-Session-Withheld') as number }
         : {}),
     }
+  }
+
+  async readMemberContinuities(
+    request: ReadMemberContinuitiesRequest
+  ): Promise<ReadMemberContinuitiesResponse> {
+    return this.postJson<ReadMemberContinuitiesResponse>(
+      '/v1/sessions/member-continuities/read',
+      request
+    )
   }
 
   async listSessionsPage(request: SessionPageRequest = {}): Promise<SessionPageResponse> {

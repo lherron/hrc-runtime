@@ -23,6 +23,7 @@ availability is discovered from health capabilities and route presence.
 | `POST` | `/v1/federation/exact-start` | Provision one exact scope on its authoritative home. |
 | `GET` | `/v1/sessions/page` | Read a bounded node-local session page. |
 | `GET` | `/v1/sessions/facets` | Read node-local session facets. |
+| `POST` | `/v1/sessions/member-continuities/read` | Read one node’s bounded member continuity page for an authenticated requesting owner. |
 | `GET` | `/v1/sessions` | List session generations in ascending order using the existing filters and response shape. The Unix socket routes a nonblank `scopeRef` to its home and forwards the original query. Unscoped requests and requests with literal `localOnly=true` on the Unix socket read local rows. Peers refuse literal `localOnly=true` with `403 local_only_forbidden`. Home-routing failures use the same errors as `/v1/runs`. |
 | `GET` | `/v1/sessions/get` | Read home-node continuity, identity, facts and metadata; literal `localOnly=true` refuses `403 local_only_forbidden` on peers. |
 | `GET` / `PUT` | `/v1/sessions/work` | Read or write the session's work link on the continuity home. |
@@ -62,6 +63,39 @@ cursor-authoritative read.
 The old federation message accept routes are deleted. Cross-node agent talk is
 carried by the shared wrkq ledger; the peer surface retains placement, birth,
 summon, locate, session projection, and collective-history responsibilities.
+
+## Exact member continuity discovery
+
+`HrcClient.readMemberContinuities(request)` calls
+`POST /v1/sessions/member-continuities/read` on the Unix control socket. Supply
+1–200 total selectors across `tasks`, `roleChildrenOf`, and `workstreamIds`.
+Task selectors use the canonical project slug and full task token, including a
+dotted subtask suffix. Role selectors match the base scope and its immediate
+roles. A role-qualified selector matches its own scope. Supply `laneRef` for
+one lane or omit it to include all matching lanes. A workstream selector
+matches the exact workstream ID attached to that lane's current work. Each
+matching owner scope and lane appears once, including stopped lanes with a
+persisted current host.
+
+`nodes` defaults to `all` and also accepts `local` or a comma-separated set
+of configured node IDs. `limit` defaults to 50 and accepts integers from 1
+through 200. Use the returned `nextCursor` byte-for-byte with the same
+normalized selectors and node set. Each page reflects current owner state.
+A peer receives a bounded request for its own ledger and cannot forward
+discovery to another peer.
+
+A page is `complete` when all selected owners answer with adequate coverage.
+An older peer is `unsupported`. A responding owner may return verified rows
+and report `incomplete` with `legacy_lane_unsupported` for a matching legacy
+key outside exact lookup or `session_home_unresolved` when exact authority is
+unknown or pending. A positively resolved foreign shadow is excluded. The walk
+ends when `nextCursor` is absent, even if the last page is incomplete. Carry
+coverage across every page and selector batch before treating absence as
+confirmed. Start a fresh walk to refresh coverage.
+
+Recheck the exact owner, scope and lane before using its host or work fence
+for an action. Reachability for discovery provides no delivery authority or
+transport. See the [member continuity contract](../architecture/contracts/member-continuity-read.yaml).
 
 ## Placement contract
 

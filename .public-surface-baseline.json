@@ -5799,6 +5799,22 @@
     },
     {
       "package": "hrc-sdk",
+      "symbol": "MemberContinuityItem",
+      "kind": "type",
+      "file": "packages/hrc-sdk/src/types.ts",
+      "hash": "hrc-sdk|MemberContinuityItem|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "MemberContinuityPeerStatus",
+      "kind": "type",
+      "file": "packages/hrc-sdk/src/types.ts",
+      "hash": "hrc-sdk|MemberContinuityPeerStatus|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
       "symbol": "OpenBrokerSessionRequest",
       "kind": "type",
       "file": "packages/hrc-core/src/http-contracts-dispatch.ts",
@@ -5891,6 +5907,22 @@
       "kind": "type",
       "file": "packages/hrc-core/src/session-annotations.ts",
       "hash": "hrc-sdk|PutSessionAnnotationResponse|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "ReadMemberContinuitiesRequest",
+      "kind": "type",
+      "file": "packages/hrc-sdk/src/types.ts",
+      "hash": "hrc-sdk|ReadMemberContinuitiesRequest|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "ReadMemberContinuitiesResponse",
+      "kind": "type",
+      "file": "packages/hrc-sdk/src/types.ts",
+      "hash": "hrc-sdk|ReadMemberContinuitiesResponse|type",
       "count": 1
     },
     {

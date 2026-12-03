@@ -88,3 +88,51 @@ export type SessionFacetsResponse = {
   complete: boolean
   peerStatus: Record<string, SessionPeerStatus>
 }
+
+export type ReadMemberContinuitiesRequest = {
+  /** Exact canonical project slug and complete task token, including a named subtask. */
+  tasks?: { projectId: string; taskId: string }[] | undefined
+  /** A base scope and its immediate roles, or the exact role-qualified scope. */
+  roleChildrenOf?: { scopeRef: string; laneRef?: string | undefined }[] | undefined
+  workstreamIds?: string[] | undefined
+  /** `all` (default), `local`, or a comma-separated set of configured node IDs. */
+  nodes?: string | undefined
+  /** From 1 to 200. Defaults to 50. */
+  limit?: number | undefined
+  /** Use byte-for-byte with the same normalized selectors and node set. */
+  cursor?: string | undefined
+}
+
+export type MemberContinuityItem = {
+  scopeRef: string
+  laneRef: string
+  sessionRef: string
+  nodeId: string
+  identity: SessionIdentity
+  hostSessionId: string
+  generation: number
+  work:
+    | { kind: 'none' }
+    | { kind: 'task'; taskId: string }
+    | { kind: 'workstream'; workstreamId: string }
+  workEtag: number
+}
+
+export type MemberContinuityPeerStatus = {
+  checkedAt: string
+  detail?: string | undefined
+} & (
+  | { state: SessionPeerStatus['state'] | 'unsupported'; coverageIssues?: never }
+  | {
+      state: 'incomplete'
+      coverageIssues: ('legacy_lane_unsupported' | 'session_home_unresolved')[]
+    }
+)
+
+export type ReadMemberContinuitiesResponse = {
+  items: MemberContinuityItem[]
+  nextCursor?: string | undefined
+  /** Page coverage. Trustworthy absence requires exhaustion of a complete traversal. */
+  complete: boolean
+  peerStatus: Record<string, MemberContinuityPeerStatus>
+}

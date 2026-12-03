@@ -512,3 +512,7 @@ export type SessionPageItem = import('hrc-core').SessionPageItem
 export type SessionPeerStatus = import('hrc-core').SessionPeerStatus
 export type SessionPageResponse = import('hrc-core').SessionPageResponse
 export type SessionFacetsResponse = import('hrc-core').SessionFacetsResponse
+export type MemberContinuityItem = import('hrc-core').MemberContinuityItem
+export type MemberContinuityPeerStatus = import('hrc-core').MemberContinuityPeerStatus
+export type ReadMemberContinuitiesRequest = import('hrc-core').ReadMemberContinuitiesRequest
+export type ReadMemberContinuitiesResponse = import('hrc-core').ReadMemberContinuitiesResponse

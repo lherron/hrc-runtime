@@ -66,6 +66,7 @@ source:
   - architecture/records/invariants/hrc-runtime.federated-session-read.yaml
   - architecture/records/invariants/hrc-runtime.session-identity-metadata.yaml
   - crates/hrc-native/src/server/placement/federation/routing.rs
+  - crates/hrc-native/src/server/projection/member_continuities.rs
   - crates/hrc-native/src/server/projection/sessions.rs
   - crates/hrc-store/src/seat_work.rs
   - packages/hrc-core/src/session-read-contracts.ts
@@ -77,7 +78,10 @@ validation_scope: >-
 last_verified: >-
   2026-12-03 specification etag 4 reviewed against native scope/lane parsing,
   the store's current host lookup, exact-read authority, peer dispatch and
-  SDK conventions. Implementation and installed acceptance are pending.
+  SDK conventions. Private native owner and SDK evidence for T-15354 covers
+  exact-host parity, stopped lanes, legacy keys, unresolved authority and
+  bounded traversal beside older and unavailable peers. Installed acceptance
+  is pending.
 reopen_when: >-
   Selector meaning, exact-host parity, authority, legacy-lane eligibility, peer
   routing, pagination or coverage semantics change.

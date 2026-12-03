@@ -11,6 +11,7 @@ const EXACT: &[(&str, &str)] = &[
     ("PATCH", "/v1/sessions/metadata"),
     ("GET", "/v1/sessions"),
     ("POST", "/v1/sessions/read"),
+    ("POST", super::member_continuities::ROUTE),
     ("GET", "/v1/sessions/page"),
     ("GET", "/v1/sessions/facets"),
     ("GET", "/v1/events"),

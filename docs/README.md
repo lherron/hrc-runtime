@@ -50,6 +50,7 @@ machine-checked records and how to regenerate their summaries.
 | [Runtime created](../architecture/contracts/runtime-created.yaml) | record | | |
 | [Runtime settled](../architecture/contracts/runtime-settled.yaml) | record | | |
 | [Seat annotations](../architecture/contracts/seat-annotations.yaml) | record | | |
+| [Member continuity discovery](federation-peer-protocol.md#exact-member-continuity-discovery) | spec | `crates/hrc-native/src/server/projection/member_continuities.rs`, `packages/hrc-sdk/src/client-runtime.ts` | T-15354 private owner and SDK driver |
 | [Seat asks](../architecture/contracts/seat-asks.yaml) | record | | |
 | [Seat streams](../architecture/contracts/seat-streams.yaml) | record | | |
 | [Turn attention](../architecture/contracts/turn-attention.yaml) | record | | |
