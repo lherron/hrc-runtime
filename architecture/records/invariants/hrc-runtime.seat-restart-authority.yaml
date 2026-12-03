@@ -2,7 +2,7 @@ id: hrc-runtime.seat-restart-authority
 kind: invariant
 status: active
 owner_project: hrc-runtime
-scope: module policy, HRC live restart outcomes, and exact reaped-session revival
+scope: module policy, HRC live restart outcomes, exact Force startup, and reaped-session revival
 predicate: >
   The node-local seat-restart module owns caller policy and the handoff and
   recap prompts. HRC owns restart admission, the continuity fence, rotation,
@@ -18,14 +18,37 @@ predicate: >
   and the kernel projects it. Armed intents are volatile on daemon loss.
   The module doors answer with the outcome and never answer pending. The work
   runs to completion even if the caller's connection drops, and a repeat or
-  reconcile of a running key waits for its outcome. A first turn joins priming when the
-  restart births the successor, and is otherwise submitted as an ordinary
-  turn; it is never dropped.
+  reconcile of a running key waits for its outcome. Ordinary restart and
+  legacy model/effort-only Force carry the first turn with their birth or
+  submit it as an ordinary turn when a competing birth wins.
   Force-new-session and keyed cold restart replay a stored outcome by key, and
   read-only reconcile never starts or rotates a seat. Launching a committed
   successor does not rotate it. ACP never exposes a call whose outcome it did
   not read to the installed phone as a success or a definite refusal.
   An HRC crash inside a live restart request gets no special handling.
+  Force new_context with omitted or empty provision, or the legacy all-null
+  model/effort clear, uses the current declaration's defaults and a fresh
+  conversation. An explicit claude-hrcpty or codex-hrcpty request pairs the
+  harness with a nonempty model on a fresh declaration. ASP resolves the
+  provider and admits the pair before HRC claims, invalidates, or rotates.
+  HRC commits the explicit selection in the successor's applied intent
+  with the exact claim or rotation. A known post-commit launch failure
+  reports that host and generation, launch status, and staged selection.
+  A provision-free launch_successor reopens the exact successor with its
+  staged intent. Explicit correction uses a fresh declaration on that same
+  host and generation, including a keyless successor without applied
+  intent. At the locked prepare or reuse boundary, HRC rechecks the exact
+  head, relevant conversation selection, and frozen runtime selection for
+  fresh-declaration new_context and exact successor launch. A moved head
+  refuses with stale_context. An incompatible or unverifiable selection or
+  conflicting conversation fails with successor_provision_conflict. A
+  committed new_context reports such a failure on the successor's launch.
+  A promptless guarded Force may reuse a competing runtime only with positive
+  frozen selection and conversation evidence. A guarded new_context first
+  turn may ride only that operation's own birth. If a compatible competing
+  birth wins, HRC reports first_turn_birth_lost and firstTurn.delivered=false
+  without enqueuing the text. Mobile Launch retry has its own replay key,
+  carries no first turn, and never resends an earlier one.
   The separate reaped-session revival door binds a request and its immutable
   action atomically to one successor of the exact latest local host and
   generation, after checking terminal runtime evidence and the selected mode's
@@ -54,6 +77,9 @@ authority: >
   Lance's mobile revival decision in wrkq:T-15339, approved in EN-71742, and
   the HRC owner design in wrkq:T-15344 specification etag 3 govern the separate
   reaped-session revival door.
+  Lance's mobile provider decisions in EN-72852 and EN-72862 and the approved
+  HRC owner design in wrkq:T-15406 specification etag 4 govern Force selection
+  and startup.
 source:
   - wrkq:T-14486
   - wrkq:T-14488
@@ -62,6 +88,7 @@ source:
   - wrkq:T-14496
   - wrkq:T-15339
   - wrkq:T-15344
+  - wrkq:T-15406
   - architecture/records/invariants/hrc-runtime.self-restart-turn-boundary.yaml
   - architecture/records/invariants/hrc-runtime.mobile-exact-scope-provisioning.yaml
   - architecture/records/invariants/hrc-runtime.continuation-history-resume.yaml
@@ -82,15 +109,20 @@ required_tests:
   - T-14486 r9 isolated force replay, conflict, exact creation, launch recovery, read-only reconcile, and model preservation gates
   - T-14486 r9 live Loggia and mobile cutover and bare-door refusal acceptance
   - T-15344 etag 3 exact predecessor and startup provenance, same-generation continuation bind and drop, desktop startup refusal, durable read-only reconciliation, and startup retry with separate recap delivery evidence
+  - T-15406 etag 4 exact Force pair admission and launch, staged selection, Default and exact reopen, startup races on initial Force and exact retry, and first-turn delivery evidence
 last_verified: Pending implementation and rollout evidence.
 reopen_when: >
   Module or owner authority, turn-terminal identity, armed and executing
-  semantics, answer timing, replay, the accepted restart scope, or revival
-  eligibility, conversation selection, startup provenance, retry, or delivery
-  semantics change.
+  semantics, answer timing, replay, the accepted restart scope, Force selection
+  and startup, or revival eligibility, conversation selection, startup
+  provenance, retry, or delivery semantics change.
 supersedes: []
 superseded_by: []
 design_review: >
   2026-11-24 source review of T-14486 r8 verified the mobile distinction
   between the original force request and Check result, including the client's
   request-ID marker for interpreting an unconfirmed prompt delivery.
+  2026-12-03 source review of T-15406 etag 4 verified that the revised design
+  fences both initial Force and exact retry at the continuity gate and
+  confines the guarded first turn to its own birth. Implementation and
+  installed acceptance remain pending.
