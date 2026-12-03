@@ -26,18 +26,22 @@ predicate: >
   successor does not rotate it. ACP never exposes a call whose outcome it did
   not read to the installed phone as a success or a definite refusal.
   An HRC crash inside a live restart request gets no special handling.
-  Force new_context with omitted or empty provision, or the legacy all-null
-  model/effort clear, uses the current declaration's defaults and a fresh
-  conversation. An explicit claude-hrcpty or codex-hrcpty request pairs the
-  harness with a nonempty model on a fresh declaration. ASP resolves the
-  provider and admits the pair before HRC claims, invalidates, or rotates.
+  In both acting Force modes, omitted provision, an empty object, and the
+  exact two-key object with null model and reasoning_effort canonicalize to
+  omission for replay and execution. Every other request field and any other
+  explicit provision patch, including a partial clear, retain their existing
+  identity and interpretation. Omission uses the current declaration's
+  defaults and a fresh conversation in new_context and the staged intent
+  on the exact successor in launch_successor. An explicit claude-hrcpty or
+  codex-hrcpty request pairs the harness with a nonempty model on a fresh
+  declaration. ASP resolves the provider and admits the pair before HRC
+  claims, invalidates, or rotates.
   HRC commits the explicit selection in the successor's applied intent
   with the exact claim or rotation. A known post-commit launch failure
   reports that host and generation, launch status, and staged selection.
-  A provision-free launch_successor reopens the exact successor with its
-  staged intent. Explicit correction uses a fresh declaration on that same
-  host and generation, including a keyless successor without applied
-  intent. At the locked prepare or reuse boundary, HRC rechecks the exact
+  Explicit correction uses a fresh declaration on that same host and
+  generation, including a keyless successor without applied intent.
+  At the locked prepare or reuse boundary, HRC rechecks the exact
   head, relevant conversation selection, and frozen runtime selection for
   fresh-declaration new_context and exact successor launch. A moved head
   refuses with stale_context. An incompatible or unverifiable selection or
@@ -78,8 +82,8 @@ authority: >
   the HRC owner design in wrkq:T-15344 specification etag 3 govern the separate
   reaped-session revival door.
   Lance's mobile provider decisions in EN-72852 and EN-72862 and the approved
-  HRC owner design in wrkq:T-15406 specification etag 4 govern Force selection
-  and startup.
+  HRC owner design in wrkq:T-15406 specification etag 7 govern Force selection,
+  startup, and replay normalization.
 source:
   - wrkq:T-14486
   - wrkq:T-14488
@@ -109,7 +113,7 @@ required_tests:
   - T-14486 r9 isolated force replay, conflict, exact creation, launch recovery, read-only reconcile, and model preservation gates
   - T-14486 r9 live Loggia and mobile cutover and bare-door refusal acceptance
   - T-15344 etag 3 exact predecessor and startup provenance, same-generation continuation bind and drop, desktop startup refusal, durable read-only reconciliation, and startup retry with separate recap delivery evidence
-  - T-15406 etag 4 exact Force pair admission and launch, staged selection, Default and exact reopen, startup races on initial Force and exact retry, and first-turn delivery evidence
+  - T-15406 etag 7 exact Force pair admission and launch, staged selection, Default and exact reopen, startup races on initial Force and exact retry, first-turn delivery, and equivalent-body replay with conflicting patch and fence controls
 last_verified: Pending implementation and rollout evidence.
 reopen_when: >
   Module or owner authority, turn-terminal identity, armed and executing
@@ -126,3 +130,6 @@ design_review: >
   fences both initial Force and exact retry at the continuity gate and
   confines the guarded first turn to its own birth. Implementation and
   installed acceptance remain pending.
+  The etag 7 review traced the legacy ACP adapter in both acting modes to
+  the same owner replay table and verified the scope of the provision
+  equivalence.

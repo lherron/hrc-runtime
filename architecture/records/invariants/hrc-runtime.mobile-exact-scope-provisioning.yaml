@@ -66,6 +66,13 @@ predicate: >
   reports runtime_reused for that call and establishes no prior delivery
   outcome. The mobile consumer does not steer on runtime_reused. A different
   door can win the birth of the claimed host, leaving the mobile text undelivered.
+  An ordinary local exact, suffix, or confirm claim-and-start carrying an
+  explicit harness and model may reuse a live runtime only when its frozen
+  launch selection proves compatibility with the requested selection under the
+  existing continuity gate. Incompatible or unverifiable reuse refuses with
+  successor_provision_conflict and the committed claim, host, and generation.
+  Compatible reuse retains the runtime_reused initial-prompt disposition.
+  Starts without an explicit harness retain ordinary reuse.
   Callers omitting materialization retain claim-and-start. The closed first_turn
   materialization token is part of the request hash; its localized intent,
   successor, continuity, and claim row commit as one fact for both mint and
@@ -93,8 +100,9 @@ predicate: >
   stale_context reason peer_upgrade_required (retryable false) without sending
   the start. wrkq:T-11933 (native peer listener: home-side roster-start,
   exact-start and establish) restores the receiver.
-authority: Lance / wrkq:T-07398 / wrkq:T-07655 / wrkq:T-08407; T-13508 r1 sender-runtime designation amendment approved by Daedalus in reply to EN-56871, 2026-11-17; T-14472 r4 launch-carried initial text approved by Daedalus in reply to EN-60529, 2026-11-23
+authority: Lance / wrkq:T-07398 / wrkq:T-07655 / wrkq:T-08407; T-13508 r1 sender-runtime designation amendment approved by Daedalus in reply to EN-56871, 2026-11-17; T-14472 r4 launch-carried initial text approved by Daedalus in reply to EN-60529, 2026-11-23; T-15406 etag 7 explicit selection on live reuse
 source:
+  - wrkq:T-15406
   - wrkq:T-14923
   - wrkq:T-14472
   - wrkq:T-13508
@@ -104,6 +112,7 @@ source:
   - crates/hrc-native/src/server/placement/federation/designation_tests.rs
   - wrkq:T-12316
   - crates/hrc-native/src/server/broker/start.rs
+  - crates/hrc-native/src/server/broker/attached.rs
   - hrcchat#19456
   - hrcchat#20022
   - wrkq:T-07302
@@ -120,6 +129,7 @@ required_tests:
   - T-13508 five installed fleet participant dispatches with fresh targets prove max3 designation and binding plus svc non-birth evidence
   - python3 crates/hrc-native/e2e/runtimes_start.py --deferred-message-only (T-12316 deferred claim binding and pinned-turn replay)
   - wrkq:T-14472 r4 isolated real-harness gates for launch-carried initial text, replay, non-opt-in compatibility, and subsequent steer
+  - T-15406 etag 7 ordinary explicit claim-and-start with competing compatible and incompatible frozen selections and the no-harness reuse control
   - just verify
   - wrkq:T-07302 exact/suffix overlap tests in both winner orders and after restart
   - wrkq:T-07398 reserved-family placement parity across exact, dm, and suffix doors
@@ -134,7 +144,8 @@ last_verified: 2026-08-21 existing claim-and-start law; wrkq:T-08407 revision 4 
 reopen_when: >
   Exact-start occupancy, awaiting-first-turn or FREE semantics, materialization
   mode, launch-carried initial text or its delivery receipt, atomic intent
-  ownership, idempotency lineage or claim-index ownership,
+  ownership, explicit selection on live reuse, idempotency lineage or
+  claim-index ownership,
   peer exactStart authority or response compatibility, placement precedence, the
   reserved roster suffix set, explicit provision directive admission, mail
   birth-envelope selection, birth-designation authority or lifecycle,

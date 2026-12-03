@@ -38,6 +38,9 @@ predicate: >
   T-14472 applies the opt-in launch-carried initial text contract in
   hrc-runtime.mobile-exact-scope-provisioning to local suffix and confirm
   claims, including lease-before-claim ordering and call-local delivery receipts.
+  The same record governs frozen selection checks and committed-claim refusal
+  evidence for local suffix and confirm claim-and-start with an explicit
+  harness and model under T-15406.
   T-13458 adds the distinct conflictPolicy confirm on the same roster placement,
   preflight, FREE predicate and namespace claim gate. Legacy suffix is unchanged.
   An unconfirmed free base claims normally; an occupied base returns 409
@@ -74,6 +77,7 @@ predicate: >
 authority: Lance / wrkq:T-13458 / wrkq:T-07398 / wrkq:T-08407 / wrkq:T-08564 revision 4 architecture approval, 2026-09-17; T-14472 r4 launch-carried initial text approved by Daedalus in reply to EN-60529, 2026-11-23
 source:
   - wrkq:T-14472
+  - wrkq:T-15406
   - architecture/records/invariants/hrc-runtime.mobile-exact-scope-provisioning.yaml
   - wrkq:T-13458
   - wrkq:T-12316
@@ -106,6 +110,7 @@ reopen_when: >
   derivation, receiver declaration-observation authority, explicit provision
   directive admission, peer rosterStart contract,
   materialization mode, launch-carried initial text or its delivery receipt,
+  explicit selection on live reuse,
   awaiting-first-turn or FREE semantics, atomic intent
   ownership, full-chain replay ownership, federation response compatibility, or
   home-local idempotency ownership changes.
