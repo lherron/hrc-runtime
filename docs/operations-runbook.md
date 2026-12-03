@@ -99,6 +99,30 @@ for routine seat and runtime observation to avoid delaying mail and turns.
 
 ## Restart doctrine
 
+### Force New Session
+
+The local `seat-restart.force` module forwards authorized requests to HRC.
+With `new_context`, omitted provision, an empty object, and the legacy
+two-null model and effort object all select the current declaration for a
+fresh conversation. An explicit `claude-hrcpty` or `codex-hrcpty` override
+requires a model. ASP resolves its provider and admits the pair before HRC
+claims or rotates. The committed successor keeps the intended selection when
+startup fails.
+
+Read the original key with `reconcile` to recover its receipt. To launch a
+committed successor, use `launch_successor` with a new key, its exact host and
+generation, and omit the opening prompt. Omitted provision, the empty object,
+and the legacy two-null object reopen the saved intent. Send an explicit pair
+to correct the selection on that same successor. The three Default body
+spellings also share one replay identity within each acting mode.
+
+A moved head refuses with `stale_context`. A conflicting continuation or
+incompatible or unverified live selection yields
+`successor_provision_conflict`. A committed initial Force includes the
+failure in its launch receipt. If another compatible birth won, that initial
+Force reports `first_turn_birth_lost` when it carried opening text, with
+`firstTurn.delivered` set to false.
+
 ### Install and deploy
 
 Build, install, publish, and activation are separate states. Follow

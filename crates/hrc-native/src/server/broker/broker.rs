@@ -1,5 +1,6 @@
 //! Durable external broker ownership: birth, then controller::consume projects
 //! and ACKs the broker ledger; startup reattach replays from the durable cursor.
+use super::attached::SuccessorStart;
 use super::{ApiError, Shared, compile, controller, hrcpty, rpc, rpc::JsonRpc};
 use anyhow::{Context, Result, bail, ensure};
 use axum::http::StatusCode;
@@ -20,6 +21,35 @@ use uuid::Uuid;
 mod dispatch_env;
 
 use dispatch_env::{WriterInputs, compose_dispatch_env, dispatch_environment};
+
+/// Admit a startup selection without recording a preparation or inspecting a
+/// preview prompt. The actual birth still compiles with its own identities.
+pub async fn admit_selection(
+    server: &Shared,
+    session: &Value,
+    intent: &Value,
+    seed: &Value,
+) -> Result<Value, ApiError> {
+    let intent = compile::normalize_placement(intent.clone(), session, None);
+    let daemon = WriterInputs::from_process(&server.runtime);
+    let env = dispatch_environment(session, &intent, &daemon, None)?;
+    let continuation = compile::continuation_ref(&json!({"continuation":seed}), false);
+    let pin = continuation
+        .as_ref()
+        .and_then(|_| compile::conversation_pin(&intent, session));
+    let identity = compile::allocate(session, None);
+    let plan = compile_dispatch(
+        intent,
+        session,
+        &identity,
+        env,
+        continuation,
+        None,
+        pin.as_ref(),
+    )
+    .await?;
+    Ok(plan.response["plan"]["selection"].clone())
+}
 
 fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key].as_str().with_context(|| format!("missing {key}"))
@@ -147,6 +177,7 @@ async fn prepare_dispatch(
     server: &Shared,
     birth: &Birth<'_>,
     revival: Option<(&str, &Value)>,
+    successor: Option<&SuccessorStart>,
 ) -> Result<(Value, Value), ApiError> {
     let session = &birth.session;
     let intent = birth.intent.clone();
@@ -229,69 +260,28 @@ async fn prepare_dispatch(
     if run.is_some() {
         intent["initialPrompt"] = prompt.into();
     }
-    let unpinned_directives = compile::summon_directives(&intent);
-    if let Some(pin) = &pin {
-        // The directives reach the compile only: a stored intent never replays them.
-        compile::direct_pin(&mut intent, pin);
+    if let Some(selection) = successor.and_then(|start| start.staged_selection.as_ref()) {
+        compile::direct_pin(&mut intent, selection);
     }
-    let mut request = compile::request(
-        &intent,
-        scope,
+    let prepared = compile_dispatch(
+        intent,
+        session,
         &identity,
         dispatch_env,
         continuation,
         response_format,
-    );
-    let operator = intent["presentation"]["operator"].as_str();
-    let prepared = match compile::Compiled::prepare(request.clone(), operator).await {
-        Err(error) if pin.is_some() && compile::unusable_pin(&error) => {
-            controller::log(
-                "warn",
-                "conversation_pin.dropped",
-                json!({"hostSessionId":host,"scopeRef":scope,"harness":pin.as_ref().unwrap()["harness"]}),
-            );
-            // Restore the caller's directives, removing every selection key
-            // injected by the pin. Identity, continuation and prompt stay put.
-            request.as_object_mut().unwrap().remove("selectionContext");
-            if let Some(directives) = unpinned_directives {
-                request["selectionContext"] = json!({"summonDirectives":directives});
-            }
-            // Exactly one second compile; its refusal propagates unchanged.
-            compile::Compiled::prepare(request, operator).await?
-        }
-        Err(error)
-            if pin.is_some()
-                && compile::profile_model_refused(&error)
-                && unpinned_directives
-                    .as_ref()
-                    .is_none_or(|d| d.get("model").is_none_or(Value::is_null)) =>
-        {
-            // T-14984: the profile's model cannot run under the pinned harness
-            // (a drifted profile), so the conversation keeps the model and
-            // effort it ran with. An explicit caller directive still wins.
-            let mut directives = pin
-                .as_ref()
-                .unwrap()
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            let model = compile::conversation_model_pin(session);
-            directives.extend(model.as_object().cloned().unwrap_or_default());
-            if let Some(explicit) = unpinned_directives.as_ref().and_then(Value::as_object) {
-                directives.extend(explicit.clone());
-            }
-            controller::log(
-                "warn",
-                "conversation_pin.model_kept",
-                json!({"hostSessionId":host,"scopeRef":scope,"harness":directives.get("harness"),"model":directives.get("model")}),
-            );
-            request["selectionContext"] = json!({"summonDirectives":directives});
-            // Exactly one second compile; its refusal propagates unchanged.
-            compile::Compiled::prepare(request, operator).await?
-        }
-        result => result?,
-    };
+        pin.as_ref(),
+    )
+    .await?;
     let spec = &prepared.response["plan"]["execution"]["dispatchRequest"]["startRequest"]["spec"];
+    if let Some(successor) = successor {
+        successor.check_plan(
+            session,
+            &prepared.response["plan"]["selection"],
+            &spec["continuation"],
+        )?;
+        compile::record_selection(&mut stored, &prepared.response["plan"]["selection"]);
+    }
     compile::require_tools(
         requested_tools.as_deref(),
         spec["harness"]["toolPolicy"].as_str(),
@@ -310,6 +300,9 @@ async fn prepare_dispatch(
         record["revivalRequestId"] = key.into();
     }
     server.write(|db| -> Result<(), ApiError> {
+        if let Some(successor) = successor {
+            successor.check_seed(db, session)?;
+        }
         if let Some((_, expected)) = revival {
             let current = db
                 .session(&host)?
@@ -343,6 +336,82 @@ async fn prepare_dispatch(
         check_revival_plan(&record, seed)?;
     }
     Ok((identity, record))
+}
+
+/// Both side-effect-free admission and birth use the same continuation policy.
+async fn compile_dispatch(
+    mut intent: Value,
+    session: &Value,
+    identity: &Value,
+    dispatch_env: Value,
+    continuation: Option<Value>,
+    response_format: Option<&Value>,
+    pin: Option<&Value>,
+) -> Result<compile::Compiled, ApiError> {
+    let scope = string(session, "scopeRef")?;
+    let unpinned_directives = compile::summon_directives(&intent);
+    if let Some(pin) = pin {
+        // The directives reach the compile only: a stored intent never replays them.
+        compile::direct_pin(&mut intent, pin);
+    }
+    let mut request = compile::request(
+        &intent,
+        scope,
+        identity,
+        dispatch_env,
+        continuation,
+        response_format,
+    );
+    let operator = intent["presentation"]["operator"].as_str();
+    let host = string(session, "hostSessionId")?;
+    match compile::Compiled::prepare(request.clone(), operator).await {
+        Err(error) if pin.is_some() && compile::unusable_pin(&error) => {
+            controller::log(
+                "warn",
+                "conversation_pin.dropped",
+                json!({"hostSessionId":host,"scopeRef":scope,"harness":pin.unwrap()["harness"]}),
+            );
+            // Restore the caller's directives, removing every selection key
+            // injected by the pin. Identity, continuation and prompt stay put.
+            request.as_object_mut().unwrap().remove("selectionContext");
+            if let Some(directives) = unpinned_directives {
+                request["selectionContext"] = json!({"summonDirectives":directives});
+            }
+            // Exactly one second compile; its refusal propagates unchanged.
+            compile::Compiled::prepare(request, operator).await
+        }
+        Err(error)
+            if pin.is_some()
+                && compile::profile_model_refused(&error)
+                && unpinned_directives
+                    .as_ref()
+                    .is_none_or(|d| d.get("model").is_none_or(Value::is_null)) =>
+        {
+            // T-14984: the profile's model cannot run under the pinned harness
+            // (a drifted profile), so the conversation keeps the model and
+            // effort it ran with. An explicit caller directive still wins.
+            let mut directives = pin
+                .as_ref()
+                .unwrap()
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            let model = compile::conversation_model_pin(session);
+            directives.extend(model.as_object().cloned().unwrap_or_default());
+            if let Some(explicit) = unpinned_directives.as_ref().and_then(Value::as_object) {
+                directives.extend(explicit.clone());
+            }
+            controller::log(
+                "warn",
+                "conversation_pin.model_kept",
+                json!({"hostSessionId":host,"scopeRef":scope,"harness":directives.get("harness"),"model":directives.get("model")}),
+            );
+            request["selectionContext"] = json!({"summonDirectives":directives});
+            // Exactly one second compile; its refusal propagates unchanged.
+            compile::Compiled::prepare(request, operator).await
+        }
+        result => result,
+    }
 }
 
 fn check_revival_plan(record: &Value, seed: &Value) -> Result<(), ApiError> {
@@ -417,7 +486,15 @@ async fn start_invocation(
 }
 
 pub async fn birth(server: &Shared, birth: Birth<'_>) -> Result<Value, ApiError> {
-    birth_impl(server, birth, None).await
+    birth_impl(server, birth, None, None).await
+}
+
+pub async fn birth_successor(
+    server: &Shared,
+    birth: Birth<'_>,
+    successor: &SuccessorStart,
+) -> Result<Value, ApiError> {
+    birth_impl(server, birth, None, Some(successor)).await
 }
 
 /// Revival already holds the continuity gate and refuses an unrelated live
@@ -428,13 +505,14 @@ pub async fn birth_revival(
     key: &str,
     seed: &Value,
 ) -> Result<Value, ApiError> {
-    birth_impl(server, birth, Some((key, seed))).await
+    birth_impl(server, birth, Some((key, seed)), None).await
 }
 
 async fn birth_impl(
     server: &Shared,
     birth: Birth<'_>,
     revival: Option<(&str, &Value)>,
+    successor: Option<&SuccessorStart>,
 ) -> Result<Value, ApiError> {
     // assertParticipantAddressNotSubstituted: delivery routes a participant
     // into its own runtime before any birth; this backstop is for any caller
@@ -450,7 +528,7 @@ async fn birth_impl(
     use crate::server::turns::startup_timing;
     startup_timing::field("brokerPath", "birth");
     let prepare = startup_timing::phase("brokerPrepareMs");
-    let (identity, record) = prepare_dispatch(server, &birth, revival).await?;
+    let (identity, record) = prepare_dispatch(server, &birth, revival, successor).await?;
     drop(prepare);
     if let Some(runtime) = identity["runtimeId"].as_str() {
         startup_timing::field("runtimeId", runtime);

@@ -280,7 +280,18 @@ pub async fn restart(
     if !req.force {
         assert_idle(server, &req.host).await?;
     }
-    rotate_and_launch(server, req, session, intent, first_turn).await
+    rotate_and_launch(server, req, session, intent, first_turn, None).await
+}
+
+pub async fn restart_with_selection(
+    server: &Shared,
+    req: Request,
+    intent: Value,
+    selection: &attached::SuccessorStart,
+    first_turn: Option<&str>,
+) -> Result<Value, ApiError> {
+    let session = check_target(server, &req).await?;
+    rotate_and_launch(server, req, session, intent, first_turn, Some(selection)).await
 }
 
 /// Phase A without the idle check: every refusal mutates nothing. Returns
@@ -290,6 +301,30 @@ pub async fn check(server: &Shared, req: &Request) -> Result<Value, ApiError> {
 }
 
 async fn admit(server: &Shared, req: &Request) -> Result<(Value, Value), ApiError> {
+    let session = fenced_session(server, req).await?;
+    let Some(intent) = session
+        .get("lastAppliedIntentJson")
+        .filter(|v| !v.is_null())
+        .cloned()
+    else {
+        return Err(ApiError::domain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "missing_runtime_intent",
+            "cannot restart a session with no prior runtime intent",
+            Some(json!({"hostSessionId":req.host})),
+        ));
+    };
+    refuse_participant(server, &session, "session restart")?;
+    Ok((session, intent))
+}
+
+pub async fn check_target(server: &Shared, req: &Request) -> Result<Value, ApiError> {
+    let session = fenced_session(server, req).await?;
+    refuse_participant(server, &session, "session restart")?;
+    Ok(session)
+}
+
+async fn fenced_session(server: &Shared, req: &Request) -> Result<Value, ApiError> {
     let session = {
         let db = server.read()?;
         db.session(&req.host)?
@@ -342,20 +377,7 @@ async fn admit(server: &Shared, req: &Request) -> Result<(Value, Value), ApiErro
             detail,
         ));
     }
-    let Some(intent) = session
-        .get("lastAppliedIntentJson")
-        .filter(|v| !v.is_null())
-        .cloned()
-    else {
-        return Err(ApiError::domain(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "missing_runtime_intent",
-            "cannot restart a session with no prior runtime intent",
-            Some(json!({"hostSessionId":req.host})),
-        ));
-    };
-    refuse_participant(server, &session, "session restart")?;
-    Ok((session, intent))
+    Ok(session)
 }
 
 async fn rotate_and_launch(
@@ -364,6 +386,7 @@ async fn rotate_and_launch(
     session: Value,
     intent: Value,
     first_turn: Option<&str>,
+    selection: Option<&attached::SuccessorStart>,
 ) -> Result<Value, ApiError> {
     let rotation = context::rotate(
         server,
@@ -371,10 +394,13 @@ async fn rotate_and_launch(
         context::Rotation {
             relaunch: false,
             drop_continuation: true,
-            runtime_intent: req
-                .provision
-                .as_ref()
-                .map(|o| overridden(intent.clone(), o)),
+            runtime_intent: if selection.is_some() {
+                Some(intent.clone())
+            } else {
+                req.provision
+                    .as_ref()
+                    .map(|o| overridden(intent.clone(), o))
+            },
             reason: Some(
                 if req.force {
                     "operator-restart-forced"
@@ -402,16 +428,30 @@ async fn rotate_and_launch(
         run_id: &run_id,
     });
     let mut carried = None;
-    let launch = match attached::start_carrying(
-        server,
-        successor.clone(),
-        successor_intent,
-        false,
-        None,
-        carry,
-    )
-    .await
-    {
+    let started = match selection {
+        Some(selection) => {
+            attached::start_successor(
+                server,
+                successor.clone(),
+                successor_intent,
+                carry,
+                selection,
+            )
+            .await
+        }
+        None => {
+            attached::start_carrying(
+                server,
+                successor.clone(),
+                successor_intent,
+                false,
+                None,
+                carry,
+            )
+            .await
+        }
+    };
+    let launch = match started {
         Ok((started, delivered)) => {
             carried = Some(delivered);
             json!({"status":"started","runtimeId":started["runtimeId"]})
@@ -423,7 +463,7 @@ async fn rotate_and_launch(
                 "session.restart_launch_failed",
                 json!({"scopeRef":successor["scopeRef"],"hostSessionId":successor["hostSessionId"],"generation":successor["generation"],"error":error.message}),
             );
-            json!({"status":"failed","code":error.code,"message":error.message})
+            launch_failed(error, selection.is_some())
         }
     };
     let mut answer = json!({"priorHostSessionId":req.host,"hostSessionId":successor["hostSessionId"],"generation":successor["generation"],"launch":launch});
@@ -436,7 +476,7 @@ async fn rotate_and_launch(
             }
             // A competing start won the birth: the text is an ordinary turn.
             Some(None) => ordinary_turn(server, &successor, prompt).await,
-            None => json!({"delivered":false,"reason":"launch_failed"}),
+            None => first_turn_failed(&answer["launch"]),
         };
     }
     // What the successor relaunches with, so a caller can confirm an override
@@ -448,6 +488,23 @@ async fn rotate_and_launch(
         answer["summonDirectives"] = Value::Object(d.clone());
     }
     Ok(answer)
+}
+
+pub fn launch_failed(error: ApiError, include_detail: bool) -> Value {
+    let mut launch = json!({"status":"failed","code":error.code,"message":error.message});
+    if include_detail && let Some(detail) = error.detail {
+        launch["detail"] = detail;
+    }
+    launch
+}
+
+pub fn first_turn_failed(launch: &Value) -> Value {
+    let reason = if launch["code"] == "first_turn_birth_lost" {
+        "first_turn_birth_lost"
+    } else {
+        "launch_failed"
+    };
+    json!({"delivered":false,"reason":reason})
 }
 
 /// The first turn as an enqueued submission to the running successor: it

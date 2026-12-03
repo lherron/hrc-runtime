@@ -341,8 +341,24 @@ pub async fn now(
     on_behalf_of: &Value,
     armed: Option<(&Intent, i64)>,
 ) -> Outcome {
+    now_selected(server, req, first_turn, on_behalf_of, armed, None).await
+}
+
+pub async fn now_selected(
+    server: &Shared,
+    req: restart::Request,
+    first_turn: Option<&str>,
+    on_behalf_of: &Value,
+    armed: Option<(&Intent, i64)>,
+    fresh: Option<(Value, &super::attached::SuccessorStart)>,
+) -> Outcome {
     let prior = session(server, &req.host)?;
-    let result = restart::restart(server, req, first_turn).await;
+    let result = match fresh {
+        Some((intent, selection)) => {
+            restart::restart_with_selection(server, req, intent, selection, first_turn).await
+        }
+        None => restart::restart(server, req, first_turn).await,
+    };
     // The seat row shows executing until the outcome is known.
     if let Some((intent, _)) = armed {
         self_restart::finished(server, &intent.host, &intent.id);

@@ -62,6 +62,16 @@ const PINNED: [&str; 2] = ["harness", "model_provider"];
 /// claude-hrcpty and opus.
 const PINNED_MODEL: [&str; 2] = ["model", "reasoning_effort"];
 
+pub fn staged_selection(intent: &Value) -> Option<Value> {
+    let applied = &intent["provision"];
+    applied["harness"].as_str()?;
+    applied["model"].as_str()?;
+    Some(applied_keys(
+        applied,
+        &["harness", "model_provider", "model", "reasoning_effort"],
+    ))
+}
+
 /// T-12419: a birth that carries a continuation resumes a conversation that
 /// one harness produced. ASP resolves the harness from the CURRENT profile
 /// unless the request says otherwise, so a profile edit mid-conversation

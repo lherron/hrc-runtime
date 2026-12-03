@@ -110,7 +110,16 @@ pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> 
         true => Some(crate::server::lifecycle::admission_lease(server)?),
         false => None,
     };
-    claim.start_routed(server).await
+    claim.start_routed(server, None).await
+}
+
+pub async fn force_claim(
+    server: &Shared,
+    body: Value,
+    successor: &attached::SuccessorStart,
+) -> Result<Response, ApiError> {
+    let claim = Claim::parse(&body, "reject")?;
+    claim.start_routed(server, Some(successor)).await
 }
 
 /// claim-and-start `coldBirth` (T-14472): the invoke door's object and
@@ -483,9 +492,13 @@ impl Claim {
     /// startRoutedSuffixRosterRuntime / startRoutedExactScopeRuntime. An
     /// explicit-local (or legacy omitted) suffix start claims here without
     /// consulting placement; every implicit start resolves its home first.
-    async fn start_routed(&self, server: &Shared) -> Result<Response, ApiError> {
+    async fn start_routed(
+        &self,
+        server: &Shared,
+        successor: Option<&attached::SuccessorStart>,
+    ) -> Result<Response, ApiError> {
         if self.policy != "reject" && self.summon_intent != Some("implicit") {
-            return Ok(Json(self.start(server).await?).into_response());
+            return Ok(Json(self.start(server, successor).await?).into_response());
         }
         let config = &server.federation.config;
         if !config.source_exists || config.gate_mode == "off" {
@@ -502,6 +515,16 @@ impl Claim {
         let home = self.home(server, &self.scope.scope_ref).await?;
         let local = server.federation.node_id().to_owned();
         if home != local {
+            if successor.is_some() {
+                return Err(ApiError::domain(
+                    StatusCode::CONFLICT,
+                    "stale_context",
+                    "the exact Force scope is owned by another node",
+                    Some(
+                        json!({"scopeRef":self.scope.scope_ref,"homeNodeId":home,"retryable":false}),
+                    ),
+                ));
+            }
             return claim_start::send(server, &home, self.policy == "reject", &self.canonical)
                 .await;
         }
@@ -534,7 +557,7 @@ impl Claim {
                 ));
             }
         }
-        Ok(Json(self.start(server).await?).into_response())
+        Ok(Json(self.start(server, successor).await?).into_response())
     }
 
     /// resolveImplicitScopeHome over the native summon gate.
@@ -583,7 +606,11 @@ impl Claim {
     }
 
     /// startSuffixRosterRuntime / startExactScopeRuntime on the home node.
-    async fn start(&self, server: &Shared) -> Result<Value, ApiError> {
+    async fn start(
+        &self,
+        server: &Shared,
+        successor: Option<&attached::SuccessorStart>,
+    ) -> Result<Value, ApiError> {
         let lock = summon::namespace_lock(self.scope.mutex_key());
         let (session, slot, replayed, minted) = {
             let _held = lock.lock().await;
@@ -593,7 +620,7 @@ impl Claim {
             let (session, slot, replayed, minted) = match replayed {
                 Some((session, slot)) => (session, slot, true, false),
                 None => {
-                    let (session, slot, minted) = self.claim(server).await?;
+                    let (session, slot, minted) = self.claim(server, successor.is_some()).await?;
                     (session, slot, false, minted)
                 }
             };
@@ -617,27 +644,26 @@ impl Claim {
             prompt: self.intent["initialPrompt"].as_str().unwrap_or(""),
             run_id: &run_id,
         });
-        let started = attached::start_carrying(
-            server,
-            session.clone(),
-            intent,
-            self.restart == Some("fresh_pty"),
-            None,
-            carry,
-        )
-        .await;
+        let started = match successor {
+            Some(successor) => {
+                attached::start_successor(server, session.clone(), intent, carry, successor).await
+            }
+            None => {
+                attached::start_claim(
+                    server,
+                    session.clone(),
+                    intent,
+                    self.restart == Some("fresh_pty"),
+                    carry,
+                )
+                .await
+            }
+        };
         STARTING.lock().unwrap().remove(&host);
-        let (started, delivered) = started?;
-        let mut started = with_identity(server, started)?;
-        if self.cold_birth {
-            started["initialPrompt"] = match delivered {
-                Some(mut evidence) => {
-                    evidence["delivered"] = true.into();
-                    evidence
-                }
-                None => json!({"delivered":false,"reason":"runtime_reused"}),
-            };
-        }
+        let started = match started {
+            Err(error) if error.code != "successor_provision_conflict" => return Err(error),
+            result => result,
+        };
         let scope = session["scopeRef"].as_str().unwrap_or("");
         let (lane, identity) = {
             let db = server.read()?;
@@ -648,6 +674,22 @@ impl Claim {
         let mut claim = json!({"identity":identity,"slot":slot,"scopeRef":scope,"sessionRef":format!("{scope}/lane:{lane}"),"hostSessionId":host,"idempotencyKey":self.key,"replayed":replayed,"conflictPolicy":self.policy});
         if minted || claim["identity"].is_null() {
             claim.as_object_mut().unwrap().remove("identity");
+        }
+        let (started, delivered) = started.map_err(|mut error| {
+            let detail = error.detail.get_or_insert_with(|| json!({}));
+            detail["committed"] = true.into();
+            detail["claim"] = claim.clone();
+            error
+        })?;
+        let mut started = with_identity(server, started)?;
+        if self.cold_birth {
+            started["initialPrompt"] = match delivered {
+                Some(mut evidence) => {
+                    evidence["delivered"] = true.into();
+                    evidence
+                }
+                None => json!({"delivered":false,"reason":"runtime_reused"}),
+            };
         }
         started["claim"] = claim;
         Ok(started)
@@ -707,7 +749,11 @@ impl Claim {
     }
 
     /// prepareClaimTarget / prepareExactClaimTarget, materialized.
-    async fn claim(&self, server: &Shared) -> Result<(Value, String, bool), ApiError> {
+    async fn claim(
+        &self,
+        server: &Shared,
+        stage_intent: bool,
+    ) -> Result<(Value, String, bool), ApiError> {
         let row = ClaimRow {
             idempotency_key: self.key.clone(),
             request_hash: self.hash.clone(),
@@ -741,12 +787,13 @@ impl Claim {
             let existing = server.read()?.continuity_session(&scope, lane)?;
             let Some(existing) = existing else {
                 return Ok((
-                    self.mint(server, &scope, row, reason, details).await?,
+                    self.mint(server, &scope, row, reason, details, stage_intent)
+                        .await?,
                     slot,
                     true,
                 ));
             };
-            if !free(server, &existing)? {
+            if stage_intent || !free(server, &existing)? {
                 if self.policy == "confirm" {
                     return Err(self.propose_alternate(server, &existing)?);
                 }
@@ -854,6 +901,7 @@ impl Claim {
         row: ClaimRow,
         reason: &str,
         details: Value,
+        stage_intent: bool,
     ) -> Result<Value, ApiError> {
         let lane = self.scope.lane_ref.as_str();
         let hint = self.capability_hint();
@@ -872,12 +920,18 @@ impl Claim {
             .as_object_mut()
             .unwrap()
             .extend(details.as_object().cloned().unwrap_or_default());
+        let mut staged = self.intent.clone();
+        staged.as_object_mut().unwrap().remove("initialPrompt");
         summon::with_summon_authority(server, request, || async {
             server.write(|db| {
-                let (session, _) =
-                    db.create_session_then(scope, lane, None, &payload, |tx, host, now| {
+                let (session, created) =
+                    db.create_session_then(scope, lane, stage_intent.then_some(&staged), &payload, |tx, host, now| {
                         row.insert(tx, scope, host, now)
                     })?;
+                if stage_intent && !created {
+                    return Err(ApiError::domain(StatusCode::CONFLICT, "session_scope_occupied",
+                        "the exact scope was claimed concurrently", Some(json!({"scopeRef":scope,"laneRef":lane,"occupyingHostSessionId":session["hostSessionId"]}))));
+                }
                 Ok(session)
             })
         })

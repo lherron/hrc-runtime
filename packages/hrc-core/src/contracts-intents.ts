@@ -1,4 +1,5 @@
 import type { ProvisioningScalars } from 'agent-scope'
+import type { HarnessId } from 'spaces-runtime-contracts'
 
 import type { HrcExecutionMode, HrcHarness, HrcProvider } from './contracts-events.js'
 import type {
@@ -157,7 +158,7 @@ export type HrcPresentationIntent = {
  * an explicit `false` presentation is a real override.
  */
 export type HrcRequestedHarnessSelection = {
-  harness?: 'agent-harness' | 'claude' | 'codex' | 'muse' | undefined
+  harness?: HarnessId | undefined
   modelProvider?: string | undefined
   model?: string | undefined
   reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh' | undefined
@@ -169,7 +170,7 @@ export type HrcRequestedHarnessSelection = {
  * precedence source from the explicit compile-request overrides above.
  */
 export type HrcSummonHarnessDirectives = {
-  harness?: 'agent-harness' | 'claude' | 'codex' | 'muse' | undefined
+  harness?: HarnessId | undefined
   model_provider?: string | undefined
   model?: string | undefined
   reasoning_effort?: 'low' | 'medium' | 'high' | 'xhigh' | undefined

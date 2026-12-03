@@ -437,7 +437,7 @@ pub async fn resolve_intent(server: &super::Server, input: Value) -> Result<Valu
         intent["provision"] = provision;
     }
     let mut summon = json!({});
-    for key in ["model_provider", "model"] {
+    for key in ["harness", "model_provider", "model"] {
         if let Some(value) = directives.get(key).filter(|v| v.is_string()) {
             summon[key] = value.clone();
         }

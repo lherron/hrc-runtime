@@ -18,7 +18,7 @@
 //! `model_not_preserved` (T-13968).
 use super::lifecycle::authorize_principal;
 use super::{
-    ApiError, Shared, aspc, attached, parse_session_ref, restart,
+    ApiError, Shared, aspc, attached, broker, compile, parse_session_ref, restart, revival,
     seat_restart::{self, Begin, MODULE_PRINCIPAL, MODULE_SCOPE, SOURCE},
     self_restart, start,
 };
@@ -51,6 +51,39 @@ struct Call {
     provision: Option<Map<String, Value>>,
     first_turn: Option<String>,
     on_behalf_of: Value,
+}
+
+fn provision(value: Option<&Value>) -> Result<Option<Map<String, Value>>, ApiError> {
+    let Some(map) = value.and_then(Value::as_object) else {
+        return restart::provision(value);
+    };
+    if map.len() == 2
+        && map.get("model") == Some(&Value::Null)
+        && map.get("reasoning_effort") == Some(&Value::Null)
+    {
+        return Ok(None);
+    }
+    let mut overrides = map.clone();
+    let harness = overrides.remove("harness");
+    let mut parsed = restart::provision(Some(&Value::Object(overrides)))?;
+    if let Some(harness) = harness {
+        if !matches!(harness.as_str(), Some("claude-hrcpty" | "codex-hrcpty")) {
+            return Err(ApiError::bad(
+                "provision.harness must be claude-hrcpty or codex-hrcpty",
+                Some(json!({"field":"provision.harness"})),
+            ));
+        }
+        if !map.get("model").is_some_and(Value::is_string) {
+            return Err(ApiError::bad(
+                "provision.model is required with an explicit harness",
+                Some(json!({"field":"provision.model"})),
+            ));
+        }
+        parsed
+            .get_or_insert_with(Map::new)
+            .insert("harness".into(), harness);
+    }
+    Ok(parsed)
 }
 
 fn parse(body: &Value) -> Result<Call, ApiError> {
@@ -138,7 +171,7 @@ fn parse(body: &Value) -> Result<Call, ApiError> {
         key,
         scope,
         lane,
-        provision: restart::provision(map.get("provision"))?,
+        provision: provision(map.get("provision"))?,
         first_turn: seat_restart::text(map, "firstTurn")?,
         on_behalf_of,
     })
@@ -167,6 +200,9 @@ pub async fn door(server: &Shared, headers: &HeaderMap, body: &[u8]) -> Result<R
     }
     let mut request = value.clone();
     request.as_object_mut().unwrap().remove("idempotencyKey");
+    if call.provision.is_none() {
+        request.as_object_mut().unwrap().remove("provision");
+    }
     request["door"] = "force-new-session".into();
     if let Begin::Existing(outcome) = replay.begin(&key, &request)? {
         return seat_restart::settle(outcome, true).await;
@@ -209,10 +245,7 @@ fn model_not_preserved(requested: &Value, detail: Value) -> ApiError {
 
 async fn run(server: &Shared, call: Call) -> seat_restart::Outcome {
     let mut answer = match &call.mode {
-        Mode::NewContext => match head(server, &call.scope, &call.lane)? {
-            Some(session) => restart_head(server, &call, &session).await?,
-            None => create(server, &call).await?,
-        },
+        Mode::NewContext => new_context(server, &call).await?,
         Mode::LaunchSuccessor { host, generation } => {
             launch(server, &call, host, *generation).await?
         }
@@ -240,6 +273,62 @@ async fn run(server: &Shared, call: Call) -> seat_restart::Outcome {
     Ok(answer)
 }
 
+fn explicit_pair(call: &Call) -> bool {
+    call.provision
+        .as_ref()
+        .is_some_and(|map| map.contains_key("harness"))
+}
+
+async fn new_context(server: &Shared, call: &Call) -> seat_restart::Outcome {
+    let prior = head(server, &call.scope, &call.lane)?;
+    let fresh = if call.provision.is_none() || explicit_pair(call) {
+        let mut intent = resolve_intent(server, call).await?;
+        let candidate = json!({"hostSessionId":format!("hsid-{}", uuid::Uuid::new_v4()),
+            "scopeRef":call.scope,"laneRef":call.lane,
+            "generation":prior.as_ref().and_then(|s| s["generation"].as_i64()).unwrap_or(0) + 1});
+        let guard = admit_selection(server, &candidate, &intent, true, false).await?;
+        compile::record_selection(&mut intent, &guard.selection);
+        Some((intent, guard))
+    } else {
+        None
+    };
+    let _admission = if fresh.is_some() && call.first_turn.is_some() {
+        Some(super::lifecycle::admission_lease(server)?)
+    } else {
+        None
+    };
+    match prior {
+        Some(session) => restart_head(server, call, &session, fresh).await,
+        None => create(server, call, fresh).await,
+    }
+}
+
+async fn admit_selection(
+    server: &Shared,
+    session: &Value,
+    intent: &Value,
+    fresh: bool,
+    reopen: bool,
+) -> Result<attached::SuccessorStart, ApiError> {
+    let seed = if fresh {
+        Value::Null
+    } else {
+        revival::effective_seed(&server.read()?.sqlite, session)?
+    };
+    let mut compile_intent = intent.clone();
+    let staged_selection = reopen.then(|| compile::staged_selection(intent)).flatten();
+    if let Some(staged) = &staged_selection {
+        compile::direct_pin(&mut compile_intent, staged);
+    }
+    let selection = broker::admit_selection(server, session, &compile_intent, &seed).await?;
+    Ok(attached::SuccessorStart {
+        selection,
+        seed,
+        fresh,
+        staged_selection,
+    })
+}
+
 /// One `session.force_new_session` row per committed act, on the seat it
 /// leaves active.
 fn record(server: &Shared, call: &Call, answer: &Value) -> Result<(), ApiError> {
@@ -263,19 +352,27 @@ fn record(server: &Shared, call: &Call, answer: &Value) -> Result<(), ApiError> 
 }
 
 /// Door A's `now` with `force`, fenced at the head it read.
-async fn restart_head(server: &Shared, call: &Call, session: &Value) -> seat_restart::Outcome {
+async fn restart_head(
+    server: &Shared,
+    call: &Call,
+    session: &Value,
+    fresh: Option<(Value, attached::SuccessorStart)>,
+) -> seat_restart::Outcome {
     let req = restart::Request {
         host: session["hostSessionId"].as_str().unwrap_or("").to_owned(),
         expected_generation: session["generation"].as_i64().unwrap_or(0),
         force: true,
         provision: call.provision.clone(),
     };
-    seat_restart::now(
+    seat_restart::now_selected(
         server,
         req,
         call.first_turn.as_deref(),
         &call.on_behalf_of,
         None,
+        fresh
+            .as_ref()
+            .map(|(intent, guard)| (intent.clone(), guard)),
     )
     .await
 }
@@ -288,20 +385,21 @@ async fn resolve_intent(server: &Shared, call: &Call) -> Result<Value, ApiError>
     if let Some(provision) = &call.provision {
         input["provision"] = Value::Object(provision.clone());
     }
-    let mut intent = aspc::resolve_intent(server, input).await?["intent"].take();
-    if call.provision.is_none() {
-        let fields = intent.as_object_mut().unwrap();
-        fields.remove("provision");
-        fields.remove("summonDirectives");
-    }
-    Ok(intent)
+    Ok(aspc::resolve_intent(server, input).await?["intent"].take())
 }
 
 /// Exact claim-and-start of the absent seat under the request's key. A
 /// repeat of the same key replays HRC's own claim; it never adopts another
 /// caller's session.
-async fn create(server: &Shared, call: &Call) -> seat_restart::Outcome {
-    let mut intent = resolve_intent(server, call).await?;
+async fn create(
+    server: &Shared,
+    call: &Call,
+    fresh: Option<(Value, attached::SuccessorStart)>,
+) -> seat_restart::Outcome {
+    let (mut intent, guard) = match fresh {
+        Some((intent, guard)) => (intent, Some(guard)),
+        None => (resolve_intent(server, call).await?, None),
+    };
     if let Some(model) = requested_model(call)
         && intent["summonDirectives"]["model"] != *model
     {
@@ -316,8 +414,12 @@ async fn create(server: &Shared, call: &Call) -> seat_restart::Outcome {
         intent["initialPrompt"] = prompt.clone().into();
         body["coldBirth"] = json!({"promptMode":"append-to-priming"});
     }
+    let directives = intent["summonDirectives"].clone();
     body["runtimeIntent"] = intent;
-    let started = match start::handle(server, body).await {
+    let started = match match guard.as_ref() {
+        Some(guard) => start::force_claim(server, body, guard).await,
+        None => start::handle(server, body).await,
+    } {
         Ok(response) => {
             let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
@@ -327,11 +429,17 @@ async fn create(server: &Shared, call: &Call) -> seat_restart::Outcome {
         Err(error) if CLAIM_REFUSALS.contains(&error.code) => return Err(error),
         // The claim may have committed before its launch failed: report the
         // claimed head with a failed launch, recovered by launch_successor.
-        Err(error) => match head(server, &call.scope, &call.lane)? {
-            Some(session) if claimed_by(server, &session, &call.key)? => {
-                let mut answer = json!({"outcome":"created","hostSessionId":session["hostSessionId"],"generation":session["generation"],"launch":{"status":"failed","code":error.code,"message":error.message}});
+        Err(error) => match claimed_session(server, &call.key)? {
+            Some(session)
+                if session["scopeRef"] == call.scope
+                    && session["laneRef"] == hrc_store::canonical_lane(&call.lane) =>
+            {
+                let mut answer = json!({"outcome":"created","hostSessionId":session["hostSessionId"],"generation":session["generation"],"launch":restart::launch_failed(error, guard.is_some())});
                 if call.first_turn.is_some() {
-                    answer["firstTurn"] = json!({"delivered":false,"reason":"launch_failed"});
+                    answer["firstTurn"] = restart::first_turn_failed(&answer["launch"]);
+                }
+                if guard.is_some() && !directives.is_null() {
+                    answer["summonDirectives"] = directives;
                 }
                 return Ok(answer);
             }
@@ -348,14 +456,18 @@ async fn create(server: &Shared, call: &Call) -> seat_restart::Outcome {
     if let Some(evidence) = started.get("initialPrompt") {
         answer["firstTurn"] = evidence.clone();
     }
-    if let Some(d) = session["lastAppliedIntentJson"].get("summonDirectives") {
-        answer["summonDirectives"] = d.clone();
+    if guard.is_some() {
+        if !directives.is_null() {
+            answer["summonDirectives"] = directives;
+        }
+    } else if let Some(directives) = session["lastAppliedIntentJson"].get("summonDirectives") {
+        answer["summonDirectives"] = directives.clone();
     }
     Ok(answer)
 }
 
 /// Whether the exact claim under `key` minted this session.
-fn claimed_by(server: &Shared, session: &Value, key: &str) -> Result<bool, ApiError> {
+fn claimed_session(server: &Shared, key: &str) -> Result<Option<Value>, ApiError> {
     let db = server.read()?;
     let host: Option<String> = db
         .sqlite
@@ -365,7 +477,10 @@ fn claimed_by(server: &Shared, session: &Value, key: &str) -> Result<bool, ApiEr
             |r| r.get(0),
         )
         .ok();
-    Ok(host.as_deref() == session["hostSessionId"].as_str())
+    match host {
+        Some(host) => Ok(db.session(&host)?),
+        None => Ok(None),
+    }
 }
 
 /// Start the committed head whose launch failed. It never rotates: a head
@@ -376,62 +491,89 @@ async fn launch(
     host: &str,
     generation: i64,
 ) -> seat_restart::Outcome {
+    let active = head(server, &call.scope, &call.lane)?;
+    if !active
+        .as_ref()
+        .is_some_and(|s| s["hostSessionId"] == host && s["generation"] == generation)
+    {
+        return Err(ApiError::domain(
+            StatusCode::CONFLICT,
+            "stale_context",
+            "the exact successor is no longer the active generation",
+            Some(
+                json!({"requestedHostSessionId":host,"expectedGeneration":generation,
+                "active":active.as_ref().map(self::active)}),
+            ),
+        ));
+    }
     let req = restart::Request {
         host: host.to_owned(),
         expected_generation: generation,
         force: true,
         provision: call.provision.clone(),
     };
-    let session = restart::check(server, &req).await?;
-    if session["scopeRef"] != call.scope.as_str()
-        || session["laneRef"] != hrc_store::canonical_lane(&call.lane).as_str()
-    {
-        return Err(ApiError::domain(
-            StatusCode::CONFLICT,
-            "stale_context",
-            "expectedHostSessionId is not this seat's session",
-            Some(json!({"requestedHostSessionId":host,"scopeRef":call.scope,"laneRef":call.lane})),
-        ));
-    }
-    let mut intent = session["lastAppliedIntentJson"].clone();
-    if let Some(overrides) = &call.provision {
-        intent = restart::overridden(intent, overrides);
-    }
+    let fresh = explicit_pair(call);
+    let session = if fresh {
+        restart::check_target(server, &req).await?
+    } else {
+        restart::check(server, &req).await?
+    };
+    let mut intent = if fresh {
+        resolve_intent(server, call).await?
+    } else if let Some(overrides) = &call.provision {
+        restart::overridden(session["lastAppliedIntentJson"].clone(), overrides)
+    } else {
+        session["lastAppliedIntentJson"].clone()
+    };
+    intent.as_object_mut().unwrap().remove("initialPrompt");
+    let admission =
+        admit_selection(server, &session, &intent, fresh, call.provision.is_none()).await;
+    let directives = intent["summonDirectives"].clone();
+    let _admission = if call.first_turn.is_some() {
+        Some(super::lifecycle::admission_lease(server)?)
+    } else {
+        None
+    };
     let run_id = format!("run-{}", uuid::Uuid::new_v4());
     let carry = call.first_turn.as_deref().map(|prompt| attached::Carry {
         prompt,
         run_id: &run_id,
     });
     let mut answer = json!({"outcome":"launched","hostSessionId":host,"generation":generation});
-    match attached::start_carrying(server, session.clone(), intent, false, None, carry).await {
+    let started = match admission {
+        Ok(guard) => attached::start_successor(server, session, intent, carry, &guard).await,
+        Err(error) => {
+            let _seat = broker::session_gate(server, &session).await;
+            broker::require_active_host(server, &session)?;
+            // An explicit correction that ASP declines never participates in
+            // startup. An existing intent can still have a failed launch.
+            if fresh {
+                return Err(error);
+            }
+            Err(error)
+        }
+    };
+    match started {
         Ok((started, delivered)) => {
             answer["launch"] = json!({"status":"started","runtimeId":started["runtimeId"]});
-            if let Some(prompt) = call.first_turn.as_deref() {
-                answer["firstTurn"] = match delivered {
-                    Some(mut evidence) => {
-                        evidence["delivered"] = true.into();
-                        evidence["via"] = "birth".into();
-                        evidence
-                    }
-                    // The head was already running: the text is an ordinary turn.
-                    None => restart::ordinary_turn(server, &session, prompt).await,
-                };
+            if let Some(mut evidence) = delivered {
+                evidence["delivered"] = true.into();
+                evidence["via"] = "birth".into();
+                answer["firstTurn"] = evidence;
             }
+        }
+        Err(error) if matches!(error.code, "stale_context" | "successor_provision_conflict") => {
+            return Err(error);
         }
         Err(error) => {
-            answer["launch"] = json!({"status":"failed","code":error.code,"message":error.message});
+            answer["launch"] = restart::launch_failed(error, true);
             if call.first_turn.is_some() {
-                answer["firstTurn"] = json!({"delivered":false,"reason":"launch_failed"});
+                answer["firstTurn"] = restart::first_turn_failed(&answer["launch"]);
             }
         }
     }
-    let session = {
-        let db = server.read()?;
-        db.session(host)?
-    }
-    .unwrap_or(Value::Null);
-    if let Some(d) = session["lastAppliedIntentJson"].get("summonDirectives") {
-        answer["summonDirectives"] = d.clone();
+    if !directives.is_null() {
+        answer["summonDirectives"] = directives;
     }
     Ok(answer)
 }

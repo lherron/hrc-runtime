@@ -19,6 +19,7 @@ type ResolveRuntimeIntentOptions = {
   preferredMode?: HrcExecutionMode | undefined
   allowInteractiveSurfaceReuse?: boolean | undefined
   initialPrompt?: string | undefined
+  provision?: Partial<ProvisioningScalars> | undefined
 }
 
 /** Resolve a declaration for paths that the caller has already selected. */
@@ -30,7 +31,6 @@ export type ResolveRuntimeIntentByPathsRequest = ResolveRuntimeIntentOptions & {
   /** Present → project mode `root`; omitted → project mode `none` (projectless). */
   projectRoot?: string | undefined
   cwd: string
-  provision?: Partial<ProvisioningScalars> | undefined
   agentSources?: { agentsRoot?: string | undefined; aspHome?: string | undefined } | undefined
 }
 

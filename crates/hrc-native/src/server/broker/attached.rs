@@ -17,6 +17,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use std::{
     sync::Mutex,
@@ -152,6 +153,205 @@ pub struct Carry<'a> {
     pub run_id: &'a str,
 }
 
+/// Selection admitted by ASP before an exact Force startup. A fresh operation
+/// expects no reusable conversation. An exact reopen keeps the admitted seed.
+pub struct SuccessorStart {
+    pub selection: Value,
+    pub seed: Value,
+    pub fresh: bool,
+    pub staged_selection: Option<Value>,
+}
+
+impl SuccessorStart {
+    pub fn conflict(&self, session: &Value, reason: &str, observed: &Value) -> ApiError {
+        ApiError::domain(
+            StatusCode::CONFLICT,
+            "successor_provision_conflict",
+            "the exact successor cannot start with the admitted selection and conversation",
+            Some(
+                json!({"hostSessionId":session["hostSessionId"],"generation":session["generation"],
+                "reason":reason,"requestedSelection":Self::selection(&self.selection),
+                "observedSelection":Self::selection(observed)}),
+            ),
+        )
+    }
+
+    fn selection(selection: &Value) -> Value {
+        if selection["harness"].as_str().is_none() || selection["model"].as_str().is_none() {
+            return Value::Null;
+        }
+        json!({"harness":selection["harness"],"modelProvider":selection["modelProvider"],
+            "model":selection["model"],"reasoningEffort":selection["reasoningEffort"]})
+    }
+
+    pub fn check_seed(&self, db: &hrc_store::Store, session: &Value) -> Result<(), ApiError> {
+        let host = session["hostSessionId"].as_str().unwrap_or_default();
+        let current = db
+            .session(host)?
+            .ok_or_else(|| ApiError::missing_host(host))?;
+        if super::revival::effective_seed(&db.sqlite, &current)? != self.seed {
+            return Err(self.conflict(session, "continuation_changed", &Value::Null));
+        }
+        Ok(())
+    }
+
+    pub fn check_plan(
+        &self,
+        session: &Value,
+        selection: &Value,
+        seed: &Value,
+    ) -> Result<(), ApiError> {
+        let observed = Self::selection(selection);
+        if observed.is_null() || observed != Self::selection(&self.selection) {
+            return Err(self.conflict(session, "selection_mismatch", selection));
+        }
+        if !self.matches_seed(seed) {
+            return Err(self.conflict(session, "continuation_mismatch", selection));
+        }
+        Ok(())
+    }
+
+    fn matches_seed(&self, frozen: &Value) -> bool {
+        if self.seed.is_null() {
+            return frozen.is_null();
+        }
+        let family = |v: &Value| {
+            v["provider"]
+                .as_str()
+                .and_then(super::compile::provider_family)
+        };
+        frozen["key"] == self.seed["key"]
+            && frozen["kind"] == self.seed["kind"]
+            && family(frozen) == family(&self.seed)
+    }
+
+    fn check_live(
+        &self,
+        server: &Shared,
+        session: &Value,
+        rt: &db::Rt,
+        claim_intent: Option<&Value>,
+    ) -> Result<(), ApiError> {
+        let store = server.read()?;
+        let Some(invocation) = &rt.active_invocation_id else {
+            return Err(self.conflict(session, "frozen_selection_unavailable", &Value::Null));
+        };
+        let frozen: Option<(String, String)> = store
+            .sqlite
+            .query_row(
+                "SELECT json_extract(preparation_json, '$.admission.plan.selection'),
+                    COALESCE(json_extract(spec_projection_json, '$.continuation'), 'null')
+             FROM broker_invocations JOIN runtime_operations USING (operation_id)
+             WHERE invocation_id=? AND broker_invocations.runtime_id=?
+               AND startup_method='broker.startInvocationFromRequest'
+               AND json_type(preparation_json, '$.admission.plan.selection')='object'",
+                (invocation, &rt.runtime_id),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(anyhow::Error::from)?;
+        let Some((selection, spec)) = frozen else {
+            return Err(self.conflict(session, "frozen_selection_unavailable", &Value::Null));
+        };
+        let selection: Value = serde_json::from_str(&selection).map_err(anyhow::Error::from)?;
+        let frozen_seed: Value = serde_json::from_str(&spec).map_err(anyhow::Error::from)?;
+        let observed = Self::selection(&selection);
+        let requested = Self::selection(&self.selection);
+        let compatible = if let Some(intent) = claim_intent {
+            let explicit = |field: &str, raw_field: &str| {
+                intent["selection"][field].is_string()
+                    || intent["summonDirectives"][raw_field].is_string()
+            };
+            requested["harness"] == observed["harness"]
+                && requested["model"] == observed["model"]
+                && (!explicit("modelProvider", "model_provider")
+                    || requested["modelProvider"] == observed["modelProvider"])
+                && (!explicit("reasoningEffort", "reasoning_effort")
+                    || requested["reasoningEffort"] == observed["reasoningEffort"])
+        } else {
+            requested == observed
+        };
+        if observed.is_null() || !compatible {
+            return Err(self.conflict(session, "selection_mismatch", &selection));
+        }
+        if claim_intent.is_some() {
+            return Ok(());
+        }
+        let host = session["hostSessionId"].as_str().unwrap_or_default();
+        let current = store
+            .session(host)?
+            .ok_or_else(|| ApiError::missing_host(host))?;
+        let seed = super::revival::effective_seed(&store.sqlite, &current)?;
+        if self.fresh && !frozen_seed.is_null() {
+            return Err(self.conflict(session, "continuation_mismatch", &selection));
+        }
+        // A fresh birth can subsequently publish its own continuation. A
+        // desktop binding has no event from this invocation and cannot prove it.
+        if seed != self.seed || !self.matches_seed(&frozen_seed) {
+            let reported: bool = store
+                .sqlite
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM broker_invocation_events
+                 WHERE invocation_id=?1 AND type='continuation.updated'
+                   AND projection_status='applied' AND evidence_origin IS NULL
+                   AND json_extract(broker_event_json, '$.key')=?2
+                   AND json_extract(broker_event_json, '$.provider')=?3)",
+                    (invocation, seed["key"].as_str(), seed["provider"].as_str()),
+                    |row| row.get(0),
+                )
+                .map_err(anyhow::Error::from)?;
+            if !reported {
+                return Err(self.conflict(session, "continuation_changed", &selection));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub async fn start_successor(
+    server: &Shared,
+    session: Value,
+    intent: Value,
+    carry: Option<Carry<'_>>,
+    successor: &SuccessorStart,
+) -> Result<(Value, Option<Value>), ApiError> {
+    start_selected(
+        server,
+        session,
+        intent,
+        false,
+        None,
+        carry,
+        SelectionCheck::Successor(successor),
+    )
+    .await
+}
+
+pub async fn start_claim(
+    server: &Shared,
+    session: Value,
+    intent: Value,
+    fresh_pty: bool,
+    carry: Option<Carry<'_>>,
+) -> Result<(Value, Option<Value>), ApiError> {
+    let directives = super::compile::summon_directives(&intent).unwrap_or(Value::Null);
+    let explicit = (intent["selection"]["harness"].is_string()
+        || directives["harness"].is_string())
+        && (intent["selection"]["model"].is_string() || directives["model"].is_string());
+    let check = if explicit {
+        SelectionCheck::Claim
+    } else {
+        SelectionCheck::None
+    };
+    start_selected(server, session, intent, fresh_pty, None, carry, check).await
+}
+
+enum SelectionCheck<'a> {
+    None,
+    Claim,
+    Successor(&'a SuccessorStart),
+}
+
 /// `start` that may carry a prompt into the birth it makes. The second value
 /// is the birth's delivery evidence (runId, the launch run's broker
 /// submissionId) when this call's birth carried the prompt, and None when the
@@ -164,6 +364,31 @@ pub async fn start_carrying(
     gate: Option<&Mutex<Option<broker::AttachGate>>>,
     carry: Option<Carry<'_>>,
 ) -> Result<(Value, Option<Value>), ApiError> {
+    start_selected(
+        server,
+        session,
+        intent,
+        fresh_pty,
+        gate,
+        carry,
+        SelectionCheck::None,
+    )
+    .await
+}
+
+async fn start_selected(
+    server: &Shared,
+    mut session: Value,
+    intent: Value,
+    fresh_pty: bool,
+    gate: Option<&Mutex<Option<broker::AttachGate>>>,
+    carry: Option<Carry<'_>>,
+    check: SelectionCheck<'_>,
+) -> Result<(Value, Option<Value>), ApiError> {
+    let successor = match check {
+        SelectionCheck::Successor(successor) => Some(successor),
+        _ => None,
+    };
     let requested_tools = super::compile::requested_tools(&intent)?;
     // The attached door marks the selected seat operator-attach-pending.
     let attach_door = gate.is_some();
@@ -171,6 +396,24 @@ pub async fn start_carrying(
     // T-12418: select-or-birth is one decision per continuity (broker::seat_gate).
     let seat = broker::session_gate(server, &session).await;
     broker::require_active_host(server, &session)?;
+    if successor.is_some() {
+        let current = server
+            .read()?
+            .session(&host)?
+            .ok_or_else(|| ApiError::missing_host(&host))?;
+        if current["generation"] != session["generation"] {
+            return Err(ApiError::domain(
+                StatusCode::CONFLICT,
+                "stale_context",
+                "the successor generation changed",
+                Some(
+                    json!({"hostSessionId":host,"expectedGeneration":session["generation"],
+                    "activeGeneration":current["generation"]}),
+                ),
+            ));
+        }
+        session = current;
+    }
     let existing = {
         let db = server.read()?;
         let id: Option<String> = db
@@ -201,10 +444,52 @@ pub async fn start_carrying(
         None => None,
     };
     if let Some(rt) = live.filter(|_| !fresh_pty) {
+        if let Some(successor) = successor {
+            successor.check_live(server, &session, &rt, None)?;
+            if carry.is_some() {
+                return Err(ApiError::domain(
+                    StatusCode::CONFLICT,
+                    "first_turn_birth_lost",
+                    "a competing birth won the successor; no first turn was delivered",
+                    Some(
+                        json!({"hostSessionId":host,"generation":session["generation"],"runtimeId":rt.runtime_id}),
+                    ),
+                ));
+            }
+        } else if matches!(check, SelectionCheck::Claim) {
+            let selection =
+                broker::admit_selection(server, &session, &intent, &Value::Null).await?;
+            let admitted = SuccessorStart {
+                selection,
+                seed: Value::Null,
+                fresh: false,
+                staged_selection: None,
+            };
+            admitted.check_live(server, &session, &rt, Some(&intent))?;
+        }
         super::compile::require_runtime_tools(server, &rt, requested_tools)?;
         drop(seat);
         turns::publish_presentation(server, &rt.runtime_id, attach_door)?;
         return Ok((start_response(server, &rt.runtime_id)?, None));
+    }
+    if let Some(successor) = successor {
+        let db = server.read()?;
+        successor.check_seed(&db, &session)?;
+        if let Some(rt) = db
+            .runtimes_where("host_session_id=?", [&host])?
+            .into_iter()
+            .find(|r| {
+                r["status"]
+                    .as_str()
+                    .is_some_and(|s| s != "failed" && !lease::unavailable(s))
+            })
+        {
+            return Err(successor.conflict(
+                &session,
+                "runtime_already_serving",
+                &rt["runtimeStateJson"]["selection"],
+            ));
+        }
     }
     // Only a birth inside the gate carries the prompt (T-12418 single birth).
     let (prompt, run_id) = match &carry {
@@ -212,21 +497,21 @@ pub async fn start_carrying(
         None => ("", format!("run-{}", Uuid::new_v4())),
     };
     let attach = gate.and_then(|g| g.lock().unwrap().take());
-    let body = broker::birth(
-        server,
-        broker::Birth {
-            session,
-            intent,
-            prompt,
-            run_id: &run_id,
-            idempotency: None,
-            origin: None,
-            response_format: None,
-            first_turn_timeout_ms: None,
-            attach,
-        },
-    )
-    .await;
+    let birth = broker::Birth {
+        session,
+        intent,
+        prompt,
+        run_id: &run_id,
+        idempotency: None,
+        origin: None,
+        response_format: None,
+        first_turn_timeout_ms: None,
+        attach,
+    };
+    let body = match successor {
+        Some(successor) => broker::birth_successor(server, birth, successor).await,
+        None => broker::birth(server, birth).await,
+    };
     drop(seat);
     let body = body?;
     let runtime_id = body["runtimeId"].as_str().unwrap_or("").to_owned();
