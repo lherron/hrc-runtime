@@ -164,7 +164,7 @@ fn projection_days() -> f64 {
         .filter(|v| v.is_finite() && *v >= 0.0)
         .unwrap_or(7.0)
 }
-fn projection_since(input: Option<&str>) -> Result<String, ApiError> {
+pub(super) fn projection_since(input: Option<&str>) -> Result<String, ApiError> {
     let stamp = if let Some(value) = input {
         let millis = hrc_common::js::parse_date(value);
         millis

@@ -222,6 +222,43 @@ fn advance(previous: Option<&str>) -> String {
 }
 
 impl Store {
+    /// Namespace presence for the exact annotation lane of each requested scope.
+    /// A missing continuity has no result. A bare lane takes precedence over
+    /// its historical prefixed spelling, as in `annotation_lane`.
+    pub fn annotation_presence(
+        &self,
+        scopes: &[String],
+        lane: &str,
+        ns: &str,
+    ) -> Result<Vec<(String, bool)>> {
+        let mut stmt = self.sqlite.prepare_cached(
+            "SELECT wanted.value, EXISTS (
+                SELECT 1 FROM seat_annotations a
+                WHERE a.scope_ref = wanted.value AND a.lane_ref = c.lane_ref AND a.ns = ?4
+             )
+             FROM json_each(?1) wanted
+             JOIN continuities c ON c.scope_ref = wanted.value AND c.lane_ref = (
+                SELECT candidate.lane_ref
+                FROM continuities candidate
+                JOIN sessions s ON s.host_session_id = candidate.active_host_session_id
+                WHERE candidate.scope_ref = wanted.value AND candidate.lane_ref IN (?2, ?3)
+                ORDER BY candidate.lane_ref = ?2 DESC LIMIT 1
+             )
+             ORDER BY wanted.value",
+        )?;
+        Ok(stmt
+            .query_map(
+                params![
+                    serde_json::to_string(scopes)?,
+                    lane,
+                    format!("lane:{lane}"),
+                    ns
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The lane a seat's annotations live under. Continuities store the bare
     /// spelling, but rows written before T-14440 store a literal `lane:x`, and
     /// the session list still returns them as live seats. Annotations bind and

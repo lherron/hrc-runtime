@@ -9,6 +9,8 @@
 
 #[path = "server/front/accounting.rs"]
 mod accounting;
+#[path = "server/projection/annotation_presence.rs"]
+mod annotation_presence;
 #[path = "server/front/checkpoint.rs"]
 mod checkpoint;
 #[path = "server/front/diagnostics.rs"]
@@ -537,6 +539,8 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         index::handle(server, uri.path(), &query, local_only).await
     } else if method == Method::POST && uri.path() == member_continuities::ROUTE {
         member_continuities::handle(server, &body).await
+    } else if method == Method::POST && uri.path() == annotation_presence::ROUTE {
+        annotation_presence::handle(server, &body).await
     } else if method == Method::GET && uri.path() == "/v1/runtime-diagnostics" {
         diagnostics::handle(server, &query)
     } else if method == Method::GET && uri.path() == "/v1/doctor" {
@@ -847,6 +851,7 @@ fn implemented(method: &Method, path: &str) -> bool {
                 "/v1/runtimes/read",
                 "/v1/sessions/read",
                 member_continuities::ROUTE,
+                annotation_presence::ROUTE,
                 "/v1/internal/mail/hint-decision",
                 "/v1/internal/mail/stop-decision",
                 "/v1/events/append",

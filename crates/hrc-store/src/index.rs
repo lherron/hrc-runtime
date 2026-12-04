@@ -89,6 +89,39 @@ pub fn retain_latest_generation(sessions: &mut Vec<Value>) -> Result<()> {
 }
 
 impl Store {
+    /// Distinct scopes in the recent latest-generation projection with at
+    /// least one non-archived lane. Keep generation ties, as the list does.
+    pub fn annotation_projection_scopes(
+        &self,
+        since: &str,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let mut stmt = self.sqlite.prepare_cached(&format!(
+            "WITH projected AS (
+                SELECT s.scope_ref, s.status, s.generation,
+                       CASE WHEN s.lane_ref IN ('main', 'lane:main') THEN 'main'
+                            WHEN substr(s.lane_ref, 1, 5) = 'lane:' THEN s.lane_ref
+                            ELSE 'lane:' || s.lane_ref END AS lane
+                FROM sessions s WHERE s.scope_ref > ?1 AND {}
+             ), latest AS (
+                SELECT scope_ref, status,
+                       MAX(generation) OVER (PARTITION BY scope_ref, lane) AS latest,
+                       generation
+                FROM projected
+             )
+             SELECT DISTINCT scope_ref FROM latest
+             WHERE generation = latest AND status <> 'archived'
+             ORDER BY scope_ref LIMIT ?3",
+            recent_sessions()
+        ))?;
+        Ok(stmt
+            .query_map(rusqlite::params![after, since, limit as i64], |row| {
+                row.get(0)
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// A `/v1/sessions` row's identity and title. Bun's scoped list maps
     /// through the store repository (identity last); the unscoped projection
     /// maps through mapSessionRow(row, db).

@@ -3983,6 +3983,22 @@
     },
     {
       "package": "hrc-core",
+      "symbol": "ReadSessionAnnotationPresenceRequest",
+      "kind": "type",
+      "file": "packages/hrc-core/src/session-annotations.ts",
+      "hash": "hrc-core|ReadSessionAnnotationPresenceRequest|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-core",
+      "symbol": "ReadSessionAnnotationPresenceResponse",
+      "kind": "type",
+      "file": "packages/hrc-core/src/session-annotations.ts",
+      "hash": "hrc-core|ReadSessionAnnotationPresenceResponse|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-core",
       "symbol": "readToolResultSpillDescriptor",
       "kind": "value",
       "file": "packages/hrc-core/src/tool-result-storage.ts",
@@ -5931,6 +5947,22 @@
       "kind": "type",
       "file": "packages/hrc-sdk/src/types.ts",
       "hash": "hrc-sdk|ReadMemberContinuitiesResponse|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "ReadSessionAnnotationPresenceRequest",
+      "kind": "type",
+      "file": "packages/hrc-core/src/session-annotations.ts",
+      "hash": "hrc-sdk|ReadSessionAnnotationPresenceRequest|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "ReadSessionAnnotationPresenceResponse",
+      "kind": "type",
+      "file": "packages/hrc-core/src/session-annotations.ts",
+      "hash": "hrc-sdk|ReadSessionAnnotationPresenceResponse|type",
       "count": 1
     },
     {

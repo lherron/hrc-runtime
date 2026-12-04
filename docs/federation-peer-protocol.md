@@ -29,6 +29,7 @@ availability is discovered from health capabilities and route presence.
 | `GET` / `PUT` | `/v1/sessions/work` | Read or write the session's work link on the continuity home. |
 | `GET` / `PATCH` | `/v1/sessions/metadata` | Read or patch API metadata on the continuity home; cosmetic writes need no additional authority check. |
 | `GET` / `PUT` | `/v1/sessions/annotations` | Read or put annotations on the home; GET with literal `localOnly=true` refuses `403 local_only_forbidden`. |
+| `POST` | `/v1/sessions/annotation-presence/read` | Read namespace presence for a bounded set of scopes from the receiving node's own store. |
 | `POST` | `/v1/sessions/annotations/delete` | Delete a home annotation with its fence. |
 | `POST` | `/v1/sessions/annotations/act` | Append an annotation action on the home. |
 | `POST` | `/v1/sessions/resolve` | Read-only resolve on the scope home (T-10418). The body must be exactly `{ sessionRef, create?: false }`; `create: true`, `summonIntent` or `runtimeIntent` is `403 peer_read_only` before any create path. |
@@ -96,6 +97,31 @@ confirmed. Start a fresh walk to refresh coverage.
 Recheck the exact owner, scope and lane before using its host or work fence
 for an action. Reachability for discovery provides no delivery authority or
 transport. See the [member continuity contract](../architecture/contracts/member-continuity-read.yaml).
+
+## Annotation presence discovery
+
+`HrcClient.readSessionAnnotationPresence({ ns, laneRef?, limit?, cursor? })`
+calls `POST /v1/sessions/annotation-presence/read` on the Unix control socket.
+Candidates are scopes with at least one non-archived lane in the local
+`listSessions({ latestGeneration: true })` projection. The read checks the
+requested annotation lane (default `main`) through exact home authority.
+An annotation on the continuity or any of its generations counts. The
+same bare-lane and legacy-lane precedence as the exact annotation read applies.
+Each positive returns its scope, lane and answering node.
+
+`limit` bounds scopes examined, defaults to 1,000 and accepts 1–1,000.
+Follow `nextCursor` even when a page reports no positive items. Use the same
+namespace and lane throughout the walk. The cursor carries the initial
+projection cutoff and an exclusive scope key. Each page reads current state.
+Use the annotation event stream to reconcile edits during a walk.
+
+Every page reports coverage through `complete` and scope-specific `issues`.
+Retain verified positives from all pages. A walk establishes namespace absence
+only after reaching its last page with complete coverage on every page.
+The entry node groups foreign scopes by home. An authenticated home reads
+only its own ledger. A home lacking the batch route uses exact scoped reads
+with bounded concurrency. An issue for one scope does not invalidate
+successful reads for other scopes on that home.
 
 ## Placement contract
 

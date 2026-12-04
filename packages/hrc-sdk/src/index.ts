@@ -163,6 +163,8 @@ export type {
   SessionAnnotationWriteOptions,
   ListSessionAnnotationsRequest,
   ListSessionAnnotationsResponse,
+  ReadSessionAnnotationPresenceRequest,
+  ReadSessionAnnotationPresenceResponse,
   PutSessionAnnotationRequest,
   PutSessionAnnotationResponse,
   DeleteSessionAnnotationRequest,

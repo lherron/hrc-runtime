@@ -12,6 +12,7 @@ const EXACT: &[(&str, &str)] = &[
     ("GET", "/v1/sessions"),
     ("POST", "/v1/sessions/read"),
     ("POST", super::member_continuities::ROUTE),
+    ("POST", super::annotation_presence::ROUTE),
     ("GET", "/v1/sessions/page"),
     ("GET", "/v1/sessions/facets"),
     ("GET", "/v1/events"),

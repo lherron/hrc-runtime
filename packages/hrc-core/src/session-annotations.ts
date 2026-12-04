@@ -1,7 +1,7 @@
 /**
  * Seat annotations (seat-annotations r1.1 §3–4): namespaced, kinded opaque JSON
  * objects on a seat (continuity) or one of its generations. rusthrc owns
- * storage and admission; these are the wire shapes of its four routes.
+ * storage and admission; these are its wire shapes.
  */
 import type { SessionMetadataTarget } from './session-metadata.js'
 
@@ -51,6 +51,24 @@ export type ListSessionAnnotationsRequest = SessionMetadataTarget & {
   kind?: string | undefined
 }
 export type ListSessionAnnotationsResponse = { annotations: SessionAnnotation[] }
+
+export type ReadSessionAnnotationPresenceRequest = {
+  ns: string
+  /** Defaults to main. */
+  laneRef?: string | undefined
+  /** Scopes examined per page. Defaults to 1000, the maximum. */
+  limit?: number | undefined
+  cursor?: string | undefined
+}
+
+export type ReadSessionAnnotationPresenceResponse = {
+  items: { scopeRef: string; laneRef: string; nodeId: string }[]
+  issues: { scopeRef: string; code: string; nodeId?: string | undefined }[]
+  /** Coverage of this page. The full walk needs complete coverage on every page. */
+  complete: boolean
+  /** Follow even when this page contains no positive items. */
+  nextCursor?: string | undefined
+}
 
 export type PutSessionAnnotationRequest = SessionAnnotationKey & {
   body: Record<string, unknown>

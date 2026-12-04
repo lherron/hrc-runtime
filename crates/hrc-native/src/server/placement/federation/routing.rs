@@ -2,7 +2,7 @@
 //! (federation/scope-read-routing.ts, T-10418). Home authority decides before
 //! any local continuity read; a foreign scope is forwarded to its home's peer
 //! listener, which answers localOnly so a forwarded read never takes a second hop.
-use super::{Authority, ledger_row, log, request_headers, resolve_home, transport_text};
+use super::{Authority, LedgerRow, ledger_row, log, request_headers, resolve_home, transport_text};
 use crate::server::{ApiError, Server};
 use axum::{
     body::{Body, Bytes},
@@ -145,13 +145,25 @@ pub(in crate::server) async fn foreign_read_home(
     server: &Server,
     raw: &str,
 ) -> Result<Option<String>, ApiError> {
-    // Only agent scopes are ever placed; anything else reads locally.
     let scope = raw.trim();
+    let local = if hrc_common::scope::validate_scope(scope).is_ok() {
+        ledger_row(&server.read()?.sqlite, scope)
+    } else {
+        None
+    };
+    foreign_read_home_from(server, scope, local).await
+}
+
+pub(in crate::server) async fn foreign_read_home_from(
+    server: &Server,
+    scope: &str,
+    local: Option<LedgerRow>,
+) -> Result<Option<String>, ApiError> {
+    // Only agent scopes are ever placed; anything else reads locally.
     if scope.is_empty() || hrc_common::scope::validate_scope(scope).is_err() {
         return Ok(None);
     }
     let node = &server.federation;
-    let local = ledger_row(&server.read()?.sqlite, scope);
     let resolution = resolve_home(node, local, scope, node.configured(), true, |error| {
         log(
             "warn",
@@ -179,6 +191,55 @@ pub(in crate::server) async fn foreign_read_home(
         Authority::Bound { local: true, .. } => Ok(None),
         Authority::Bound { binding, .. } => Ok(Some(binding.home)),
     }
+}
+
+/// Older peers only support the exact annotation read. Reuse its relay and
+/// classify each result separately.
+pub(in crate::server) async fn exact_annotation_presence(
+    server: &Server,
+    peer: &FederationPeer,
+    scope: &str,
+    lane: &str,
+    ns: &str,
+) -> Result<bool, &'static str> {
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("scopeRef", scope)
+        .append_pair("laneRef", lane)
+        .append_pair("ns", ns)
+        .finish();
+    let uri = format!("/v1/sessions/annotations?{query}")
+        .parse::<Uri>()
+        .map_err(|_| "session_home_malformed")?;
+    let scoped = Scoped {
+        scope: scope.to_owned(),
+        method: Method::GET,
+        body: None,
+        principal: false,
+        stream: false,
+        resolve: false,
+    };
+    let response = forward_json(
+        server,
+        &scoped,
+        scope,
+        &peer.node_id,
+        peer,
+        &uri,
+        &HeaderMap::new(),
+    )
+    .await
+    .map_err(|error| error.code)?;
+    if !response.status().is_success() {
+        return Err("session_home_unreachable");
+    }
+    let body = axum::body::to_bytes(response.into_body(), MAX_BYTES)
+        .await
+        .map_err(|_| "session_home_malformed")?;
+    let value: Value = serde_json::from_slice(&body).map_err(|_| "session_home_malformed")?;
+    value["annotations"]
+        .as_array()
+        .map(|rows| !rows.is_empty())
+        .ok_or("session_home_malformed")
 }
 
 /// `routeScopeRead`: `Ok(None)` local, `Ok(Some(peer))` forward, or a 503.

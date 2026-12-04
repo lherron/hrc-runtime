@@ -25,7 +25,7 @@ pub mod summon;
 
 pub use locate::{bindings, designations, locate};
 pub use projection::{peer_health, runtimes};
-pub(super) use routing::foreign_read_home;
+pub(super) use routing::{exact_annotation_presence, foreign_read_home, foreign_read_home_from};
 pub use routing::{route_request, scope_of};
 
 use super::stderr_json;
@@ -853,23 +853,23 @@ fn registry_path(state: &Path) -> PathBuf {
 
 /// PlacementLedgerRepository.get.
 pub fn ledger_row(db: &Connection, scope: &str) -> Option<LedgerRow> {
-    db.query_row(
+    db.prepare_cached(
         "SELECT home_node_id, state, retired_at, retirement_reason, created_at, updated_at
            FROM placement_ledger WHERE scope_ref = ?",
-        [scope],
-        |r| {
-            Ok(LedgerRow {
-                binding: Binding {
-                    home: r.get(0)?,
-                    created_at: r.get(4)?,
-                    updated_at: r.get(5)?,
-                },
-                state: r.get(1)?,
-                retired_at: r.get(2)?,
-                retirement_reason: r.get(3)?,
-            })
-        },
     )
+    .ok()?
+    .query_row([scope], |r| {
+        Ok(LedgerRow {
+            binding: Binding {
+                home: r.get(0)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+            },
+            state: r.get(1)?,
+            retired_at: r.get(2)?,
+            retirement_reason: r.get(3)?,
+        })
+    })
     .ok()
 }
 

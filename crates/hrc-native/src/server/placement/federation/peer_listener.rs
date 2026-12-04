@@ -19,7 +19,7 @@ use axum::{
 use hrc_store::timestamp;
 use serde_json::{Map, Value, json};
 
-pub const ROUTE_KEYS: [&str; 31] = [
+pub const ROUTE_KEYS: [&str; 32] = [
     "GET /v1/federation/health",
     "POST /v1/runtimes/read",
     "GET /v1/sessions/work",
@@ -34,6 +34,7 @@ pub const ROUTE_KEYS: [&str; 31] = [
     "GET /v1/sessions/get",
     "GET /v1/sessions/page",
     "POST /v1/sessions/member-continuities/read",
+    "POST /v1/sessions/annotation-presence/read",
     "GET /v1/sessions/facets",
     "POST /v1/sessions/resolve",
     "GET /v1/events/tail",
@@ -320,6 +321,10 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
         ("POST", crate::server::member_continuities::ROUTE) => Ok(
             crate::server::member_continuities::peer_handle(server, &body)
                 .await
+                .unwrap_or_else(IntoResponse::into_response),
+        ),
+        ("POST", crate::server::annotation_presence::ROUTE) => Ok(
+            crate::server::annotation_presence::peer_handle(server, &body)
                 .unwrap_or_else(IntoResponse::into_response),
         ),
         ("GET", "/v1/sessions/page" | "/v1/sessions/facets") => {
@@ -612,7 +617,7 @@ mod tests {
 
     #[test]
     fn allowlist_names_the_session_writes_once() {
-        assert_eq!(ROUTE_KEYS.len(), 31);
+        assert_eq!(ROUTE_KEYS.len(), 32);
         assert_eq!(
             ROUTE_KEYS.iter().collect::<HashSet<_>>().len(),
             ROUTE_KEYS.len()
@@ -621,6 +626,7 @@ mod tests {
         for key in [
             "POST /v1/runtimes/read",
             "POST /v1/sessions/member-continuities/read",
+            "POST /v1/sessions/annotation-presence/read",
             "GET /v1/sessions",
             "GET /v1/sessions/metadata",
             "PATCH /v1/sessions/metadata",

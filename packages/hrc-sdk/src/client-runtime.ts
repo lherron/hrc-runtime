@@ -9,6 +9,8 @@ import type {
   PatchSessionMetadataRequest,
   PutSessionAnnotationRequest,
   PutSessionAnnotationResponse,
+  ReadSessionAnnotationPresenceRequest,
+  ReadSessionAnnotationPresenceResponse,
   SessionAnnotationWriteOptions,
   SessionAttentionResponse,
   SessionGetResponse,
@@ -793,6 +795,15 @@ export class HrcClientRuntimeMethods extends HrcClientTransport {
   ): Promise<ListSessionAnnotationsResponse> {
     return this.getJson<ListSessionAnnotationsResponse>(
       buildPath('/v1/sessions/annotations', request)
+    )
+  }
+
+  async readSessionAnnotationPresence(
+    request: ReadSessionAnnotationPresenceRequest
+  ): Promise<ReadSessionAnnotationPresenceResponse> {
+    return this.postJson<ReadSessionAnnotationPresenceResponse>(
+      '/v1/sessions/annotation-presence/read',
+      request
     )
   }
 
