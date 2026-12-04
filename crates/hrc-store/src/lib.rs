@@ -20,7 +20,7 @@ pub use annotations::{
 };
 pub mod attention;
 mod broker;
-pub use broker::HOST_SESSION_RETIRED;
+pub use broker::{HOST_SESSION_RETIRED, SteerAdmission};
 mod broker_reads;
 mod events;
 mod index;

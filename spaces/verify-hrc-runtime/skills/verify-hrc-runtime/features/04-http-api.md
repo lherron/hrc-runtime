@@ -17,6 +17,17 @@ observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`d
 
 ## Sub-features
 
+- `POST /v1/submissions/steer` with `waitFor: "admitted"` returns HTTP 202 after HRC
+  commits the receipt. The response has `responseStage: "admitted"`, `submissionId`,
+  `runId`, `runtimeId`, `hostSessionId`, and `generation`. Reusing the idempotency key
+  returns the same receipt even during delivery. The default waits for the broker
+  reply (`responseStage: "accepted"`); `wait: true` requests terminal
+  (`responseStage: "terminal"`) and cannot be combined with admission-only mode.
+  Read settlement with `GET /v1/broker-events/query?op=disposition&runtimeId=...&submissionId=...`.
+  A result of `submission.indeterminate` reports an unresolved delivery. Later
+  matching broker evidence takes precedence. Use `includeRetained=true` to include
+  retained producer evidence. T-15450's isolated qualification and installed
+  max3 probe are in the task artifacts.
 - `GET /v1/health` → `{"ok":true}`.
 - `GET /v1/events/head` → `{hrcSeq, brokerCommit}` (`{"hrcSeq":124,"brokerCommit":106}`, 2026-11-02, T-12291).
 - `GET /v1/events/tail?limit=N[&beforeHrcSeq=S&ledgerIncarnationId=I][&<filters>]`: newest page in

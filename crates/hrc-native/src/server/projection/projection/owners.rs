@@ -284,6 +284,57 @@ pub fn exact_turn_owner(db: &Connection, envelope: &Value) -> Result<Option<Stri
 fn coord_key(c: &Coord) -> (String, Option<i64>, Option<i64>) {
     (c.turn_id.clone(), c.harness_generation, c.turn_attempt)
 }
+
+/// An argv launch has no caller-minted native input. The first exact,
+/// input-less turn and its own execution fact can bind the HRC receipt even
+/// when the producer's reply was lost and the facts arrive through retention.
+pub fn bind_steer_launch(db: &Connection, envelope: &Value, runtime: &str) -> Result<()> {
+    if envelope["type"] != "submission.executed" {
+        return Ok(());
+    }
+    let invocation = envelope["invocationId"].as_str().unwrap_or("");
+    let (Some(submission), Some(target)) =
+        (payload_submission_id(&envelope["payload"]), coord(envelope))
+    else {
+        return Ok(());
+    };
+    let pending = db::exists(
+        db,
+        "SELECT 1 FROM steer_admissions WHERE invocation_id=? AND runtime_id=? AND launch_submission_id IS NULL",
+        params![invocation, runtime],
+    )?;
+    if !pending {
+        return Ok(());
+    }
+    let first = list_stored(
+        db,
+        invocation,
+        &["turn.started"],
+        ListFilter {
+            runtime_id: Some(runtime),
+            through_seq: envelope["seq"].as_i64(),
+            has_turn_id: true,
+            limit: Some(1),
+            ..Default::default()
+        },
+    )?;
+    if first
+        .first()
+        .is_none_or(|first| first.input_id.is_some() || stored_coord(first) != target)
+    {
+        return Ok(());
+    }
+    if let Some(run_id) = exact_turn_owner(db, envelope)?
+        && run(db, &run_id)?.is_some_and(|r| r.launch_carried_invoke())
+    {
+        db.execute(
+            "UPDATE steer_admissions SET launch_submission_id=?
+             WHERE run_id=? AND invocation_id=? AND runtime_id=? AND launch_submission_id IS NULL",
+            params![submission, run_id, invocation, runtime],
+        )?;
+    }
+    Ok(())
+}
 fn turn_brackets(db: &Connection, envelope: &Value) -> Result<Vec<Stored>> {
     list_stored(
         db,

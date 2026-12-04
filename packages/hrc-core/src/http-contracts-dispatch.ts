@@ -549,16 +549,18 @@ type HrcSessionBoundSubmissionRequest = HrcSubmissionRequestBase & {
   establishedBrokerInvocationId?: string | undefined
 }
 
-/** Steer is a free-rider: wait, turnPolicy, obligation and reply are unrepresentable. */
 /**
  * Steer = send now: the body joins the running turn, or starts one when none is
- * running. `wait` blocks until the turn it joined or started is terminal.
+ * running. Default waits for broker acceptance. `wait: true` waits for the
+ * turn to finish. `waitFor: 'admitted'` returns after durable HRC admission.
  */
 export type SteerSubmissionRequest = HrcSubmissionRequestBase & {
   /** Optional for format1; required by the runless format2 admission path. */
   idempotencyKey?: string | undefined
-  wait?: boolean | undefined
-}
+} & (
+    | { wait?: boolean | undefined; waitFor?: undefined }
+    | { wait?: false | undefined; waitFor: 'admitted' }
+  )
 
 export type EnqueueSubmissionRequest = HrcSessionBoundSubmissionRequest & {
   ttlMs?: number | undefined
@@ -681,3 +683,19 @@ export type HrcSubmissionResponse = HrcSubmissionResponseBase &
     | { admission: 'admitted'; disposition: HrcSubmissionCursorlessDisposition }
     | { admission: 'rejected' }
   )
+
+export type HrcSteerResponse =
+  | (HrcSubmissionResponse & { responseStage?: 'accepted' | 'terminal' | undefined })
+  | {
+      admission: 'admitted'
+      responseStage: 'admitted'
+      submissionId: string
+      runId: string
+      hostSessionId: string
+      generation: number
+      runtimeId: string
+      effectiveDoor: HrcSubmissionDoor
+      requestedDoor?: HrcSubmissionDoor | undefined
+      downgradeReason?: HrcSubmissionDoorDowngradeReason | undefined
+      replayed: boolean
+    }

@@ -64,6 +64,7 @@ import type {
   EnqueueSubmissionRequest,
   HrcActiveRunContributionRequest,
   HrcActiveRunContributionResponse,
+  HrcSteerResponse,
   HrcSubmissionResponse,
   InspectRuntimeRequest,
   InspectRuntimeResponse,
@@ -392,12 +393,20 @@ export class HrcClientRuntimeMethods extends HrcClientTransport {
     })
   }
 
-  /** `signal` lets a waiting caller (`wait: true`) bound the server-side wait. */
+  /** `signal` lets a waiting caller stop waiting for the HTTP response. */
+  async steer(
+    request: SteerSubmissionRequest & { waitFor?: undefined },
+    options?: { signal?: AbortSignal | undefined }
+  ): Promise<Exclude<HrcSteerResponse, { responseStage: 'admitted' }>>
   async steer(
     request: SteerSubmissionRequest,
     options?: { signal?: AbortSignal | undefined }
-  ): Promise<HrcSubmissionResponse> {
-    return this.postJson<HrcSubmissionResponse>('/v1/submissions/steer', request, options?.signal)
+  ): Promise<HrcSteerResponse>
+  async steer(
+    request: SteerSubmissionRequest,
+    options?: { signal?: AbortSignal | undefined }
+  ): Promise<HrcSteerResponse> {
+    return this.postJson<HrcSteerResponse>('/v1/submissions/steer', request, options?.signal)
   }
 
   async enqueue(

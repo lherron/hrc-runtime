@@ -34,6 +34,7 @@ pub struct Options<'a> {
     /// executeHeadlessBrokerInputTurn whatever the runtime transport (a
     /// verified continuation of an accepted headless run).
     pub headless: bool,
+    pub early_steer: Option<&'a super::early_steer::Pending>,
 }
 
 /// findReusableProducerSelectedRuntime: the latest live broker runtime, after a
@@ -201,6 +202,127 @@ fn turn_live(
     })
 }
 
+/// Commit the run and its input identity before offering the input to the broker.
+fn record_input_run(
+    server: &Shared,
+    plan: &Plan,
+    rt: &db::Rt,
+    o: &Options<'_>,
+    invocation: &str,
+    route: &str,
+    transport: &str,
+) -> Result<String, ApiError> {
+    let session = &plan.session;
+    let door = plan.effective_door.as_str();
+    // The submission id, minted and committed before the call so the run's
+    // events are found by id however they interleave with the reply
+    // (T-13704). Attribution only: admission is still written from the reply.
+    let minted = o.early_steer.map_or_else(
+        || format!("hrc-{}", uuid::Uuid::new_v4()),
+        |early| early.submission_id.clone(),
+    );
+    let early_receipt = o
+        .early_steer
+        .map(|early| early.receipt(session, o.run_id, &rt.runtime_id, &plan.door_report));
+    server.write(|db| -> Result<(), ApiError> {
+        let tx = db.sqlite.transaction().map_err(anyhow::Error::from)?;
+        if o.early_steer.is_some() {
+            let host = session["hostSessionId"].as_str().unwrap_or("");
+            let active = db::exists(
+                &tx,
+                "SELECT 1 FROM sessions s JOIN continuities c ON c.active_host_session_id=s.host_session_id
+                 JOIN runtimes r ON r.host_session_id=s.host_session_id
+                 WHERE s.status='active' AND s.host_session_id=? AND r.runtime_id=? AND r.active_invocation_id=?",
+                params![host, rt.runtime_id, invocation],
+            )?;
+            if !active {
+                return Err(unavailable("steer target changed before admission", json!({"runtimeId":rt.runtime_id})));
+            }
+        }
+        let now = hrc_store::timestamp();
+        match db::run(&tx, o.run_id)? {
+            Some(r) if r.status != "accepted" => {
+                return Err(unavailable(
+                    "preaccepted broker input is not dispatchable",
+                    json!({"runtimeId":rt.runtime_id,"runId":o.run_id,"status":r.status,"route":route}),
+                ));
+            }
+            Some(_) => db::update_run(
+                &tx,
+                o.run_id,
+                &[
+                    ("runtime_id", db::text(rt.runtime_id.as_str())),
+                    ("invocation_id", db::text(invocation)),
+                    (
+                        "operation_id",
+                        db::opt_text(rt.active_operation_id.as_deref()),
+                    ),
+                    ("minted_submission_id", db::text(minted.as_str())),
+                    ("updated_at", db::text(now.as_str())),
+                ],
+            )?,
+            None => {
+                tx.execute(
+                    "INSERT INTO runs (run_id, host_session_id, runtime_id, scope_ref, lane_ref, generation, transport, status, accepted_at, updated_at, invocation_id, operation_id, dispatch_idempotency_key, origin_actor, origin_kind, origin_causation_ref, execution_format, minted_submission_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'accepted', ?, ?, ?, ?, ?, ?, ?, ?, 'format1', ?)",
+                    params![o.run_id, session["hostSessionId"].as_str(), rt.runtime_id, session["scopeRef"].as_str(), session["laneRef"].as_str().map(hrc_store::storage_lane), session["generation"].as_i64(), transport, now, now, invocation, rt.active_operation_id, o.idempotency_key, o.origin.and_then(|x| x["actor"].as_str()), o.origin.and_then(|x| x["kind"].as_str()), o.origin.and_then(|x| x["causationRef"].as_str()), minted],
+                ).map_err(anyhow::Error::from)?;
+            }
+        }
+        if let Some(repair) = o.repair {
+            tx
+                .execute(
+                    "UPDATE runs SET correlation_json=? WHERE run_id=?",
+                    params![repair.to_string(), o.run_id],
+                )
+                .map_err(anyhow::Error::from)?;
+        }
+        // A steer that starts a turn arms the first-turn watch like an invoke;
+        // one absorbed into a live turn does not.
+        if door != "enqueue"
+            && (door != "steer" || !turn_live(&tx, rt, invocation, o.run_id)?)
+        {
+            let identity = json!({"runtimeId":rt.runtime_id,"generation":session["generation"],"runId":o.run_id,"invocationId":invocation});
+            projected::arm_first_turn(
+                &tx,
+                &identity,
+                session,
+                transport,
+                o.first_turn_timeout_ms,
+            );
+        }
+        if transport != "tmux" {
+            let ev = events::Ev {
+                ts: hrc_store::timestamp(),
+                host_session_id: session["hostSessionId"].as_str().unwrap_or("").into(),
+                scope_ref: session["scopeRef"].as_str().unwrap_or("").into(),
+                lane_ref: hrc_store::storage_lane(session["laneRef"].as_str().unwrap_or("")).into(),
+                generation: session["generation"].as_i64().unwrap_or(0),
+                runtime_id: Some(rt.runtime_id.clone()),
+                run_id: Some(o.run_id.to_owned()),
+                transport: Some("headless".into()),
+                ..Default::default()
+            };
+            events::append(
+                &tx,
+                "turn.user_prompt",
+                &ev,
+                &events::user_prompt_payload(o.prompt),
+            )?;
+        }
+        if let (Some(early), Some(receipt)) = (o.early_steer, &early_receipt) {
+            early.record(&server.started_at, receipt)
+                .insert(&tx, o.run_id, invocation, &rt.runtime_id)?;
+        }
+        tx.commit().map_err(anyhow::Error::from)?;
+        Ok(())
+    })?;
+    server.ledger_committed();
+    if let (Some(early), Some(receipt)) = (o.early_steer, early_receipt) {
+        early.publish(receipt);
+    }
+    Ok(minted)
+}
+
 /// executeInteractiveBrokerInputTurn / executeHeadlessBrokerInputTurn
 async fn input_turn(
     server: &Shared,
@@ -227,84 +349,7 @@ async fn input_turn(
     };
     crate::server::response_format::assert_runtime(server, rt, o.response_format, route)?;
     let door = plan.effective_door.as_str();
-    // The submission id, minted and committed before the call so the run's
-    // events are found by id however they interleave with the reply
-    // (T-13704). Attribution only: admission is still written from the reply.
-    let minted = format!("hrc-{}", uuid::Uuid::new_v4());
-    server.write(|db| -> Result<(), ApiError> {
-        let now = hrc_store::timestamp();
-        match db::run(&db.sqlite, o.run_id)? {
-            Some(r) if r.status != "accepted" => {
-                return Err(unavailable(
-                    "preaccepted broker input is not dispatchable",
-                    json!({"runtimeId":rt.runtime_id,"runId":o.run_id,"status":r.status,"route":route}),
-                ));
-            }
-            Some(_) => db::update_run(
-                &db.sqlite,
-                o.run_id,
-                &[
-                    ("runtime_id", db::text(rt.runtime_id.as_str())),
-                    ("invocation_id", db::text(invocation.as_str())),
-                    (
-                        "operation_id",
-                        db::opt_text(rt.active_operation_id.as_deref()),
-                    ),
-                    ("minted_submission_id", db::text(minted.as_str())),
-                    ("updated_at", db::text(now.as_str())),
-                ],
-            )?,
-            None => {
-                db.sqlite.execute(
-                    "INSERT INTO runs (run_id, host_session_id, runtime_id, scope_ref, lane_ref, generation, transport, status, accepted_at, updated_at, invocation_id, operation_id, dispatch_idempotency_key, origin_actor, origin_kind, origin_causation_ref, execution_format, minted_submission_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'accepted', ?, ?, ?, ?, ?, ?, ?, ?, 'format1', ?)",
-                    params![o.run_id, session["hostSessionId"].as_str(), rt.runtime_id, session["scopeRef"].as_str(), session["laneRef"].as_str().map(hrc_store::storage_lane), session["generation"].as_i64(), transport, now, now, invocation, rt.active_operation_id, o.idempotency_key, o.origin.and_then(|x| x["actor"].as_str()), o.origin.and_then(|x| x["kind"].as_str()), o.origin.and_then(|x| x["causationRef"].as_str()), minted],
-                ).map_err(anyhow::Error::from)?;
-            }
-        }
-        if let Some(repair) = o.repair {
-            db.sqlite
-                .execute(
-                    "UPDATE runs SET correlation_json=? WHERE run_id=?",
-                    params![repair.to_string(), o.run_id],
-                )
-                .map_err(anyhow::Error::from)?;
-        }
-        // A steer that starts a turn arms the first-turn watch like an invoke;
-        // one absorbed into a live turn does not.
-        if door != "enqueue"
-            && (door != "steer" || !turn_live(&db.sqlite, rt, &invocation, o.run_id)?)
-        {
-            let identity = json!({"runtimeId":rt.runtime_id,"generation":session["generation"],"runId":o.run_id,"invocationId":invocation});
-            projected::arm_first_turn(
-                &db.sqlite,
-                &identity,
-                session,
-                transport,
-                o.first_turn_timeout_ms,
-            );
-        }
-        if !interactive {
-            let ev = events::Ev {
-                ts: hrc_store::timestamp(),
-                host_session_id: session["hostSessionId"].as_str().unwrap_or("").into(),
-                scope_ref: session["scopeRef"].as_str().unwrap_or("").into(),
-                lane_ref: hrc_store::storage_lane(session["laneRef"].as_str().unwrap_or("")).into(),
-                generation: session["generation"].as_i64().unwrap_or(0),
-                runtime_id: Some(rt.runtime_id.clone()),
-                run_id: Some(o.run_id.to_owned()),
-                transport: Some("headless".into()),
-                ..Default::default()
-            };
-            events::append(
-                &db.sqlite,
-                "turn.user_prompt",
-                &ev,
-                &events::user_prompt_payload(o.prompt),
-            )?;
-        }
-        Ok(())
-    })?;
-    server.ledger_committed();
+    let minted = record_input_run(server, plan, rt, o, &invocation, route, transport)?;
     let principal = session["scopeRef"].as_str().unwrap_or("");
     let fallback_origin = json!({"principalRef":o.origin.and_then(|x| x["actor"].as_str()).unwrap_or("system:hrc"),"scopeRef":principal});
     let origin = o.submission_origin.cloned().unwrap_or(fallback_origin);
@@ -312,9 +357,11 @@ async fn input_turn(
         server,
         Submit {
             runtime_id: &rt.runtime_id,
-            expected_invocation: plan.requested_tools.as_ref().map(|_| invocation.as_str()),
+            expected_invocation: (plan.requested_tools.is_some() || o.early_steer.is_some())
+                .then_some(invocation.as_str()),
             run_id: Some(o.run_id),
             submission_id: &minted,
+            require_minted_id: o.early_steer.is_some(),
             door,
             body: o.prompt,
             origin: &origin,
@@ -780,6 +827,7 @@ pub async fn execute(server: &Shared, plan: &Plan, o: &Options<'_>) -> Result<Va
                     response_format: o.response_format,
                     first_turn_timeout_ms: o.first_turn_timeout_ms,
                     attach: o.attach.and_then(|g| g.lock().unwrap().take()),
+                    early_steer: o.early_steer,
                 },
             )
             .await;

@@ -5,6 +5,36 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 /// start_broker_graph's refusal when the identity's host session is retired.
 pub const HOST_SESSION_RETIRED: &str = "host_session_retired";
+
+/// HRC's receipt is committed with the run, independently of any broker reply.
+pub struct SteerAdmission<'a> {
+    pub submission_id: &'a str,
+    pub owner_epoch: &'a str,
+    pub request: &'a Value,
+    pub receipt: &'a Value,
+}
+
+impl SteerAdmission<'_> {
+    pub fn insert(
+        &self,
+        conn: &Connection,
+        run: &str,
+        invocation: &str,
+        runtime: &str,
+    ) -> Result<()> {
+        conn.execute(
+            "INSERT INTO steer_admissions
+             (run_id, submission_id, invocation_id, runtime_id, owner_epoch, request_json, receipt_json)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params![
+                run, self.submission_id, invocation, runtime, self.owner_epoch,
+                self.request.to_string(), self.receipt.to_string()
+            ],
+        )?;
+        Ok(())
+    }
+}
+
 /// The release a broker reports about itself in its `broker.hello` reply:
 /// `{releaseId, sourceCommit, builtAt}`, or None when it reports none.
 pub(crate) fn hello_release(hello: &Value) -> Option<Value> {
@@ -94,6 +124,7 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn start_broker_graph(
         &mut self,
         record: &Value,
@@ -102,6 +133,7 @@ impl Store {
         allocation: &Value,
         origin: Option<&Value>,
         prompt_length: usize,
+        steer: Option<&SteerAdmission<'_>>,
     ) -> Result<()> {
         let id = &record["admission"]["identity"];
         let execution = &record["admission"]["execution"];
@@ -151,6 +183,9 @@ impl Store {
         )?;
         if let Some(run) = id["runId"].as_str() {
             tx.execute("INSERT INTO runs(run_id,host_session_id,runtime_id,scope_ref,lane_ref,generation,transport,status,accepted_at,updated_at,operation_id,invocation_id,dispatch_idempotency_key,dispatched_input_id,broker_submission_id,origin_actor,origin_kind,origin_causation_ref,execution_format,correlation_json) VALUES (?,?,?,?,?,?,?,'accepted',?,?,?,?,?,?,?,?,?,?,'format1',?)",params![run,s(id,"hostSessionId")?,s(id,"runtimeId")?,s(session,"scopeRef")?,crate::storage_lane(s(session,"laneRef")?),id["generation"].as_i64(),run_transport,now,now,s(id,"operationId")?,s(id,"invocationId")?,record["dispatchIdempotencyKey"].as_str(),start["initialInput"]["inputId"].as_str(),start["initialInput"]["inputId"].as_str(),origin.and_then(|o|o["actor"].as_str()),origin.and_then(|o|o["kind"].as_str()),origin.and_then(|o|o["causationRef"].as_str()),if start.get("initialInput").is_none(){Some(json!({"kind":"launch_carried_invoke_turn"}).to_string())}else{None}])?;
+            if let Some(steer) = steer {
+                steer.insert(&tx, run, s(id, "invocationId")?, s(id, "runtimeId")?)?;
+            }
             event(
                 &tx,
                 session,

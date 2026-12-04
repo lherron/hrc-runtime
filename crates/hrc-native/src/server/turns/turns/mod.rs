@@ -2,6 +2,7 @@
 //! and the submission doors (turn-dispatch-submission-handlers.ts handleSubmission),
 //! with Bun's public receipt and wait-stage projection.
 pub mod admission;
+pub(in crate::server) mod early_steer;
 pub mod parse;
 pub(super) mod route;
 pub(super) mod startup_timing;
@@ -646,6 +647,7 @@ pub async fn dispatch_turn(server: &Shared, body: Value) -> Result<Response, Api
         first_turn_timeout_ms: req.first_turn_timeout_ms,
         attach: None,
         headless: false,
+        early_steer: None,
     };
     let admission = Request {
         door: "turns",
@@ -689,12 +691,34 @@ pub(super) fn submission_target(
 /// POST /v1/submissions/{steer,enqueue,invoke,preempt}
 pub async fn submission(server: &Shared, door: &str, body: Value) -> Result<Response, ApiError> {
     let req = parse::submission(&body, door)?;
+    if req.wait_for_admission {
+        let server = server.clone();
+        let (reply, receipt) = tokio::sync::oneshot::channel();
+        let worker = tokio::spawn(async move {
+            let pending = early_steer::Pending::new(body, reply);
+            run_submission(&server, "steer", req, Some(&pending)).await
+        });
+        if let Ok(receipt) = receipt.await {
+            return Ok((StatusCode::ACCEPTED, Json(receipt)).into_response());
+        }
+        return worker.await.map_err(anyhow::Error::from)?;
+    }
+    Box::pin(run_submission(server, door, req, None)).await
+}
+
+async fn run_submission(
+    server: &Shared,
+    door: &str,
+    req: parse::Submission,
+    early: Option<&early_steer::Pending>,
+) -> Result<Response, ApiError> {
     let session = submission_target(server, &req.target, door != "steer")?.ok_or_else(|| {
         admission::unavailable(
             "submission target is unavailable",
             json!({"target":req.target,"door":door}),
         )
     })?;
+    let host = session["hostSessionId"].as_str().unwrap_or("").to_owned();
     let run_id = format!("run-{}", Uuid::new_v4());
     let principal = req.origin["principalRef"].as_str().unwrap_or("");
     let operator = admission::is_operator(principal);
@@ -709,7 +733,6 @@ pub async fn submission(server: &Shared, door: &str, body: Value) -> Result<Resp
     let options = route::Options {
         run_id: &run_id,
         prompt: &req.body,
-        // The caller's flag: without it every door answers at admission.
         wait_for_completion: req.wait,
         origin: Some(&run_origin),
         submission_origin: Some(&req.origin),
@@ -722,6 +745,7 @@ pub async fn submission(server: &Shared, door: &str, body: Value) -> Result<Resp
         first_turn_timeout_ms: None,
         attach: None,
         headless: false,
+        early_steer: early,
     };
     let admission = Request {
         door: "submission",
@@ -736,18 +760,63 @@ pub async fn submission(server: &Shared, door: &str, body: Value) -> Result<Resp
         run_id: Some(run_id.clone()),
         origin: Some(&req.origin),
     };
-    let (receipt, replayed, report) = match admitted(server, admission, options, true).await? {
-        Admit::Receipt(receipt, replayed, report) => (receipt, replayed, report),
-        Admit::Rejected(body) => return Ok(Json(body).into_response()),
+    let routed = admitted(server, admission, options, true).await;
+    let stage = if req.wait_for_admission {
+        "admitted"
+    } else if req.wait {
+        "terminal"
+    } else {
+        "accepted"
     };
-    wait_stage(
-        server,
-        receipt,
-        if req.wait { "terminal" } else { "accepted" },
-        replayed,
-        report,
-    )
-    .await
+    if early.is_some() {
+        early_steer::finish(server, &run_id, &routed);
+    }
+    let (receipt, replayed, mut report) = match routed {
+        Ok(Admit::Receipt(receipt, replayed, report)) => (receipt, replayed, report),
+        Ok(Admit::Rejected(mut body)) => {
+            if door == "steer" {
+                body["responseStage"] = stage.into();
+            }
+            return Ok(Json(body).into_response());
+        }
+        Err(error) => {
+            // The unique run key is the final arbiter if concurrent admission
+            // checks both passed before either contender wrote its run.
+            if door == "steer"
+                && let Some(key) = req.idempotency_key.as_deref()
+                && let Some(other) = early_steer::keyed_run(server, &host, key)?
+                && other != run_id
+                && let Some(stored) = early_steer::stored(server, &other)?
+            {
+                return early_steer::replay(server, &other, stage, stored).await;
+            }
+            return Err(error);
+        }
+    };
+    if door != "steer" {
+        return wait_stage(server, receipt, stage, replayed, report).await;
+    }
+    if replayed
+        && let Some(run) = receipt["runId"].as_str()
+        && let Some(stored) = early_steer::stored(server, run)?
+    {
+        return early_steer::replay(server, run, stage, stored).await;
+    }
+    // A key from a legacy request can be replayed after its broker receipt
+    // exists, but it never retroactively acquires an early owner receipt.
+    if stage == "admitted" && receipt["submissionId"].is_null() {
+        return Err(admission::unavailable(
+            "existing steer has not recorded its broker receipt",
+            json!({"runId":receipt["runId"],"reason":"steer_receipt_pending"}),
+        ));
+    }
+    let stage = if stage == "admitted" {
+        "accepted"
+    } else {
+        stage
+    };
+    report.get_or_insert_with(|| json!({}))["responseStage"] = stage.into();
+    wait_stage(server, receipt, stage, replayed, report).await
 }
 
 /// The literal-flush door (handleBrokerLiteralInputBySelector): admission as
@@ -806,6 +875,7 @@ pub async fn literal_flush(
         first_turn_timeout_ms: None,
         attach: None,
         headless: false,
+        early_steer: None,
     };
     // A participant flush joins its reconnect and delivers into the runtime
     // its linkage names (plan.participant?.runtime ?? runtime).
@@ -906,6 +976,7 @@ pub async fn attached_turn(
         first_turn_timeout_ms: None,
         attach: Some(gate),
         headless: false,
+        early_steer: None,
     };
     let body = match route::execute(server, &plan, &options).await {
         Ok(body) => body,
@@ -984,6 +1055,7 @@ pub async fn continue_cold(
         first_turn_timeout_ms: None,
         attach: None,
         headless: true,
+        early_steer: None,
     };
     route::deliver(server, &plan, rt, &options).await
 }

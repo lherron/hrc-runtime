@@ -213,13 +213,35 @@ pub fn query(server: &Server, q: &HashMap<String, String>) -> Result<Response, A
         let result = unique_submission(&db.sqlite, q, runtime, fence)?;
         return Ok(Json(json!({"result":result})).into_response());
     }
-    let submission = param(q, "submissionId")?;
+    let receipt_id = param(q, "submissionId")?;
+    let steer: Option<(String, String, Option<String>)> = db
+        .sqlite
+        .query_row(
+            "SELECT COALESCE(s.launch_submission_id, r.broker_submission_id, s.submission_id),
+                s.invocation_id, s.route_result_json
+         FROM steer_admissions s JOIN runs r ON r.run_id=s.run_id
+         WHERE s.submission_id=? AND s.runtime_id=? AND r.invocation_id=s.invocation_id
+               AND r.runtime_id=s.runtime_id",
+            rusqlite::params![receipt_id, runtime],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(anyhow::Error::from)?;
+    let (submission, invocation) = steer
+        .as_ref()
+        .map_or((receipt_id, None), |(id, invocation, _)| {
+            (id.as_str(), Some(invocation.as_str()))
+        });
     let sql = format!(
-        "SELECT json_set(broker_event_json,'$.type',type) FROM broker_invocation_events WHERE runtime_id=? AND CASE WHEN json_valid(broker_event_json) THEN json_extract(broker_event_json,'$.submissionId') END=? AND type IN ({SUBMISSION_TERMINALS}){fence} ORDER BY time ASC,seq ASC LIMIT 1"
+        "SELECT json_set(broker_event_json,'$.type',type) FROM broker_invocation_events WHERE runtime_id=? AND CASE WHEN json_valid(broker_event_json) THEN json_extract(broker_event_json,'$.submissionId') END=? AND (?3 IS NULL OR invocation_id=?3) AND type IN ({SUBMISSION_TERMINALS}){fence} ORDER BY time ASC,seq ASC LIMIT 1"
     );
     let row: Option<String> = db
         .sqlite
-        .query_row(&sql, rusqlite::params![runtime, submission], |r| r.get(0))
+        .query_row(
+            &sql,
+            rusqlite::params![runtime, submission, invocation],
+            |r| r.get(0),
+        )
         .optional()
         .map_err(anyhow::Error::from)?;
     let payload = row
@@ -243,13 +265,23 @@ pub fn query(server: &Server, q: &HashMap<String, String>) -> Result<Response, A
             .sqlite
             .query_row(
                 "SELECT disposition, disposition_reason FROM submission_admissions
-                 WHERE runtime_id=? AND submission_id=? AND disposition_author='hrc'",
-                rusqlite::params![runtime, submission],
+                 WHERE runtime_id=? AND submission_id=? AND (?3 IS NULL OR invocation_id=?3)
+                   AND disposition_author='hrc'",
+                rusqlite::params![runtime, submission, invocation],
                 |r| Ok(json!({"op":op,"type":r.get::<_,String>(0)?,"reason":r.get::<_,String>(1)?,"authoredBy":"hrc"})),
             )
             .optional()
             .map_err(anyhow::Error::from)?
             .unwrap_or(Value::Null),
     };
+    if result.is_null()
+        && let Some((_, _, Some(route_result))) = steer
+    {
+        let route: Value = serde_json::from_str(&route_result).map_err(anyhow::Error::from)?;
+        if let Some(mut delivery) = route.get("delivery").cloned() {
+            delivery["op"] = op.into();
+            return Ok(Json(json!({"result":delivery})).into_response());
+        }
+    }
     Ok(Json(json!({"result":result})).into_response())
 }

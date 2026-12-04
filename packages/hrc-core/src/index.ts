@@ -407,6 +407,7 @@ export type {
   HrcSubmissionDoorDowngradeReason,
   HrcSubmissionDoorReport,
   HrcSubmissionOrigin,
+  HrcSteerResponse,
   HrcSubmissionResponse,
   HrcSubmissionTarget,
   HrcSubmissionTurnTerminal,

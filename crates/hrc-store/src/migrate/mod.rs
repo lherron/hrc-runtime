@@ -92,6 +92,11 @@ pub const FORWARD: &[Forward] = &[
         rebuild: false,
         apply: forward::m0143_runtime_execution,
     },
+    Forward {
+        id: "0144_steer_admissions",
+        rebuild: false,
+        apply: forward::m0144_steer_admissions,
+    },
 ];
 
 /// Who moved the store, recorded in the `store.migrated` row of an upgrade.

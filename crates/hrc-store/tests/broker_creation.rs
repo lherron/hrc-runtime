@@ -24,6 +24,7 @@ fn insert(db: &mut Store, record: &Value, session: &Value) -> anyhow::Result<()>
         &json!({}),
         None,
         0,
+        None,
     )
 }
 #[test]

@@ -656,6 +656,9 @@ fn project_in(
     let fenced = participant_fenced(db, invocation_id)?;
     let stale = fenced || stale_envelope(&persisted, &inv);
     provider_transcript(db, &persisted, &inv, &rt, &ctx, &now)?;
+    if !stale {
+        owners::bind_steer_launch(db, &persisted, &ctx.runtime_id)?;
+    }
     if retained {
         state::project_retained(db, mem, &persisted, &ctx, &now, stale)?;
     } else {

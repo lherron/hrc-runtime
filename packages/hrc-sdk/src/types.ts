@@ -174,6 +174,7 @@ export type {
   HrcSubscriberReceiptAckResponse,
   HrcTurnAdmissionCloseRequest,
   HrcTurnAdmissionState,
+  HrcSteerResponse,
   HrcSubmissionResponse,
   PreemptAdmissionResponse,
   InjectorAdmissionClass,

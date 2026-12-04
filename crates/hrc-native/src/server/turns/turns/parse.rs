@@ -392,6 +392,7 @@ pub struct Submission {
     pub response_format: Option<Value>,
     pub fresh_context: Option<bool>,
     pub wait: bool,
+    pub wait_for_admission: bool,
     pub idempotency_key: Option<String>,
     pub turn_policy: Option<String>,
     pub runtime_intent: Option<Value>,
@@ -410,7 +411,9 @@ pub fn submission(v: &Value, door: &str) -> Result<Submission, ApiError> {
         "freshContext",
         "executionFormat",
     ];
-    if door != "steer" {
+    if door == "steer" {
+        allowed.push("waitFor");
+    } else {
         allowed.push("ttlMs");
     }
     allowed.extend(["wait", "idempotencyKey"]);
@@ -448,6 +451,16 @@ pub fn submission(v: &Value, door: &str) -> Result<Submission, ApiError> {
         "executionFormat",
     )?;
     let wait = optional_bool(v, "wait")?.unwrap_or(false);
+    let wait_for_admission = one_of(
+        v.get("waitFor"),
+        &["admitted"],
+        "steer waitFor must be \"admitted\"",
+        "waitFor",
+    )?
+    .is_some();
+    if wait && wait_for_admission {
+        return Err(bad("waitFor cannot be combined with wait: true", "waitFor"));
+    }
     let mut origin = json!({ "principalRef": principal });
     if let Some(s) = scope {
         origin["scopeRef"] = s.into();
@@ -506,6 +519,7 @@ pub fn submission(v: &Value, door: &str) -> Result<Submission, ApiError> {
         response_format,
         fresh_context,
         wait,
+        wait_for_admission,
         idempotency_key,
         turn_policy,
         runtime_intent,

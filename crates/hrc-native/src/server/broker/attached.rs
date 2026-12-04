@@ -506,6 +506,7 @@ async fn start_selected(
         origin: None,
         response_format: None,
         first_turn_timeout_ms: None,
+        early_steer: None,
         attach,
     };
     let body = match successor {

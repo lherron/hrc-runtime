@@ -170,7 +170,7 @@ async fn deliver(
         .insert(run_id.into(), (id.into(), false));
     let delivered=async {
         let prompt=payload(request,&record);let origin=origin(server,&request.from)?;
-        let options=turns::route::Options {run_id,prompt:&prompt,wait_for_completion:false,origin:origin.as_ref(),submission_origin:None,response_format:request.response_format.as_ref(),fresh_context:request.fresh,ttl_ms:None,turn_policy:None,idempotency_key:None,repair:None,first_turn_timeout_ms:None,attach:None,headless:false};
+        let options=turns::route::Options {run_id,prompt:&prompt,wait_for_completion:false,origin:origin.as_ref(),submission_origin:None,response_format:request.response_format.as_ref(),fresh_context:request.fresh,ttl_ms:None,turn_policy:None,idempotency_key:None,repair:None,first_turn_timeout_ms:None,attach:None,headless:false,early_steer:None};
         let receipt=turns::route::execute(server,plan,&options).await?;
         if receipt["runId"].as_str().is_none() || receipt["runtimeId"].as_str().is_none() {return Err(ApiError::from(anyhow::anyhow!("dispatch response has no run/runtime identity")));}
         let mode=match receipt["transport"].as_str() {Some("tmux")=>"interactive",Some("sdk")=>"nonInteractive",_=>"headless"};

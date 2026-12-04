@@ -815,6 +815,7 @@ async fn launch(server: &Shared, key: &str, attempt: Attempt) -> Result<(), ApiE
             origin: (!prompt.is_empty()).then_some(&origin),
             response_format: None,
             first_turn_timeout_ms: None,
+            early_steer: None,
             attach: None,
         },
         key,

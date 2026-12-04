@@ -145,6 +145,8 @@ pub struct Submit<'a> {
     /// Minted by HRC before the call and sent as `submissionId` (T-13704), so
     /// a retry of a lost reply is the same submission to the broker.
     pub submission_id: &'a str,
+    /// An early HRC receipt has already named the caller-minted identity.
+    pub require_minted_id: bool,
     /// The HRC submission door recorded on milestones (steer|enqueue|invoke|preempt).
     pub door: &'a str,
     pub body: &'a str,
@@ -263,6 +265,13 @@ pub async fn submit(server: &Shared, s: Submit<'_>) -> Result<Value, BrokerError
         // T-13727). Nothing was written: send the same submission once
         // without it and let that broker mint the id, as before T-13704.
         Err(error) if refuses_caller_minted_id(&error) => {
+            if s.require_minted_id {
+                return Ok(json!({
+                    "submissionId":s.submission_id,
+                    "admission":"rejected",
+                    "reason":"broker-does-not-support-admitted-steer"
+                }));
+            }
             log(
                 "warn",
                 "broker.submission_id_unsupported",

@@ -219,6 +219,9 @@ pub async fn serve(role: Role) -> Result<i32> {
     } else {
         Store::open(&db)?
     };
+    if !front {
+        turns::early_steer::record_interrupted(&store.sqlite, &started_at)?;
+    }
     let checkpoint = if front {
         None
     } else {

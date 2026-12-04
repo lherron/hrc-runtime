@@ -348,3 +348,22 @@ pub(super) fn m0143_runtime_execution(db: &Connection) -> anyhow::Result<()> {
     db.execute_batch("ALTER TABLE runtimes ADD COLUMN execution_json TEXT;")?;
     Ok(())
 }
+pub(super) fn m0144_steer_admissions(db: &Connection) -> anyhow::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE steer_admissions (
+            run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
+            submission_id TEXT NOT NULL UNIQUE,
+            invocation_id TEXT NOT NULL,
+            runtime_id TEXT NOT NULL,
+            owner_epoch TEXT NOT NULL,
+            request_json TEXT NOT NULL,
+            receipt_json TEXT NOT NULL,
+            route_result_json TEXT,
+            launch_submission_id TEXT
+         );
+         CREATE INDEX idx_steer_admissions_invocation ON steer_admissions(invocation_id);
+         CREATE INDEX idx_steer_admissions_pending ON steer_admissions(owner_epoch)
+             WHERE route_result_json IS NULL;",
+    )?;
+    Ok(())
+}

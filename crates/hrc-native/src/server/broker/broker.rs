@@ -137,6 +137,7 @@ pub struct Birth<'a> {
     pub first_turn_timeout_ms: Option<i64>,
     /// The attached door's gate (attachBeforeInvocationStart).
     pub attach: Option<AttachGate>,
+    pub early_steer: Option<&'a crate::server::turns::early_steer::Pending>,
 }
 
 /// pauseForAttachedInvocationStart: a birth with an operator lease parks after
@@ -508,6 +509,71 @@ pub async fn birth_revival(
     birth_impl(server, birth, Some((key, seed)), None).await
 }
 
+fn commit_start_graph(
+    server: &Shared,
+    birth: &Birth<'_>,
+    record: &Value,
+    hello: &Value,
+    allocation: &Value,
+) -> Result<(), ApiError> {
+    let identity = &record["admission"]["identity"];
+    let early_receipt = birth.early_steer.map(|early| {
+        early.receipt(
+            &birth.session,
+            birth.run_id,
+            identity["runtimeId"].as_str().unwrap_or(""),
+            &Value::Null,
+        )
+    });
+    let steer_admission = birth
+        .early_steer
+        .zip(early_receipt.as_ref())
+        .map(|(early, receipt)| early.record(&server.started_at, receipt));
+    server
+        .write(|db| {
+            db.start_broker_graph(
+                record,
+                &birth.session,
+                hello,
+                allocation,
+                birth.origin,
+                birth.prompt.encode_utf16().count(),
+                steer_admission.as_ref(),
+            )
+        })
+        .map_err(|error| {
+            if error.to_string() == hrc_store::HOST_SESSION_RETIRED {
+                retired_host(
+                    birth.session["hostSessionId"].as_str().unwrap_or(""),
+                    "archived",
+                    None,
+                )
+            } else {
+                ApiError::from(error)
+            }
+        })?;
+    if !birth.prompt.is_empty() {
+        server.write(|db| {
+            crate::server::projection::turns::arm_first_turn(
+                &db.sqlite,
+                identity,
+                &birth.session,
+                if allocation.get("tuiWindow").is_some() {
+                    "tmux"
+                } else {
+                    "headless"
+                },
+                birth.first_turn_timeout_ms,
+            )
+        });
+    }
+    server.ledger_committed();
+    if let (Some(early), Some(receipt)) = (birth.early_steer, early_receipt) {
+        early.publish(receipt);
+    }
+    Ok(())
+}
+
 async fn birth_impl(
     server: &Shared,
     birth: Birth<'_>,
@@ -533,63 +599,19 @@ async fn birth_impl(
     if let Some(runtime) = identity["runtimeId"].as_str() {
         startup_timing::field("runtimeId", runtime);
     }
-    let Birth {
-        session,
-        prompt,
-        run_id,
-        origin,
-        first_turn_timeout_ms,
-        attach,
-        response_format,
-        ..
-    } = birth;
-    let mut attach = attach;
-    let host = string(&session, "hostSessionId")?.to_owned();
-    let run = (!prompt.is_empty()).then_some(run_id);
+    let mut birth = birth;
+    let mut attach = birth.attach.take();
+    let host = string(&birth.session, "hostSessionId")?.to_owned();
+    let run = (!birth.prompt.is_empty()).then_some(birth.run_id);
     let mut attempt = StartAttempt::default();
     let launched = async {
         let spawn = startup_timing::phase("brokerLaunchMs");
         let (client, events, hello, allocation) = launch(server, &record).await?;
         drop(spawn);
         attempt.client = Some(client.clone());
-        super::response_format::preflight(&record, &hello, response_format)?;
-        {
-            server
-                .write(|db| {
-                    db.start_broker_graph(
-                        &record,
-                        &session,
-                        &hello,
-                        &allocation,
-                        origin,
-                        prompt.encode_utf16().count(),
-                    )
-                })
-                .map_err(|error| {
-                    if error.to_string() == hrc_store::HOST_SESSION_RETIRED {
-                        retired_host(&host, "archived", None)
-                    } else {
-                        ApiError::from(error)
-                    }
-                })?;
-            attempt.graph_committed = true;
-            if run.is_some() {
-                server.write(|db| {
-                    crate::server::projection::turns::arm_first_turn(
-                        &db.sqlite,
-                        &record["admission"]["identity"],
-                        &session,
-                        if allocation.get("tuiWindow").is_some() {
-                            "tmux"
-                        } else {
-                            "headless"
-                        },
-                        first_turn_timeout_ms,
-                    )
-                });
-            }
-        }
-        server.ledger_committed();
+        super::response_format::preflight(&record, &hello, birth.response_format)?;
+        commit_start_graph(server, &birth, &record, &hello, &allocation)?;
+        attempt.graph_committed = true;
         let attach_pending = attach.is_some() && allocation.get("lease").is_some();
         // A tmux client attaches before invocation.start. An hrcpty supervisor
         // keeps the screen itself, and its attach descriptor exists only once

@@ -304,7 +304,12 @@ export type BrokerEventsQueryOp =
       /** RFC 3339; admissions requested strictly after it. */
       afterTime?: string | undefined
     }
-  | { op: 'disposition'; runtimeId: string; submissionId: string }
+  | {
+      op: 'disposition'
+      runtimeId: string
+      /** Accepts the HRC receipt ID returned by an admission-only steer. */
+      submissionId: string
+    }
 
 export type BrokerEventsQueryResult =
   | { op: 'unique-submission-after'; submissionId: string; matches: 1 }
@@ -315,7 +320,7 @@ export type BrokerEventsQueryResult =
       type: string
       turnId?: string | undefined
       reason?: string | undefined
-      /** Present only on HRC's own `submission.lost{broker-gone}` fallback. */
+      /** HRC observation when there is no matching broker terminal evidence. */
       authoredBy?: 'hrc' | undefined
     }
 
