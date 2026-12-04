@@ -57,7 +57,7 @@ is native (`crates/hrc-cli/src/monitor/search.rs`, with the FTS index in
   (2026-11-02, T-12291); stats also emits `turnCount`, `toolCallCount`, `perTurn[]` (2026-11-09, T-12756).
 - A cold-scope turn (no session; births through `/v1/messages/turn-handoff`) writes one `message.response`
   lifecycle row; a warm steer writes none (1 vs 0 on 2026-11-09, `T-12756/03-turns-monitor/drive-extra.txt`).
-- `~/.bun/bin/hrc monitor search <query> [--json]`: native FTS search through the daemon (no local path; it needs a
+- `~/.bun/bin/hrc monitor search <query> [--json]`: SQLite FTS5 search through the daemon (no local path; it needs a
   socket). Answer `{mode: "discovery", hits: [{turnRowid, invocationId, runtimeId, agent, project, task,
   scopeRef, generation, seqFrom, seqTo, terminalStatus, userText, finalText, snippet, score, …}], index}`
   (2026-11-16). Listed under `hrc monitor --help`, no longer in the agent-view top-level help.
@@ -84,7 +84,7 @@ hv run <task> -- ~/.bun/bin/hrc monitor watch $T --last 20 --format compact
 hv run <task> -- ~/.bun/bin/hrc monitor events $R --ndjson | jq -c '{seq, type}' | tail -6
 hv run <task> -- ~/.bun/bin/hrc monitor stats $R --json
 hv run <task> -- ~/.bun/bin/hrc monitor transcript $R --tail 20
-hv run <task> -- ~/.bun/bin/hrc monitor search TWO --json | head -c 800                     # native FTS search
+hv run <task> -- ~/.bun/bin/hrc monitor search TWO --json | head -c 800                     # SQLite FTS5 search
 hv run <task> -- ~/.bun/bin/hrc turn --attach $T; echo "rc=$?"                                # 6: no active turn
 hv run <task> -- ~/.bun/bin/hrc monitor wait $T --until bogus --timeout 1s; echo "rc=$?"     # 2
 hv run <task> -- ~/.bun/bin/hrc monitor wait $T --until-any idle --timeout 1s; echo "rc=$?"  # 2: exact selectors require --until

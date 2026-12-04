@@ -141,7 +141,7 @@ Deleted entries stay listed to explain their removal; their source remains in gi
 | `steer_returns_on_admission.py` | T-12243: a steer to a codex-hrcpty stub seat answers at admission, both when it starts a long turn on an idle seat and when it lands in that open turn (the pre-fix binary held the response until the run ended). Self-contained (stub broker, fake aspd); `--artifacts` required. | keep-manual |
 | `steer_timeout.py` | T-12228: a steer past the 20 s RPC bound into a live codex-hrcpty stub seat fails that submission only (binding kept, runtime not stale, next delivery on the same runtime); the orphan sweep preserves a stale row whose broker answers and delivery then fails closed instead of minting; terminating a never-launched runtime keeps the continuation. Self-contained (stub broker, fake aspd); `--artifacts` required. | keep-manual |
 | `target_placement.py` | Paired capture only, retired under R1 in T-13156 | delete |
-| `transcript_index.py` | Transcript search over HTTP and the native follower: phase A indexed natively, then resume-sentinel, late-prose and terminal-inversion cursors; every hit judged against its segment table (T-13125). | keep-manual |
+| `transcript_index.py` | SQLite FTS5 transcript search over HTTP and the native follower: phase A indexed natively, then resume-sentinel, late-prose and terminal-inversion cursors; every hit judged against its segment table (T-13125). | keep-manual |
 | `turn_no_intent.py` | No-intent steer refusal control; native CLI missing-intent fallback births the same host session, completes and persists placement. | keep-manual |
 
 ## Embedded kernel history (T-12141)

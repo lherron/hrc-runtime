@@ -50,8 +50,8 @@ page argument and never returns more than its nightly budget.
 The historical Bun prune script is deleted (888278a0, T-13053).
 
 Once a node has a prune window, `hrc monitor transcript`, broker forensics,
-capture verification, `/v1/events` replay, transcript search, prior-session
-recap and seat stats reach back only as far as the window for
+capture verification, `/v1/events` replay, SQLite FTS5 transcript search,
+prior-session recap and seat stats reach back only as far as the window for
 runtime-owned history. None of them says that anything older is missing; that
 history is in the lake.
 
