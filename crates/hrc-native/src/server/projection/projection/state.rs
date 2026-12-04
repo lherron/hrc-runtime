@@ -489,10 +489,13 @@ pub fn project(
             )?;
             let continuation_json = continuation.to_string();
             // Codex reports a thread ID at launch, before it has a rollout.
+            // Generation spans many runtimes. On stores without planner
+            // statistics, SQLite otherwise scans that generation under the writer.
             if p["provider"] == "codex"
                 && !db::exists(
                     db,
-                    "SELECT 1 FROM hrc_events WHERE runtime_id=? AND generation=?
+                    "SELECT 1 FROM hrc_events INDEXED BY idx_hrc_events_runtime_seq
+                     WHERE runtime_id=? AND generation=?
                      AND event_kind='turn.started' AND evidence_origin IS NULL",
                     params![ctx.runtime_id, ctx.generation],
                 )?
