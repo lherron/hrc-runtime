@@ -1,3 +1,4 @@
+import type { HrcInputPresentationVersion } from 'hrc-core'
 import type {
   HrcEventCategory,
   HrcMessageFilter,
@@ -298,6 +299,7 @@ export type WatchOptions = {
 }
 
 export type HrcEventTailOptions = {
+  inputPresentation?: HrcInputPresentationVersion | undefined
   limit: number
   /**
    * Exclusive-before history cursor (T-07719). Omit for the newest page; pass
@@ -322,6 +324,7 @@ export type HrcEventTailOptions = {
 }
 
 export type WatchBoundedEventsOptions = {
+  inputPresentation?: HrcInputPresentationVersion | undefined
   ledgerIncarnationId: string
   afterSeq: number
   hostSessionId?: string | undefined

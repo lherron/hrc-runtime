@@ -1999,6 +1999,54 @@
     },
     {
       "package": "hrc-core",
+      "symbol": "HrcInputPresentation",
+      "kind": "type",
+      "file": "packages/hrc-core/src/contracts-events.ts",
+      "hash": "hrc-core|HrcInputPresentation|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-core",
+      "symbol": "HrcInputPresentationContext",
+      "kind": "type",
+      "file": "packages/hrc-core/src/contracts-events.ts",
+      "hash": "hrc-core|HrcInputPresentationContext|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-core",
+      "symbol": "HrcInputPresentationCoverage",
+      "kind": "type",
+      "file": "packages/hrc-core/src/contracts-events.ts",
+      "hash": "hrc-core|HrcInputPresentationCoverage|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-core",
+      "symbol": "HrcInputPresentationProof",
+      "kind": "type",
+      "file": "packages/hrc-core/src/contracts-events.ts",
+      "hash": "hrc-core|HrcInputPresentationProof|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-core",
+      "symbol": "HrcInputPresentationSource",
+      "kind": "type",
+      "file": "packages/hrc-core/src/contracts-events.ts",
+      "hash": "hrc-core|HrcInputPresentationSource|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-core",
+      "symbol": "HrcInputPresentationVersion",
+      "kind": "type",
+      "file": "packages/hrc-core/src/contracts-events.ts",
+      "hash": "hrc-core|HrcInputPresentationVersion|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-core",
       "symbol": "HrcInputRecord",
       "kind": "type",
       "file": "packages/hrc-core/src/contracts-records.ts",
@@ -5723,6 +5771,54 @@
       "kind": "type",
       "file": "packages/hrc-sdk/src/types.ts",
       "hash": "hrc-sdk|HrcEventTailOptions|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "HrcInputPresentation",
+      "kind": "type",
+      "file": "packages/hrc-core/src/contracts-events.ts",
+      "hash": "hrc-sdk|HrcInputPresentation|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "HrcInputPresentationContext",
+      "kind": "type",
+      "file": "packages/hrc-core/src/contracts-events.ts",
+      "hash": "hrc-sdk|HrcInputPresentationContext|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "HrcInputPresentationCoverage",
+      "kind": "type",
+      "file": "packages/hrc-core/src/contracts-events.ts",
+      "hash": "hrc-sdk|HrcInputPresentationCoverage|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "HrcInputPresentationProof",
+      "kind": "type",
+      "file": "packages/hrc-core/src/contracts-events.ts",
+      "hash": "hrc-sdk|HrcInputPresentationProof|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "HrcInputPresentationSource",
+      "kind": "type",
+      "file": "packages/hrc-core/src/contracts-events.ts",
+      "hash": "hrc-sdk|HrcInputPresentationSource|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "HrcInputPresentationVersion",
+      "kind": "type",
+      "file": "packages/hrc-core/src/contracts-events.ts",
+      "hash": "hrc-sdk|HrcInputPresentationVersion|type",
       "count": 1
     },
     {

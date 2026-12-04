@@ -140,6 +140,12 @@ export type {
 } from './types.js'
 export type {
   HrcBoundedEventStreamRecord,
+  HrcInputPresentation,
+  HrcInputPresentationContext,
+  HrcInputPresentationCoverage,
+  HrcInputPresentationProof,
+  HrcInputPresentationSource,
+  HrcInputPresentationVersion,
   HrcEventTail,
   HrcRunRecord as RunRecord,
   HrcRuntimeSnapshot as RuntimeRecord,

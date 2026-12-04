@@ -82,6 +82,8 @@ mod events;
 mod evidence;
 #[path = "server/projection/forensics.rs"]
 mod forensics;
+#[path = "server/projection/input_presentation.rs"]
+mod input_presentation;
 #[path = "server/projection/kernel/mod.rs"]
 mod kernel;
 #[path = "server/projection/ledger.rs"]

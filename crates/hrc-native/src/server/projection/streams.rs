@@ -1,7 +1,7 @@
 //! Native NDJSON follows. A watch wake is only a hint; the committed ledger and
 //! exclusive read cursor are authority. Heartbeats are transport-only; every
 //! owner writer publishes a watch generation after committing.
-use super::{ApiError, Shared, events};
+use super::{ApiError, Shared, events, input_presentation};
 use axum::{
     body::{Body, Bytes},
     http::{HeaderMap, StatusCode},
@@ -60,6 +60,18 @@ impl Record {
         }
     }
 }
+fn bounded_record(incarnation: &str, event: Value) -> Record {
+    let seq = event["hrcSeq"].as_i64().unwrap();
+    let record =
+        Record::new(json!({"type":"event","ledgerIncarnationId":incarnation,"event":event}));
+    if record.bytes.len() <= MAX_BYTES {
+        return record;
+    }
+    Record::new(
+        json!({"type":"gap","ledgerIncarnationId":incarnation,"reason":"event_oversize","afterHrcSeq":seq-1,"beforeHrcSeq":seq,"dropped":1}),
+    )
+}
+
 struct Queue {
     records: VecDeque<Record>,
     bytes: usize,
@@ -83,21 +95,17 @@ impl Queue {
             json!({"type":"gap","ledgerIncarnationId":self.incarnation,"reason":reason,"afterHrcSeq":self.delivered,"beforeHrcSeq":before,"dropped":dropped}),
         )
     }
+    fn presentation_lost(&mut self, affected: i64) {
+        self.terminal = Some(self.gap(input_presentation::GAP_REASON, affected - 1, None));
+        self.wake();
+    }
+
     fn event(&self, event: Value) -> Record {
         if !self.bounded {
             let seq = event["hrcSeq"].as_i64().unwrap();
             return Record::raw(event, seq);
         }
-        let seq = event["hrcSeq"].as_i64().unwrap();
-        let record = Record::new(
-            json!({"type":"event","ledgerIncarnationId":self.incarnation,"event":event}),
-        );
-        if record.bytes.len() <= MAX_BYTES {
-            return record;
-        }
-        Record::new(
-            json!({"type":"gap","ledgerIncarnationId":self.incarnation,"reason":"event_oversize","afterHrcSeq":seq-1,"beforeHrcSeq":seq,"dropped":1}),
-        )
+        bounded_record(&self.incarnation, event)
     }
     fn push(&mut self, record: Record) {
         self.bytes += record.bytes.len();
@@ -189,7 +197,12 @@ impl HttpBody for FollowBody {
             .take()
             .or_else(|| q.pop())
             .or_else(|| q.terminal.take());
-        if let Some(r) = r {
+        if let Some(mut r) = r {
+            if r.value["reason"] == input_presentation::GAP_REASON && r.value["type"] == "gap" {
+                r.value["afterHrcSeq"] = q.delivered.into();
+                q.closed = true;
+                return Poll::Ready(Some(Ok(Frame::data(Bytes::from(format!("{}\n", r.value))))));
+            }
             if let Some(seq) = r.seq {
                 q.delivered = q.delivered.max(seq);
                 if let Some(id) = &self.subscriber {
@@ -385,6 +398,100 @@ fn bounded_append(
     })
 }
 
+/// Stage bounded batches from a WAL snapshot. Only the incarnation check
+/// and publication are ordered against the owner writer.
+fn bounded_append_presentation(
+    server: &Shared,
+    state: &Arc<Mutex<Queue>>,
+    filters: &HashMap<String, String>,
+    mut after: i64,
+) -> Result<Option<i64>, ApiError> {
+    let observed = events::Head::on_wake(server)?;
+    if observed.seq <= after && observed.incarnation == state.lock().unwrap().incarnation {
+        return Ok(Some(after));
+    }
+    loop {
+        let snapshot = server.read()?;
+        let incarnation = snapshot.ledger_incarnation()?;
+        let head = snapshot.max_hrc_seq()?;
+        let mut records = Vec::new();
+        let mut bytes = 0;
+        let mut affected = None;
+        let mut error = None;
+        let mut next = after;
+        snapshot
+            .event_scan(
+                filters,
+                after.saturating_add(1),
+                head,
+                false,
+                &mut |mut event| {
+                    let seq = event["hrcSeq"].as_i64().unwrap();
+                    match input_presentation::decorate(&snapshot, &mut event) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            affected = Some(seq);
+                            return false;
+                        }
+                        Err(failure) => {
+                            error = Some(failure);
+                            return false;
+                        }
+                    }
+                    let record = bounded_record(&incarnation, event);
+                    if !records.is_empty()
+                        && (records.len() >= MAX_RECORDS || bytes + record.bytes.len() > MAX_BYTES)
+                    {
+                        return false;
+                    }
+                    bytes += record.bytes.len();
+                    next = seq;
+                    records.push(record);
+                    true
+                },
+            )
+            .map(|complete| {
+                if complete {
+                    next = head.max(after);
+                }
+            })?;
+        if let Some(error) = error {
+            return Err(error.into());
+        }
+        drop(snapshot);
+        let continued = server.write(|db| -> Result<bool, ApiError> {
+            let current = db.ledger_incarnation()?;
+            let mut queue = state.lock().unwrap();
+            if current != queue.incarnation {
+                queue.records.clear();
+                queue.bytes = 0;
+                queue.terminal = Some(Record::new(json!({
+                    "type": "ledger_replaced",
+                    "expectedLedgerIncarnationId": queue.incarnation,
+                    "currentLedgerIncarnationId": current,
+                })));
+                queue.wake();
+                return Ok(false);
+            }
+            for record in records {
+                queue.append(record);
+            }
+            if let Some(affected) = affected {
+                queue.presentation_lost(affected);
+                return Ok(false);
+            }
+            Ok(true)
+        })?;
+        if !continued {
+            return Ok(None);
+        }
+        after = next;
+        if next >= head {
+            return Ok(Some(after));
+        }
+    }
+}
+
 type Selection = (Source, i64, &'static str, Value);
 
 /// Resolve the broker fence or lifecycle selector before opening the replay.
@@ -506,6 +613,7 @@ fn replay_snapshot(
     query: &HashMap<String, String>,
     after: i64,
     bounded: bool,
+    presentation: bool,
 ) -> Result<(Queue, i64), ApiError> {
     let broker = matches!(source, Source::Broker(_));
     let mut q = Queue {
@@ -530,9 +638,28 @@ fn replay_snapshot(
         let mut records = Vec::new();
         let mut bytes = 0;
         let mut stopped = None;
-        let complete =
-            db.event_scan(filters, after.saturating_add(1), head, true, &mut |event| {
+        let mut affected = None;
+        let mut error = None;
+        let complete = db.event_scan(
+            filters,
+            after.saturating_add(1),
+            head,
+            true,
+            &mut |mut event| {
                 let seq = event["hrcSeq"].as_i64().unwrap();
+                if presentation {
+                    match input_presentation::decorate(&db, &mut event) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            affected = Some(seq);
+                            return false;
+                        }
+                        Err(failure) => {
+                            error = Some(failure);
+                            return false;
+                        }
+                    }
+                }
                 let record = q.event(event);
                 if records.len() + 1 > MAX_RECORDS || bytes + record.bytes.len() > MAX_BYTES {
                     stopped = Some(seq);
@@ -541,11 +668,23 @@ fn replay_snapshot(
                 bytes += record.bytes.len();
                 records.push(record);
                 true
-            })?;
-        q.replay(records, complete, stopped);
-        q.ready = Some(Record::new(
-            json!({"type":"ready","ledgerIncarnationId":q.incarnation,"acceptedAfterHrcSeq":after,"replayHeadHrcSeq":head}),
-        ));
+            },
+        )?;
+        if let Some(error) = error {
+            return Err(error.into());
+        }
+        if let Some(affected) = affected {
+            // Replay scans newest-first. None of the rows collected beyond
+            // the affected frontier may be delivered in this connection.
+            q.presentation_lost(affected);
+        } else {
+            q.replay(records, complete, stopped);
+        }
+        let mut ready = json!({"type":"ready","ledgerIncarnationId":q.incarnation,"acceptedAfterHrcSeq":after,"replayHeadHrcSeq":head});
+        if presentation {
+            ready["inputPresentation"] = input_presentation::coverage(affected.is_none());
+        }
+        q.ready = Some(Record::new(ready));
         head.max(after)
     } else {
         let (head, rows) = read(server, source, after, false)?;
@@ -580,7 +719,7 @@ pub fn open(
     let mut wakes = server.ledger.subscribe();
     let bounded = path == "/v1/events/bounded-stream";
     let broker = path == "/v1/broker-events";
-    let (source, after, receipt, selector) =
+    let (mut source, after, receipt, selector) =
         resolve_stream_selector(server, query, bounded, broker)?;
     let follow = query.get("follow").map(String::as_str) == Some("true");
     if broker && !follow {
@@ -598,7 +737,11 @@ pub fn open(
         )
             .into_response());
     }
-    let (q, cursor) = replay_snapshot(server, &source, query, after, bounded)?;
+    let presentation = bounded && input_presentation::requested(query)?;
+    if presentation && let Source::Lifecycle(filters) = &mut source {
+        input_presentation::storage_selector(filters);
+    }
+    let (q, cursor) = replay_snapshot(server, &source, query, after, bounded, presentation)?;
     let admission = if bounded {
         None
     } else {
@@ -660,7 +803,7 @@ pub fn open(
             }
             if heartbeat {
                 let mut q = state.lock().unwrap();
-                if q.records.is_empty() && q.ready.is_none() {
+                if q.records.is_empty() && q.ready.is_none() && q.terminal.is_none() {
                     q.keepalive = true;
                     q.wake();
                 }
@@ -670,7 +813,12 @@ pub fn open(
                 let Source::Lifecycle(filters) = &source else {
                     unreachable!()
                 };
-                match bounded_append(&owner, &state, filters, cursor) {
+                let result = if presentation {
+                    bounded_append_presentation(&owner, &state, filters, cursor)
+                } else {
+                    bounded_append(&owner, &state, filters, cursor)
+                };
+                match result {
                     Ok(Some(head)) => cursor = head.max(cursor),
                     Ok(None) => break,
                     Err(error) => {

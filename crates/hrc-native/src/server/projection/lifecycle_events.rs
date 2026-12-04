@@ -1,6 +1,6 @@
 //! Event history HTTP boundary. Live delivery is handled separately; all store
 //! reads happen under a short snapshot and never across an await.
-use super::{ApiError, Server, Shared};
+use super::{ApiError, Server, Shared, input_presentation};
 use axum::{
     Json,
     http::{Method, StatusCode},
@@ -147,6 +147,7 @@ pub fn handle(
         return Ok(Json(value).into_response());
     }
     if path == "/v1/events/tail" {
+        let view = input_presentation::requested(q)?;
         let limit = integer(q, "limit", 1)?;
         if limit > 500 {
             return Err(ApiError::bad(
@@ -171,7 +172,10 @@ pub fn handle(
         } else {
             -1
         };
-        let q = filters(q)?;
+        let mut q = filters(q)?;
+        if view {
+            input_presentation::storage_selector(&mut q);
+        }
         let db = server.read()?;
         let incarnation = fence(&db, &q)?;
         let head = db.max_hrc_seq()?;
@@ -186,7 +190,17 @@ pub fn handle(
         let truncated = rows.len() > limit as usize;
         rows.truncate(limit as usize);
         rows.reverse();
-        return Ok(Json(json!({"events":rows,"ledgerIncarnationId":incarnation,"headHrcSeq":head,"truncated":truncated})).into_response());
+        let mut complete = true;
+        if view {
+            for row in &mut rows {
+                complete &= input_presentation::decorate(&db, row)?;
+            }
+        }
+        let mut response = json!({"events":rows,"ledgerIncarnationId":incarnation,"headHrcSeq":head,"truncated":truncated});
+        if view {
+            response["inputPresentation"] = input_presentation::coverage(complete);
+        }
+        return Ok(Json(response).into_response());
     }
     if path == "/v1/events/latest-by-session" {
         let q = filters(q)?;

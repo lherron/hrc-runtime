@@ -443,10 +443,8 @@ async fn forward_stream(
                     let _ = tx.send(terminal("oversize")).await;
                     return;
                 }
-                let kind = serde_json::from_slice::<Value>(line)
-                    .ok()
-                    .and_then(|r| r.as_object().and_then(|o| o.get("type")).cloned());
-                let Some(Value::String(kind)) = kind else {
+                let record = serde_json::from_slice::<Value>(line).unwrap_or_default();
+                let Some(kind) = record["type"].as_str() else {
                     let _ = tx.send(terminal("malformed")).await;
                     return;
                 };
@@ -456,7 +454,11 @@ async fn forward_stream(
                 if tx.send(Bytes::from(bytes)).await.is_err() {
                     return;
                 }
-                if kind == "ledger_replaced" || kind == "home_unreachable" {
+                if kind == "ledger_replaced"
+                    || kind == "home_unreachable"
+                    || (kind == "gap"
+                        && record["reason"] == crate::server::input_presentation::GAP_REASON)
+                {
                     return;
                 }
                 continue;

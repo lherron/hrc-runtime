@@ -147,3 +147,35 @@ clearing has null for both disposition members. The exact `eventKind` filter
 on the bounded stream selects it for live observation and durable replay.
 Replayed eviction/registration emits nothing. No upgrade backfill or event for
 manual SQL writes is promised. No reservation schema migration is required.
+
+## Exact input presentation
+
+Pass `inputPresentation=v1` on tail or bounded follow with an exact scope,
+lane, host session and positive generation. The answering home confirms the
+view in tail and in the first follow `ready` frame with
+`inputPresentation: { "version": "v1", "coverage": "complete" }`. An older
+home omits this member. A tail page or replay with insufficient proof reports
+`coverage: "partial"`. A live follower ends with an
+`input_presentation_incomplete` gap before the affected row. Restart or
+rebuild from a confirmed view before using its presentation for an existing
+timeline. Federation preserves the answering home's coverage and event fields.
+
+The event's optional `inputPresentation` describes how to display a prompt.
+The event keeps its original sequence, kind and payload. An `admission`
+carries the input and immutable dispatch context. An `executed` or
+`absorbed` presentation carries the original prompt row's sequence, run and
+payload under `source`, plus the input's run, the carrier turn and run, and
+the committed broker proof. A `startup` carries the verified positional
+prompt from the frozen Claude launch and its execution proof. A
+`startup_echo` identifies a native conversation row for that same launch by
+invocation and run, including when it arrived before the execution milestone.
+Ordinary mobile input and image prompt rows retain their current display and
+citation. The raw routes and readers that omit the view keep their existing
+contract.
+
+The input view maps one bounded WAL snapshot per read. Absorption uses the
+first existing handoff milestone at which the exact raw absorption must have
+been committed. Its ordinal is the input's count of potential raw milestone
+sources through the absorption insert. That ordinal proves availability even
+when the two producer events arrive in different orders. If the carrier ends
+without the required milestone, the view reports incomplete coverage.

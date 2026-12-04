@@ -124,6 +124,7 @@ export class HrcClientChatEventMethods extends HrcClientDiagnosticsMethods {
   async tailEvents(options: HrcEventTailOptions): Promise<HrcEventTail> {
     const path = buildPath('/v1/events/tail', {
       limit: options.limit,
+      inputPresentation: options.inputPresentation,
       beforeHrcSeq: options.beforeHrcSeq,
       ledgerIncarnationId: options.ledgerIncarnationId,
       ...eventFilterParams(options),
@@ -137,6 +138,7 @@ export class HrcClientChatEventMethods extends HrcClientDiagnosticsMethods {
     const path = buildPath('/v1/events/bounded-stream', {
       ledgerIncarnationId: options.ledgerIncarnationId,
       afterSeq: options.afterSeq,
+      inputPresentation: options.inputPresentation,
       follow: 'true',
       ...eventFilterParams(options),
     })

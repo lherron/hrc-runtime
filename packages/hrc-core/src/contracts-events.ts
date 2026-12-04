@@ -71,6 +71,57 @@ export type HrcEventCategory =
 /** `'hrcpty'`: a seat hosted by its hrc-pty supervisor, no tmux (T-12046). */
 export type HrcLifecycleTransport = 'sdk' | 'tmux' | 'headless' | 'hrcpty'
 
+export type HrcInputPresentationVersion = 'v1'
+
+export type HrcInputPresentationCoverage = {
+  version: HrcInputPresentationVersion
+  coverage: 'complete' | 'partial'
+}
+
+export type HrcInputPresentationContext = {
+  originActor?: string | undefined
+  originKind?: string | undefined
+  dispatchKeyClass?: 'hex64' | 'mobile-input' | 'other' | undefined
+}
+
+export type HrcInputPresentationSource = {
+  hrcSeq: number
+  runId: string
+  payload: unknown
+}
+
+export type HrcInputPresentationProof = {
+  eventKind: 'turn.started' | 'submission.executed' | 'submission.absorbed'
+  seq: number
+}
+
+type InputPresentationIdentity = {
+  invocationId: string
+  runId: string
+}
+
+export type HrcInputPresentation = InputPresentationIdentity &
+  (
+    | ({ kind: 'admission'; inputId: string } & HrcInputPresentationContext)
+    | { kind: 'startup_echo' }
+    | {
+        kind: 'startup'
+        text: string
+        submissionId: string
+        turnId: string
+        carrierRunId: string
+        proof: HrcInputPresentationProof
+      }
+    | ({
+        kind: 'executed' | 'absorbed'
+        inputId: string
+        turnId: string
+        carrierRunId: string
+        source: HrcInputPresentationSource
+        proof: HrcInputPresentationProof
+      } & HrcInputPresentationContext)
+  )
+
 export type HrcLifecycleEvent = {
   identity?: SessionIdentity | undefined
   hrcSeq: number
@@ -102,6 +153,7 @@ export type HrcLifecycleEvent = {
    */
   evidenceOrigin?: 'retained' | undefined
   payload: unknown
+  inputPresentation?: HrcInputPresentation | undefined
 }
 
 /**
@@ -115,6 +167,7 @@ export type HrcBoundedEventStreamRecord =
       ledgerIncarnationId: string
       acceptedAfterHrcSeq: number
       replayHeadHrcSeq: number
+      inputPresentation?: HrcInputPresentationCoverage | undefined
     }
   | {
       type: 'event'
@@ -124,7 +177,7 @@ export type HrcBoundedEventStreamRecord =
   | {
       type: 'gap'
       ledgerIncarnationId: string
-      reason: 'replay_window' | 'live_queue' | 'event_oversize'
+      reason: 'replay_window' | 'live_queue' | 'event_oversize' | 'input_presentation_incomplete'
       afterHrcSeq: number
       beforeHrcSeq: number
       dropped: number | null
@@ -151,6 +204,7 @@ export type HrcEventTail = {
   ledgerIncarnationId: string
   headHrcSeq: number
   truncated: boolean
+  inputPresentation?: HrcInputPresentationCoverage | undefined
 }
 
 /**

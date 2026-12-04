@@ -12,3 +12,4 @@ hrc-native/src/server/broker/attached.rs:check_live stubs-ok Only reads the froz
 hrc-native/src/server/broker/sweeps.rs:priming_submission stubs-ok Only reads the schema tag and the HRC-minted input ID.
 hrc-native/src/server/projection/projection/db.rs:invocation stubs-ok inv_row selects lifecycle metadata only.
 hrc-native/src/server/projection/projection/db.rs:invocations_for_runtime stubs-ok inv_row selects lifecycle metadata only.
+hrc-native/src/server/projection/input_presentation.rs:startup_text resolve
