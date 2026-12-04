@@ -267,6 +267,7 @@ impl Cursor {
 
 // SQL narrows the bounded keyset scan without trusting denormalized identity.
 // The canonical parser and current lane-local work decide exact membership.
+// Materialize the task patterns once per page so each candidate only compares strings.
 fn candidate_keys(db: &Store, request: &OwnerRequest) -> anyhow::Result<Vec<Key>> {
     let selectors = serde_json::to_string(&request.selectors)?;
     let (after_scope, after_lane) = request
@@ -274,12 +275,16 @@ fn candidate_keys(db: &Store, request: &OwnerRequest) -> anyhow::Result<Vec<Key>
         .as_ref()
         .map_or(("", ""), |key| (key.0.as_str(), key.1.as_str()));
     let mut query = db.sqlite.prepare(
-        "SELECT c.scope_ref, c.lane_ref
+        "WITH task_patterns AS MATERIALIZED (
+             SELECT ':project:' || json_extract(value, '$.projectId') ||
+                    ':task:' || json_extract(value, '$.taskId') || ':' AS needle
+             FROM json_each(?3, '$.tasks')
+         )
+         SELECT c.scope_ref, c.lane_ref
          FROM continuities c JOIN sessions s ON s.host_session_id = c.active_host_session_id
          WHERE (c.scope_ref, c.lane_ref) > (?1, ?2) AND (
-             EXISTS (SELECT 1 FROM json_each(?3, '$.tasks') t WHERE
-                 instr(c.scope_ref || ':', ':project:' || json_extract(t.value, '$.projectId') ||
-                       ':task:' || json_extract(t.value, '$.taskId') || ':') > 0)
+             EXISTS (SELECT 1 FROM task_patterns t WHERE
+                 instr(c.scope_ref || ':', t.needle) > 0)
              OR EXISTS (SELECT 1 FROM json_each(?3, '$.roleChildrenOf') r WHERE
                  (c.scope_ref = json_extract(r.value, '$.scopeRef') OR
                   c.scope_ref GLOB json_extract(r.value, '$.scopeRef') || ':role:*')
