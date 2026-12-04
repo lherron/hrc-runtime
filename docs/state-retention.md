@@ -341,10 +341,12 @@ The DELETE receives only the adaptive-batch integer key set, searches by primary
 key, and rechecks the full eligibility predicate under the writer. No write
 begins after an expensive discovery has exhausted the deadline. Deletes precede
 reclaim, so a tight night leaves free pages for reuse and the following night.
-The PASSIVE checkpoint runs outside a transaction with the same owner admission,
-hold measurement and pacing; it never waits for readers/writers. Its I/O, like
-commit/fsync, cannot be preempted by the VM progress handler. `checkpointed`
-records completion of that attempt, including a partial PASSIVE checkpoint.
+The nightly PASSIVE checkpoint shares the periodic checkpoint connection
+outside the writer lock. It never waits for SQLite readers or writers. Shutdown
+tracks an in-flight attempt through the owner-write fence. The nightly deadline
+gates submission and vacuum. SQLite may finish an already-started checkpoint
+after the deadline. `checkpointed` records completion of the nightly attempt,
+including a partial checkpoint.
 The report counts actual deleted rows; it does not perform full-table eligible
 or remaining scans.
 

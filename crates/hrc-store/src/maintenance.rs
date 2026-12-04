@@ -686,8 +686,7 @@ impl Store {
                 .collect::<rusqlite::Result<_>>()?)
         })
     }
-    /// A statement deadline without a transaction, for read discovery and
-    /// PASSIVE checkpoint. Checkpoint I/O is not preemptible VM execution.
+    /// A statement deadline without a transaction, for read discovery.
     pub fn retention_statement<T>(
         &mut self,
         limit: std::time::Duration,
@@ -752,16 +751,6 @@ impl Store {
             .sqlite
             .query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
         Ok(before.saturating_sub(after) as usize)
-    }
-    pub fn retention_checkpoint(&self) -> Result<()> {
-        // PASSIVE never waits for readers/writers. Do not put this inside BEGIN
-        // (SQLite refuses it), or replace it with RESTART/TRUNCATE.
-        let _: (i64, i64, i64) =
-            self.sqlite
-                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?;
-        Ok(())
     }
     pub fn retention_auto_vacuum(&self) -> Result<i64> {
         Ok(self

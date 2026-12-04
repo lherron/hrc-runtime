@@ -9,6 +9,8 @@
 
 #[path = "server/front/accounting.rs"]
 mod accounting;
+#[path = "server/front/checkpoint.rs"]
+mod checkpoint;
 #[path = "server/front/diagnostics.rs"]
 mod diagnostics;
 #[path = "server/front/front.rs"]

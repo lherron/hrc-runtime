@@ -829,6 +829,7 @@ pub(crate) mod tests {
                 command_targets: Default::default(),
                 accounting: accounting::Accounting::new(),
                 continuity_generation,
+                checkpoint: None,
                 event_head: std::sync::Mutex::new(crate::server::events::HeadReader::open(
                     &state.join("state.sqlite"),
                 )?),

@@ -5,8 +5,8 @@
 //! call site, the hold and the wait, after the mutex is released.
 //! All completed holds also feed a per-minute accounting line.
 use super::{
-    ReadSnapshot, accounting, attached, controller, events, federation, handoff, ledger, lifecycle,
-    projection, publication, release, rpc, seat_restart, self_restart, sessions,
+    ReadSnapshot, accounting, attached, checkpoint, controller, events, federation, handoff,
+    ledger, lifecycle, projection, publication, release, rpc, seat_restart, self_restart, sessions,
     statement_telemetry, status_runtime, subscribers, transcript, writes,
 };
 use anyhow::Result;
@@ -158,6 +158,7 @@ pub(super) struct Server {
     pub(super) attached: Mutex<HashMap<String, attached::Pending>>,
     /// Background writers commit inside this fence; shutdown closes and drains it.
     pub(super) owner_writes: writes::OwnerWrites,
+    pub(super) checkpoint: Option<checkpoint::State>,
     /// Resident transcript index follower (tick serialization, repair count).
     pub(super) transcript: transcript::State,
     pub(super) runtime: PathBuf,
@@ -177,6 +178,7 @@ pub(super) struct ServerInit {
     pub(super) accounting: Arc<accounting::Accounting>,
     pub(super) event_head: Mutex<events::HeadReader>,
     pub(super) continuity_generation: Arc<std::sync::atomic::AtomicU64>,
+    pub(super) checkpoint: Option<checkpoint::State>,
     pub(super) runtime: PathBuf,
     pub(super) federation: federation::Node,
     pub(super) front: bool,
@@ -192,6 +194,7 @@ impl Server {
             accounting,
             event_head,
             continuity_generation,
+            checkpoint,
             runtime,
             federation,
             front,
@@ -218,6 +221,7 @@ impl Server {
             seat_restart: Default::default(),
             controller: controller::State::default(),
             owner_writes: writes::OwnerWrites::default(),
+            checkpoint,
             transcript: transcript::State::default(),
             reaped: Mutex::new(HashSet::new()),
             ledger: tokio::sync::watch::Sender::new(0),

@@ -219,6 +219,11 @@ pub async fn serve(role: Role) -> Result<i32> {
     } else {
         Store::open(&db)?
     };
+    let checkpoint = if front {
+        None
+    } else {
+        Some(checkpoint::State::install(&mut store, &db)?)
+    };
     let event_head = Mutex::new(events::HeadReader::open(&db)?);
     startup_phase("store_open", store_started);
     let bind_started = Instant::now();
@@ -249,6 +254,7 @@ pub async fn serve(role: Role) -> Result<i32> {
             accounting,
             event_head,
             continuity_generation,
+            checkpoint,
             runtime,
             federation,
             front,
@@ -258,6 +264,7 @@ pub async fn serve(role: Role) -> Result<i32> {
         },
     ));
     if !front {
+        checkpoint::start(&server);
         store_lock::clear_stale_pressure(&server).await?;
     }
     store_lock::start_accounting(&server);

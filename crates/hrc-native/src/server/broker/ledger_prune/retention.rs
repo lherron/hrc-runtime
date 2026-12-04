@@ -36,10 +36,10 @@ impl Budget {
         let left = (self.deadline - Local::now()).to_std().unwrap_or_default();
         tokio::time::sleep(pause.min(left)).await;
     }
-    async fn step<T>(
+    async fn write<T>(
         &mut self,
         s: &Server,
-        action: impl FnOnce(&mut hrc_store::Store, Duration) -> Result<T>,
+        action: impl FnOnce(&hrc_store::Store) -> Result<T>,
     ) -> Result<T> {
         self.check()?;
         let _write = s.owner_writes.enter().context("shutdown")?;
@@ -49,7 +49,7 @@ impl Budget {
                 self.check()?;
                 let left = (self.deadline - Local::now()).to_std().unwrap_or_default();
                 let started = Instant::now();
-                let result = action(store, MAX_WRITE_HOLD.min(left));
+                let result = store.retention_step(MAX_WRITE_HOLD.min(left), action);
                 Ok::<_, anyhow::Error>((result, started.elapsed()))
             })?
         };
@@ -57,14 +57,6 @@ impl Budget {
         self.max_hold = self.max_hold.max(held);
         self.pause(held).await;
         result
-    }
-    async fn write<T>(
-        &mut self,
-        s: &Server,
-        action: impl FnOnce(&hrc_store::Store) -> Result<T>,
-    ) -> Result<T> {
-        self.step(s, |store, limit| store.retention_step(limit, action))
-            .await
     }
     fn failed(&mut self, error: anyhow::Error) {
         self.stop = if Local::now() >= self.deadline {
@@ -412,16 +404,14 @@ pub async fn before(s: &Server, deadline: DateTime<Local>) -> Budget {
     }
     b
 }
-pub async fn after(s: &Server, mut b: Budget) {
+pub async fn after(s: &Shared, mut b: Budget) {
     let vacuum = async {
         anyhow::ensure!(
             s.read()?.retention_auto_vacuum()? == 2,
             "auto_vacuum must be INCREMENTAL"
         );
-        b.step(s, |store, limit| {
-            store.retention_statement(limit, |store| store.retention_checkpoint())
-        })
-        .await?;
+        b.check()?;
+        crate::server::checkpoint::nightly(s, b.deadline).await?;
         b.checkpointed = true;
         while b.pages < VACUUM_PAGES {
             let requested = VACUUM_CHUNK.min(VACUUM_PAGES - b.pages);
