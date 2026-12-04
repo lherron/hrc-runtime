@@ -3,8 +3,9 @@
 //! seat and with what text, and this door restarts the seat now or when its
 //! current turn ends, optionally giving the successor a first turn.
 //!
-//! - `now` runs [`restart::restart`], the same restart `/v1/sessions/restart`
-//!   runs. A `firstTurn` rides the successor's birth (T-14472) or, when the
+//! - An immediate provisioned restart uses guarded startup. The other
+//!   `now` calls use the same restart as `/v1/sessions/restart`.
+//!   A `firstTurn` rides the successor's birth (T-14472) or, when the
 //!   successor is already running, an ordinary turn.
 //! - `turn_end` on a busy seat arms a module intent in self-restart's map
 //!   (one intent per host, same observer); its terminal runs `now` with
@@ -315,7 +316,22 @@ async fn run(server: &Shared, call: Call) -> Outcome {
             req,
             when: When::Now,
             first_turn,
-        } => now(server, req, first_turn.as_deref(), &call.on_behalf_of, None).await,
+        } => {
+            let startup = if req.provision.is_some() && first_turn.is_none() {
+                Startup::ProvisionedCold
+            } else {
+                Startup::Legacy
+            };
+            run_now(
+                server,
+                req,
+                first_turn.as_deref(),
+                &call.on_behalf_of,
+                None,
+                startup,
+            )
+            .await
+        }
     }
 }
 
@@ -341,23 +357,38 @@ pub async fn now(
     on_behalf_of: &Value,
     armed: Option<(&Intent, i64)>,
 ) -> Outcome {
-    now_selected(server, req, first_turn, on_behalf_of, armed, None).await
+    run_now(
+        server,
+        req,
+        first_turn,
+        on_behalf_of,
+        armed,
+        Startup::Legacy,
+    )
+    .await
 }
 
-pub async fn now_selected(
+pub enum Startup<'a> {
+    Legacy,
+    ProvisionedCold,
+    Selected(Value, &'a super::attached::SuccessorStart),
+}
+
+pub async fn run_now(
     server: &Shared,
     req: restart::Request,
     first_turn: Option<&str>,
     on_behalf_of: &Value,
     armed: Option<(&Intent, i64)>,
-    fresh: Option<(Value, &super::attached::SuccessorStart)>,
+    startup: Startup<'_>,
 ) -> Outcome {
     let prior = session(server, &req.host)?;
-    let result = match fresh {
-        Some((intent, selection)) => {
+    let result = match startup {
+        Startup::Selected(intent, selection) => {
             restart::restart_with_selection(server, req, intent, selection, first_turn).await
         }
-        None => restart::restart(server, req, first_turn).await,
+        Startup::Legacy => restart::restart(server, req, first_turn).await,
+        Startup::ProvisionedCold => restart::provisioned_cold(server, req).await,
     };
     // The seat row shows executing until the outcome is known.
     if let Some((intent, _)) = armed {

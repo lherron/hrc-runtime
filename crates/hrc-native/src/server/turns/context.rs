@@ -207,6 +207,15 @@ async fn invalidate(server: &Shared, host: &str, reason: &str) -> Result<(i64, i
 
 /// rotateSessionContext
 pub async fn rotate(server: &Shared, session: &Value, o: Rotation) -> Result<Value, ApiError> {
+    rotate_checked(server, session, o, None).await
+}
+
+pub(super) async fn rotate_checked(
+    server: &Shared,
+    session: &Value,
+    o: Rotation,
+    predecessor: Option<&super::restart::ColdPredecessor<'_>>,
+) -> Result<Value, ApiError> {
     let host = session["hostSessionId"].as_str().unwrap_or("").to_owned();
     let (scope, lane, generation) = {
         let db = server.read()?;
@@ -269,6 +278,9 @@ pub async fn rotate(server: &Shared, session: &Value, o: Rotation) -> Result<Val
         .get("continuation")
         .filter(|v| !v.is_null() && !o.drop_continuation)
         .cloned();
+    if let Some(predecessor) = predecessor {
+        predecessor.check(server, session)?;
+    }
     let (surfaces, runtimes) = invalidate(server, &host, &reason).await?;
     let next = format!("hsid-{}", Uuid::new_v4());
     let now = hrc_store::timestamp();

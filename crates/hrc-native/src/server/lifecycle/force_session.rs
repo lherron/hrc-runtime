@@ -364,7 +364,7 @@ async fn restart_head(
         force: true,
         provision: call.provision.clone(),
     };
-    seat_restart::now_selected(
+    seat_restart::run_now(
         server,
         req,
         call.first_turn.as_deref(),
@@ -372,7 +372,9 @@ async fn restart_head(
         None,
         fresh
             .as_ref()
-            .map(|(intent, guard)| (intent.clone(), guard)),
+            .map_or(seat_restart::Startup::Legacy, |(intent, guard)| {
+                seat_restart::Startup::Selected(intent.clone(), guard)
+            }),
     )
     .await
 }

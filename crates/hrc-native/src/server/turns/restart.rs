@@ -3,7 +3,7 @@
 //! without mutating; once the rotation commits the answer is 200 with the
 //! launch disposition, so a failed launch is recoverable by any start.
 use super::{
-    ApiError, Shared, attached, context, controller, lease,
+    ApiError, Shared, attached, broker, compile, context, controller, lease,
     lifecycle::authorize_principal,
     projection::db,
     seat_restart::{MODULE_PRINCIPAL, MODULE_SCOPE},
@@ -14,7 +14,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 pub struct Request {
     pub host: String,
@@ -23,7 +23,7 @@ pub struct Request {
     /// Per-restart overrides (the summon `provision` shape). They land in the
     /// successor's summonDirectives and provision for this start only; a later
     /// plain restart follows the profile (T-14984).
-    pub provision: Option<serde_json::Map<String, Value>>,
+    pub provision: Option<Map<String, Value>>,
 }
 
 /// The directives a restart may change. A restart keeps the seat's harness
@@ -31,9 +31,7 @@ pub struct Request {
 const RESTART_PROVISION: [&str; 2] = ["model", "reasoning_effort"];
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 
-pub fn provision(
-    value: Option<&Value>,
-) -> Result<Option<serde_json::Map<String, Value>>, ApiError> {
+pub fn provision(value: Option<&Value>) -> Result<Option<Map<String, Value>>, ApiError> {
     let Some(value) = value else { return Ok(None) };
     let Some(map) = value.as_object() else {
         return Err(ApiError::bad(
@@ -74,8 +72,14 @@ pub fn provision(
 /// The inherited intent with the restart's overrides applied, as a summon
 /// directive block would apply them: summonDirectives drives the compile and
 /// provision records what was applied.
-pub fn overridden(intent: Value, overrides: &serde_json::Map<String, Value>) -> Value {
-    let mut intent = context::without_directives(context::without_operator_choice(intent));
+pub fn overridden(intent: Value, overrides: &Map<String, Value>) -> Value {
+    apply_overrides(
+        context::without_directives(context::without_operator_choice(intent)),
+        overrides,
+    )
+}
+
+fn apply_overrides(mut intent: Value, overrides: &Map<String, Value>) -> Value {
     for slot in ["summonDirectives", "provision"] {
         if !intent[slot].is_object() {
             intent[slot] = json!({});
@@ -89,6 +93,92 @@ pub fn overridden(intent: Value, overrides: &serde_json::Map<String, Value>) -> 
         }
     }
     intent
+}
+
+const EXECUTION_FIELDS: [(&str, &str); 4] = [
+    ("harness", "harness"),
+    ("model_provider", "modelProvider"),
+    ("model", "model"),
+    ("reasoning_effort", "reasoningEffort"),
+];
+
+/// Read the successful launch selection and its directives from the same head.
+/// An available runtime takes precedence over an ended launch on that head.
+fn cold_intent(
+    store: &hrc_store::Store,
+    session: &Value,
+    overrides: &Map<String, Value>,
+) -> Result<Option<Value>, ApiError> {
+    let Some(host) = session["hostSessionId"].as_str() else {
+        return Ok(None);
+    };
+    let runtimes = store.runtimes_where(
+        "host_session_id=? AND generation=?",
+        (host, session["generation"].as_i64()),
+    )?;
+    let runtime = runtimes
+        .iter()
+        .rev()
+        .find(|r| {
+            r["status"]
+                .as_str()
+                .is_some_and(|s| s != "failed" && !lease::unavailable(s))
+        })
+        .or_else(|| {
+            runtimes
+                .iter()
+                .rev()
+                .find(|r| r["runtimeStateJson"]["compile"]["selection"].is_object())
+        });
+    let Some(runtime) = runtime else {
+        return Ok(None);
+    };
+    let selection = &runtime["runtimeStateJson"]["compile"]["selection"];
+    if ["harness", "modelProvider", "model"]
+        .iter()
+        .any(|key| selection[*key].as_str().is_none_or(str::is_empty))
+        || !session["lastAppliedIntentJson"].is_object()
+    {
+        return Ok(None);
+    }
+    let mut intent = context::without_operator_choice(session["lastAppliedIntentJson"].clone());
+    let mut directives = compile::summon_directives(&intent)
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    for (directive, field) in EXECUTION_FIELDS {
+        if let Some(requested) = intent.get_mut("selection").and_then(Value::as_object_mut) {
+            requested.remove(field);
+        }
+        if let Some(value) = selection.get(field).filter(|value| value.is_string()) {
+            directives.insert(directive.into(), value.clone());
+        } else {
+            directives.remove(directive);
+        }
+    }
+    intent["summonDirectives"] = Value::Object(directives);
+    Ok(Some(apply_overrides(intent, overrides)))
+}
+
+pub(super) struct ColdPredecessor<'a> {
+    overrides: &'a Map<String, Value>,
+    directives: &'a Value,
+}
+
+impl ColdPredecessor<'_> {
+    pub(super) fn check(&self, server: &Shared, session: &Value) -> Result<(), ApiError> {
+        let current = server.read().ok().and_then(|store| {
+            let head = store.session(session["hostSessionId"].as_str()?).ok()??;
+            cold_intent(&store, &head, self.overrides).ok()?
+        });
+        if current.is_some_and(|intent| &intent["summonDirectives"] == self.directives) {
+            return Ok(());
+        }
+        Err(conflict(
+            "stale_context",
+            "the predecessor's applied execution changed during restart admission".into(),
+            json!({"hostSessionId":session["hostSessionId"],"generation":session["generation"],"reason":"predecessor_execution_changed"}),
+        ))
+    }
 }
 
 /// parseRestartSessionRequest
@@ -113,7 +203,7 @@ fn request(body: &Value) -> Result<Request, ApiError> {
 }
 
 /// The restart fields shared by this door and the seat-restart module door.
-pub fn fields(map: &serde_json::Map<String, Value>) -> Result<Request, ApiError> {
+pub fn fields(map: &Map<String, Value>) -> Result<Request, ApiError> {
     let host = map
         .get("hostSessionId")
         .and_then(Value::as_str)
@@ -280,7 +370,61 @@ pub async fn restart(
     if !req.force {
         assert_idle(server, &req.host).await?;
     }
-    rotate_and_launch(server, req, session, intent, first_turn, None).await
+    rotate_and_launch(server, req, session, intent, first_turn, None, None).await
+}
+
+/// Admit the edited execution before rotating the exact predecessor.
+pub async fn provisioned_cold(server: &Shared, mut req: Request) -> Result<Value, ApiError> {
+    let session = check_target(server, &req).await?;
+    let overrides = req.provision.take().expect("provisioned cold restart");
+    let intent = {
+        let store = server.read()?;
+        let current = store
+            .session(&req.host)?
+            .ok_or_else(|| ApiError::missing_host(&req.host))?;
+        cold_intent(&store, &current, &overrides)?
+    }
+    .ok_or_else(|| {
+        conflict(
+            "predecessor_execution_unavailable",
+            "cannot verify the predecessor's applied execution".into(),
+            json!({"hostSessionId":req.host,"generation":req.expected_generation}),
+        )
+    })?;
+    let directives = intent["summonDirectives"].clone();
+    let selection = broker::admit_selection(server, &session, &intent, &Value::Null).await?;
+    if selection["harness"] != directives["harness"]
+        || selection["modelProvider"] != directives["model_provider"]
+    {
+        return Err(conflict(
+            "predecessor_execution_mismatch",
+            "ASP did not admit the predecessor's harness and provider".into(),
+            json!({"hostSessionId":req.host,"generation":req.expected_generation}),
+        ));
+    }
+    if !req.force {
+        assert_idle(server, &req.host).await?;
+    }
+    let predecessor = ColdPredecessor {
+        overrides: &overrides,
+        directives: &directives,
+    };
+    let startup = attached::SuccessorStart {
+        selection,
+        seed: Value::Null,
+        fresh: true,
+        staged_selection: None,
+    };
+    rotate_and_launch(
+        server,
+        req,
+        session,
+        intent,
+        None,
+        Some(&startup),
+        Some(&predecessor),
+    )
+    .await
 }
 
 pub async fn restart_with_selection(
@@ -291,7 +435,16 @@ pub async fn restart_with_selection(
     first_turn: Option<&str>,
 ) -> Result<Value, ApiError> {
     let session = check_target(server, &req).await?;
-    rotate_and_launch(server, req, session, intent, first_turn, Some(selection)).await
+    rotate_and_launch(
+        server,
+        req,
+        session,
+        intent,
+        first_turn,
+        Some(selection),
+        None,
+    )
+    .await
 }
 
 /// Phase A without the idle check: every refusal mutates nothing. Returns
@@ -387,8 +540,9 @@ async fn rotate_and_launch(
     intent: Value,
     first_turn: Option<&str>,
     selection: Option<&attached::SuccessorStart>,
+    predecessor: Option<&ColdPredecessor<'_>>,
 ) -> Result<Value, ApiError> {
-    let rotation = context::rotate(
+    let rotation = context::rotate_checked(
         server,
         &session,
         context::Rotation {
@@ -411,6 +565,7 @@ async fn rotate_and_launch(
             ),
             claim: None,
         },
+        predecessor,
     )
     .await?;
     let successor = context::session(server, &rotation)?;
