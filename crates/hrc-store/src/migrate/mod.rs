@@ -87,6 +87,11 @@ pub const FORWARD: &[Forward] = &[
         rebuild: false,
         apply: forward::m0142_session_revivals,
     },
+    Forward {
+        id: "0143_runtime_execution",
+        rebuild: false,
+        apply: forward::m0143_runtime_execution,
+    },
 ];
 
 /// Who moved the store, recorded in the `store.migrated` row of an upgrade.

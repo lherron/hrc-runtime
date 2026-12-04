@@ -650,6 +650,7 @@ async fn birth_impl(
             json!({"invocationId":identity["invocationId"]}),
         )
         .await?;
+    let launch_execution = compile::launch_execution(&record);
     server.write(|db| {
         db.finish_broker_start(
             &record,
@@ -659,6 +660,7 @@ async fn birth_impl(
             &snapshot,
             submission.as_deref(),
             attach_pending,
+            launch_execution.as_ref(),
         )
     })?;
     let runtime_id = string(&identity, "runtimeId")?.to_owned();

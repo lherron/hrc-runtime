@@ -178,6 +178,7 @@ pub async fn inspect(server: &Shared, body: Value) -> Result<Response, ApiError>
         "transport",
         "harness",
         "provider",
+        "execution",
         "status",
         "createdAt",
     ] {

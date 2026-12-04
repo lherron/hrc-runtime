@@ -343,3 +343,8 @@ pub(super) fn m0142_session_revivals(db: &Connection) -> anyhow::Result<()> {
     )?;
     Ok(())
 }
+
+pub(super) fn m0143_runtime_execution(db: &Connection) -> anyhow::Result<()> {
+    db.execute_batch("ALTER TABLE runtimes ADD COLUMN execution_json TEXT;")?;
+    Ok(())
+}

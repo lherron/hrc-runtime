@@ -548,6 +548,7 @@ pub(crate) fn record_row(
                     key,
                     "tmuxJson"
                         | "runtimeStateJson"
+                        | "execution"
                         | "presentation"
                         | "continuation"
                         | "lastAppliedIntentJson"
@@ -615,6 +616,7 @@ pub const RUNTIME_COLUMNS: &[(&str, &str)] = &[
     ("presentation_json", "presentation"),
     ("created_at", "createdAt"),
     ("updated_at", "updatedAt"),
+    ("execution_json", "execution"),
 ];
 
 pub fn runtime_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {

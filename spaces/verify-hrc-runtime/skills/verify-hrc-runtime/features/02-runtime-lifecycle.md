@@ -26,6 +26,10 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
 - `~/.bun/bin/hrc runtime list --json` (a bare array of non-terminated runtimes; `--all` adds terminated ones), `~/.bun/bin/hrc runtime inspect <id> --json`
   (`{hrc, broker}`; `.hrc.contextReading {turnId, usedTokens, windowTokens, model {id, source}, observedAt}` after
   a turn that reported usage, else `null`), `~/.bun/bin/hrc session list --json`.
+  Successfully started broker runtimes can also carry `execution` with the launch harness,
+  model, reasoning effort and effort applicability. A null effort with `effortApplies: true`
+  represents an unknown value for an applicable setting. A false applicability marks a model
+  without the setting. Older runtime rows omit `execution` (T-15427).
 - `~/.bun/bin/hrc ls <runtimes|sessions|messages> [--json]`: the inventory by noun; without one, "error: missing required
   argument 'noun'", rc 2 (2026-11-16).
 - `~/.bun/bin/hrc runtime status <target> [--json]`: lifecycle plus the broker's capture snapshot (`capture.state`,

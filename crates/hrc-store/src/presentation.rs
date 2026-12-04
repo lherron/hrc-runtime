@@ -192,8 +192,10 @@ fn project(db: &Store, r: &Value) -> Result<Value, anyhow::Error> {
     // T-14454: the seat-retirement module's idle clock and the retire door's
     // fence, verbatim.
     row["lastActivityAt"] = r["lastActivityAt"].clone();
-    if let Some(p) = r.get("presentation") {
-        row["presentation"] = p.clone();
+    for key in ["presentation", "execution"] {
+        if let Some(value) = r.get(key) {
+            row[key] = value.clone();
+        }
     }
     if let Some(h) = hosting(r)
         && matches!(

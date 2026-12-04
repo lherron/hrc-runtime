@@ -179,6 +179,73 @@ pub fn record_selection(intent: &mut Value, selection: &Value) {
     record_pin(intent, &pin);
 }
 
+/// Project the model controls handed to the broker for this launch.
+pub(super) fn launch_execution(record: &Value) -> Option<Value> {
+    let admission = &record["admission"];
+    let selection = &admission["plan"]["selection"];
+    let harness = selection["harness"].as_str()?;
+    let spec = &admission["execution"]["dispatchRequest"]["startRequest"]["spec"];
+    let driver = &spec["driver"];
+    let args = &spec["process"]["args"];
+    let (model, effort, applies) = match driver["kind"].as_str() {
+        Some("codex-app-server") => (
+            driver["model"].as_str(),
+            driver["modelReasoningEffort"].as_str(),
+            Some(true),
+        ),
+        Some("claude-code-hrcpty" | "claude-code-tmux") => {
+            let model = launch_arg(args, "--model").or_else(|| selection["model"].as_str());
+            let effort = launch_arg(args, "--effort")
+                .filter(|value| matches!(*value, "low" | "medium" | "high" | "xhigh" | "max"));
+            let applies = match model {
+                // Fixed models with no effort parameter. Moving aliases can
+                // resolve to another model and are deliberately excluded.
+                Some(
+                    "claude-sonnet-4-5"
+                    | "claude-sonnet-4-5-20250929"
+                    | "claude-haiku-4-5"
+                    | "claude-haiku-4-5-20251001",
+                ) => Some(false),
+                Some("opus" | "opus[1m]" | "fable" | "sonnet") => Some(true),
+                _ => effort.map(|_| true),
+            };
+            (model, effort.filter(|_| applies != Some(false)), applies)
+        }
+        Some("antigravity-acp") => {
+            let effort = driver["reasoningEffort"].as_str();
+            (driver["model"].as_str(), effort, effort.map(|_| true))
+        }
+        Some("antigravity-cli-hrcpty") => {
+            let effort = launch_arg(args, "--effort");
+            (launch_arg(args, "--model"), effort, effort.map(|_| true))
+        }
+        _ => (None, None, None),
+    };
+    let model = model.or_else(|| selection["model"].as_str())?;
+    Some(json!({
+        "harness": harness,
+        "model": model,
+        "reasoningEffort": effort,
+        "effortApplies": applies,
+    }))
+}
+
+fn launch_arg<'a>(args: &'a Value, option: &str) -> Option<&'a str> {
+    let mut args = args.as_array()?.iter().map_while(Value::as_str).peekable();
+    let mut value = None;
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        if arg == option {
+            value = args.next_if(|next| !next.starts_with("--"));
+        } else if let Some(inline) = arg.strip_prefix(option).and_then(|s| s.strip_prefix('=')) {
+            value = Some(inline);
+        }
+    }
+    value.filter(|value| !value.is_empty())
+}
+
 /// T-12419: a continuation key belongs to the harness family that produced it.
 /// ASP stamps the carried key with the LAUNCHING harness's provider, so a codex
 /// thread reached claude-code as `--resume <codex key>`, never produced a first
