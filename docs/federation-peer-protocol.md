@@ -100,7 +100,7 @@ transport. See the [member continuity contract](../architecture/contracts/member
 
 ## Annotation presence discovery
 
-`HrcClient.readSessionAnnotationPresence({ ns, laneRef?, limit?, cursor? })`
+`HrcClient.readSessionAnnotationPresence({ ns, laneRef?, limit?, cursor?, includeMembership? })`
 calls `POST /v1/sessions/annotation-presence/read` on the Unix control socket.
 Candidates are scopes with at least one non-archived lane in the local
 `listSessions({ latestGeneration: true })` projection. The read checks the
@@ -114,6 +114,14 @@ Follow `nextCursor` even when a page reports no positive items. Use the same
 namespace and lane throughout the walk. The cursor carries the initial
 projection cutoff and an exclusive scope key. Each page reads current state.
 Use the annotation event stream to reconcile edits during a walk.
+
+With `includeMembership: true`, the page also returns compact `membership`
+for every examined scope, including scopes with only archived lanes.
+`hasArchivedLane` reports whether any projected latest lane is archived.
+`nonArchivedHostSessionId` is the last non-archived host in the latest-session
+list's stored-lane order and is omitted for archive-only scopes. This
+membership describes the entry node's projection, even when annotation home
+coverage is partial. Keep the membership selector consistent across pages.
 
 Every page reports coverage through `complete` and scope-specific `issues`.
 Retain verified positives from all pages. A walk establishes namespace absence

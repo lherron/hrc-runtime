@@ -59,6 +59,8 @@ export type ReadSessionAnnotationPresenceRequest = {
   /** Scopes examined per page. Defaults to 1000, the maximum. */
   limit?: number | undefined
   cursor?: string | undefined
+  /** Include compact entry-node membership for every scope examined. */
+  includeMembership?: boolean | undefined
 }
 
 export type ReadSessionAnnotationPresenceResponse = {
@@ -68,6 +70,14 @@ export type ReadSessionAnnotationPresenceResponse = {
   complete: boolean
   /** Follow even when this page contains no positive items. */
   nextCursor?: string | undefined
+  /** Included on request, independently of annotation home coverage. */
+  membership?:
+    | {
+        scopeRef: string
+        nonArchivedHostSessionId?: string | undefined
+        hasArchivedLane: boolean
+      }[]
+    | undefined
 }
 
 export type PutSessionAnnotationRequest = SessionAnnotationKey & {

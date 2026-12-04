@@ -88,37 +88,57 @@ pub fn retain_latest_generation(sessions: &mut Vec<Value>) -> Result<()> {
     Ok(())
 }
 
+pub struct AnnotationProjectionScope {
+    pub scope_ref: String,
+    pub non_archived_host_session_id: Option<String>,
+    pub has_archived_lane: bool,
+}
+
 impl Store {
-    /// Distinct scopes in the recent latest-generation projection with at
-    /// least one non-archived lane. Keep generation ties, as the list does.
+    /// Summarize the same ordered latest rows as the recent session list.
+    /// Archived lanes still count when another projected lane is active.
     pub fn annotation_projection_scopes(
         &self,
         since: &str,
         after: &str,
         limit: usize,
-    ) -> Result<Vec<String>> {
+        include_archived: bool,
+    ) -> Result<Vec<AnnotationProjectionScope>> {
         let mut stmt = self.sqlite.prepare_cached(&format!(
             "WITH projected AS (
-                SELECT s.scope_ref, s.status, s.generation,
+                SELECT s.scope_ref, s.host_session_id, s.status, s.generation, s.lane_ref,
                        CASE WHEN s.lane_ref IN ('main', 'lane:main') THEN 'main'
                             WHEN substr(s.lane_ref, 1, 5) = 'lane:' THEN s.lane_ref
                             ELSE 'lane:' || s.lane_ref END AS lane
                 FROM sessions s WHERE s.scope_ref > ?1 AND {}
              ), latest AS (
-                SELECT scope_ref, status,
-                       MAX(generation) OVER (PARTITION BY scope_ref, lane) AS latest,
-                       generation
+                SELECT *, MAX(generation) OVER (PARTITION BY scope_ref, lane) AS latest
                 FROM projected
+             ), membership AS (
+                SELECT scope_ref, CASE WHEN status <> 'archived' THEN host_session_id END AS host,
+                       MAX(status = 'archived') OVER (PARTITION BY scope_ref) AS archived,
+                       ROW_NUMBER() OVER (
+                         PARTITION BY scope_ref
+                         ORDER BY status = 'archived', lane_ref DESC, generation DESC, host_session_id DESC
+                       ) AS preferred
+                FROM latest WHERE generation = latest
              )
-             SELECT DISTINCT scope_ref FROM latest
-             WHERE generation = latest AND status <> 'archived'
+             SELECT scope_ref, host, archived FROM membership
+             WHERE preferred = 1 AND (?4 OR host IS NOT NULL)
              ORDER BY scope_ref LIMIT ?3",
             recent_sessions()
         ))?;
         Ok(stmt
-            .query_map(rusqlite::params![after, since, limit as i64], |row| {
-                row.get(0)
-            })?
+            .query_map(
+                rusqlite::params![after, since, limit as i64, include_archived],
+                |row| {
+                    Ok(AnnotationProjectionScope {
+                        scope_ref: row.get(0)?,
+                        non_archived_host_session_id: row.get(1)?,
+                        has_archived_lane: row.get(2)?,
+                    })
+                },
+            )?
             .collect::<rusqlite::Result<_>>()?)
     }
 

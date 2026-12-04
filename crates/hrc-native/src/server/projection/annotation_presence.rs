@@ -24,6 +24,8 @@ struct Request {
     lane_ref: Option<String>,
     limit: Option<usize>,
     cursor: Option<String>,
+    #[serde(default)]
+    include_membership: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -33,6 +35,8 @@ struct Cursor {
     lane: String,
     since: String,
     after: String,
+    #[serde(default)]
+    include_membership: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -64,12 +68,23 @@ struct Issue {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct Membership {
+    scope_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    non_archived_host_session_id: Option<String>,
+    has_archived_lane: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Page {
     items: Vec<Item>,
     issues: Vec<Issue>,
     complete: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    membership: Option<Vec<Membership>>,
 }
 
 fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
@@ -106,15 +121,20 @@ impl Cursor {
                 lane,
                 since: sessions::projection_since(None)?,
                 after: String::new(),
+                include_membership: request.include_membership,
             });
         };
-        let invalid = || ApiError::bad("cursor must match the namespace and lane", None);
+        let invalid = || ApiError::bad("cursor must match the projection selectors", None);
         if raw.len() > 8192 {
             return Err(invalid());
         }
         let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| invalid())?;
         let cursor: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if cursor.ns != ns || cursor.lane != lane || cursor.after.is_empty() {
+        if cursor.ns != ns
+            || cursor.lane != lane
+            || cursor.include_membership != request.include_membership
+            || cursor.after.is_empty()
+        {
             return Err(invalid());
         }
         sessions::projection_since(Some(&cursor.since))?;
@@ -262,18 +282,27 @@ pub(super) async fn handle(server: &Server, body: &[u8]) -> Result<Response, Api
             None,
         ));
     }
-    let (candidates, local_presence, next_cursor) = {
+    let (candidates, local_presence, next_cursor, membership) = {
         let db = server.read()?;
-        let mut scopes =
-            db.annotation_projection_scopes(&cursor.since, &cursor.after, limit + 1)?;
-        let more = scopes.len() > limit;
-        scopes.truncate(limit);
+        let mut projected = db.annotation_projection_scopes(
+            &cursor.since,
+            &cursor.after,
+            limit + 1,
+            cursor.include_membership,
+        )?;
+        let more = projected.len() > limit;
+        projected.truncate(limit);
         let next_cursor = if more {
-            cursor.after.clone_from(&scopes[limit - 1]);
+            cursor.after.clone_from(&projected[limit - 1].scope_ref);
             Some(cursor.encode())
         } else {
             None
         };
+        let scopes = projected
+            .iter()
+            .filter(|row| row.non_archived_host_session_id.is_some())
+            .map(|row| row.scope_ref.clone())
+            .collect::<Vec<_>>();
         let presence: BTreeMap<_, _> = db
             .annotation_presence(&scopes, &cursor.lane, &cursor.ns)?
             .into_iter()
@@ -285,7 +314,17 @@ pub(super) async fn handle(server: &Server, body: &[u8]) -> Result<Response, Api
                 (scope, home)
             })
             .collect::<Vec<_>>();
-        (candidates, presence, next_cursor)
+        let membership = cursor.include_membership.then(|| {
+            projected
+                .into_iter()
+                .map(|row| Membership {
+                    scope_ref: row.scope_ref,
+                    non_archived_host_session_id: row.non_archived_host_session_id,
+                    has_archived_lane: row.has_archived_lane,
+                })
+                .collect()
+        });
+        (candidates, presence, next_cursor, membership)
     };
 
     let deadline = Instant::now() + REMOTE_BUDGET;
@@ -366,6 +405,7 @@ pub(super) async fn handle(server: &Server, body: &[u8]) -> Result<Response, Api
         complete: issues.is_empty(),
         issues,
         next_cursor,
+        membership,
     })
     .into_response())
 }
