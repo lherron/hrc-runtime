@@ -26,17 +26,36 @@ predicate: >
   from its frozen format refuses before compile, input/run allocation, rotation,
   or body write. Admission class is explicit in the method signature and is never selected by
   a whenBusy parameter; composite behavior such as
-  steer-else-queue is caller composition of typed outcomes. Steer exposes no
-  wait, obligation, or own-response option and resolves only through truthful
-  absorbed or executed disposition. Every obligation-bearing call uses enqueue,
-  invoke, or preempt; blocking callers correlate by submission disposition and
-  then the identified turn terminal rather than by delivery inference. The
-  native disposition query may answer HRC-authored submission.lost with
+  steer-else-queue is caller composition of typed outcomes. Steer creates no
+  obligation or own-response authority. Every obligation-bearing call uses
+  enqueue, invoke, or preempt. A terminal waiter correlates by submission
+  disposition and the identified turn terminal. The format-1 HTTP steer door
+  supports the opt-in `waitFor: "admitted"` response boundary, mutually exclusive
+  with `wait: true`. Steer `responseStage` identifies admitted, accepted, or terminal
+  independently of dispatch stage. The default broker-reply and legacy
+  terminal boundaries retain their existing delivery behavior. An admitted
+  receipt proves durable HRC ownership of the immutable request and its
+  submission, run, runtime, host session, and generation identity. Warm
+  admission commits before broker submit. Cold admission commits the start
+  graph before invocation.start. Delivery remains on the leased admission
+  route with the resolved invocation fence through settlement, independent of
+  the HTTP connection. A same-key replay of that host session cannot route a
+  second delivery, including while the first is pending or after daemon loss.
+  Warm opt-in delivery uses the HRC submission ID at the broker. A typed
+  broker refusal of that ID as an unknown field settles the opt-in submission
+  as unsupported. Default and terminal calls retain their legacy fallback.
+  A cold receipt resolves to its producer disposition through the exact
+  committed launch identity. The native disposition query may answer
+  HRC-authored submission.lost with
   reason broker-gone for an unresolved format-1 submission under
   hrc-runtime.harness-broker-committed-observation-control. This denotes an
   ambiguous delivery outcome. The result identifies HRC as author and a
-  broker terminal visible to the query takes precedence. Broker follow and the
-  broker sequence space contain only broker-authored observations. Runtime-wide
+  broker terminal visible to the query takes precedence. After loss of the HRC
+  worker, the query may expose separately recorded HRC-owned delivery
+  uncertainty. Matching broker evidence takes precedence over that
+  uncertainty. Worker loss confers no broker-death, rejection, run-terminal,
+  or resend authority. Broker follow and the broker sequence space contain
+  only broker-authored observations. Runtime-wide
   envelope lookup applies only to the named runtime and distinguishes zero,
   one, and multiple matching submission IDs. A broker sequence fence requires
   its invocation ID. For a frozen format-1 invocation, a broker-reported
@@ -105,6 +124,7 @@ predicate: >
   Each hold/preempt request remains an immediate isolated admission decision.
 authority: Lance principal rulings 2026-09-01 through 2026-09-05, including wrkq:T-07920 cold-birth ruling, wrkq:T-07926 mail-hint direction, and the 2026-09-05 ruling in spec wrkq:T-08092 that supersedes wrkq:T-07914 / Daedalus approvals wrkq:T-07843 rev 7, wrkq:T-07926 rev 2, wrkq:T-07962 rev 3, wrkq:T-08012 corrected design rev 3, wrkq:T-08098 companion design, and wrkq:T-08207 revisions 10 and 11 (2026-09-26); wrkq:T-08207 revision 12 response confirmation, Daedalus approval 2026-09-26 / T-08562 Daedalus approval EN-13574 adds a launch-provenance preservation test without changing the predicate, 2026-09-17
 source:
+  - wrkq:T-15450
   - wrkq:T-13691
   - crates/hrc-native/src/server/projection/evidence.rs
   - wrkq:T-08207
@@ -128,9 +148,10 @@ source:
   - crates/hrc-native/src/server/turns/turns/admission.rs
   - crates/hrc-native/src/server/broker/compile.rs
 required_tests:
+  - T-15450 deterministic post-admission broker delay and installed busy-seat qualification distinguish HRC receipt, broker reply, harness handoff, and turn completion while preserving keyed replay and the default boundary
   - T-08562 launch-primed cold summons, cold invoke and cold enqueue on an aspd-prepared claude-code-tmux birth keep the T-07920, T-08004, T-08012 and T-08531 launch-turn, receipt and rendezvous facts
   - the public HRC submission surface exposes exactly one method per admission class and all broker traffic routes through one of the four
-  - steer signatures cannot express wait obligation or own-response semantics
+  - steer signatures cannot express obligation or own-response semantics
   - legacy whenBusy fields and implicit steer-else-queue composition are absent after adoption
   - obligation-bearing enqueue invoke and preempt calls correlate disposition to their originating turn terminal
   - preempt authority and guarded-turn policy reject unauthorized or silently upgraded interrupts
@@ -158,7 +179,7 @@ last_verified:
 reopen_when:
   - disposition authorship or precedence, broker follow ownership, or envelope lookup scope or ambiguity semantics change
   - HRC adds removes or parameterizes an admission-class submit method
-  - an obligation or wait can ride steer or a blocking caller stops owning an originating turn
+  - steer obligation authority, response boundaries, receipt identity, keyed replay, legacy fallback, or terminal correlation changes
   - cross-seat scheduling moves into the broker or per-seat mechanism moves into HRC
   - preempt authority or active-turn policy semantics change
   - HRC reads harness internals instead of broker disposition manifest and decision surfaces
@@ -174,6 +195,9 @@ supersedes:
   - wrkq:T-07914
 superseded_by: []
 design_review: >
+  Daedalus approved T-15450 etag 8 in reply to EN-73784. The HRC-owned steer
+  receipt and its recovery semantics amend the HTTP admission contract.
+  Implementation and installed acceptance evidence are pending.
   2026-11-17 Daedalus approved T-13691 revision 5, etag 13, answering
   EN-57501. Records the native disposition and envelope lookup contracts.
   Implementation evidence is pending and last_verified is unchanged.

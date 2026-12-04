@@ -21,6 +21,10 @@ predicate: >
   records its outcome and any still-open attributed run's failure in the same
   transaction. External participant submissions remain under broker authority
   through detach and replacement.
+  Loss of the HRC delivery worker for an opt-in steer receipt is an HRC-owned
+  uncertainty observation. It stays outside the broker sequence and has no
+  authority to report broker death, settle a run, or resend. Exact committed
+  broker evidence takes precedence when visible to the disposition query.
   broker_projection_dispositions is replay/hash metadata, not a keep-forever
   observation ledger. Standing retention may delete an orphan disposition with
   no broker_invocations owner, or a disposition at or below its owner's durable
@@ -130,7 +134,14 @@ predicate: >
   records the envelope mirror, contiguous projection cursor, exact historical
   attribution, invocation history, artifacts, and canonical events whose durable
   evidence origin is retained (distinct from replay transport state), and applies
-  a run terminal only to a run without a recorded terminal. Retained projection
+  a run terminal only to a run without a recorded terminal. For an opt-in
+  argv-carried steer receipt, live and retained projection may associate the
+  HRC receipt with a producer submission ID as historical attribution. The
+  frozen launch run must match the original invocation, runtime, operation,
+  and generation. The invocation's first turn.started must have no input ID
+  and share the full producer turn coordinate with submission.executed.
+  The exact-turn-owner resolver must identify the launch run uniquely. Absorbed
+  submissions cannot establish that association. Retained projection
   itself never writes runtime status, active run, invocation, or operation,
   runtime or session continuation or reuse state, or first-turn supervision, and
   triggers no seat probe, lease reap, kicker, control-policy evaluation, raw
@@ -202,6 +213,7 @@ predicate: >
   hrc-runtime.participant-session-lifecycle.
 authority: wrkq:T-13219 specification etag 2, Daedalus approval EN-50466 of unavailable-runtime operator termination with independent outcome holds, 2026-11-10; wrkq:T-11700 broker disposition retention design approval (EN-34727; Mable rule acceptance EN-34723), 2026-10-23; wrkq:T-10632 spec revision 2 age-bound directory holds and expired-revivable death-evidence admission (Daedalus approval), 2026-10-09; wrkq:T-08566 H1 directory-hold reconciliation revision 3 (Daedalus approval), 2026-09-17; wrkq:T-08566 stages 2-3 retained-evidence consumer and verifier revision 5 (Daedalus approval), 2026-09-16; wrkq:T-08566 stage-1 launch-wrapper ingest retirement (Daedalus approval EN-13178), 2026-09-17; Lance HCS T-07827 / Daedalus approvals wrkq:T-07853, companion design wrkq:T-08098, wrkq:T-08201 revision 5 (C-19938), and wrkq:T-08207 revisions 10 and 11 (2026-09-26)
 source:
+  - wrkq:T-15450
   - wrkq:T-13691
   - crates/hrc-native/src/server/broker/lease.rs
   - crates/hrc-native/src/server/projection/evidence.rs
@@ -269,6 +281,9 @@ last_verified:
   date: 2026-09-06
   evidence: T-08098 observed-mode mapper gates verify durable own foreign and unknown attribution, no nearest-input borrowing, no foreign terminalization, later own completion, and sequence-stable idempotent replay. Earlier authority is Daedalus source-grounded approval of revised T-07853 after resolution of Pi authority, retention ownership, and permission-timeout authority flaws. T-08201 revision 5 was source-reviewed and approved in C-19938 on 2026-09-07; its implementation and installed gates remain pending, and this date is not refreshed by design approval.
 design_review: >
+  Daedalus approved T-15450 etag 8 in reply to EN-73784. It adds HRC delivery
+  uncertainty and exact historical receipt association without advancing
+  broker settlement authority. Implementation evidence is pending.
   2026-11-17 Daedalus approved T-13691 revision 5, etag 13, answering
   EN-57501. Source review established the owned-broker death-evidence boundary
   and separation of HRC settlement from broker projection. Implementation
@@ -285,6 +300,7 @@ design_review: >
   the requester's work. Existing last_verified evidence is unchanged.
 reopen_when:
   - HRC-authored broker-loss settlement changes its ownership, PID evidence, reconciliation, or run-completion boundary
+  - HRC worker-loss uncertainty, broker evidence precedence, or exact launch receipt attribution changes
   - unavailable-runtime operator termination admission or its independence from retained-evidence disposition changes
   - disposition terminal-age bound, owner identity, orphan eligibility, compaction cursor fence, or compacted-prefix conflict guarantee changes
   - HRC projects an uncommitted broker fact or BrokerEventMapper ceases to be the sole interpreter
