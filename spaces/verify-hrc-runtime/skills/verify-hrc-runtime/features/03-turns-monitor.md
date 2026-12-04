@@ -5,7 +5,7 @@ invocation ledger (invocation-local `seq`). Native code (installed `hrc` = rusth
 `crates/hrc-cli/src/monitor/` (spec.rs, wait.rs, engine.rs, state.rs, watch/), `crates/hrc-cli/src/forensics.rs`
 (events, transcript, stats), `crates/hrc-store/src/monitor_read.rs`; daemon `crates/hrc-native/src/server/turns/`,
 `server/projection/{forensics,transcript}.rs`, `server/projection/projection/{events,context}.rs`. `monitor search`
-is native (`crates/hrc-cli/src/monitor/search.rs`, with the FTS index in
+is native (`crates/hrc-cli/src/monitor/search.rs`, with the SQLite FTS5 index in
 `crates/hrc-store/src/transcript_index.rs`) and always asks the daemon (`POST /v1/transcript-search`,
 `server/projection/transcript.rs`, `crates/hrc-cli/src/monitor/search.rs#command`); the `hrc index status|rebuild` group and its
 `/v1/transcript-index/*` routes are gone (f682cba8; `unknown command: index`, 404, 2026-11-16). Docs: `docs/cli-reference.md` "Follow a turn" (a workflows guide since 27ba2c2d; the flag tables are gone, use `--help`), `docs/monitor-spec.md`.
