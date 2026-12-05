@@ -40,14 +40,15 @@ Scratch or live:
     own. Its daemon PATH appends `~/.local/bin` for internal owner clients; the
     calling shell keeps its filtered PATH. No child reaches the caller's broker, tmux server, the live ledger or the production launchd job (a
     native daemon whose `XPC_SERVICE_NAME` equals its label answers a granted stop with `launchctl bootout` of
-    that job). Since T-12677, lifecycle project publication requires a validated atomic
+    that job). Lifecycle project publication requires a validated atomic
     release on the canonical production runtime/state roots. A scratch keeps its local lifecycle facts
     but does not post `server.started` or `server.stopped`; native advances its excluded publication cursor.
     `HRC_WRKQ_DB` still isolates session facts and other ledger traffic: posts fail against the empty
-    private store, which is the isolation working: since 7a094593 (T-12722) the store's permanent refusal
+    private store, which is the isolation working: since 7a094593 the store's permanent refusal
     logs `session_project_event.rejected` (warn, "project must resolve to a project") and the post is skipped,
-    beside `project_registry.refresh_failed` (20 and 14 lines on 2026-11-09, T-12756); older releases log
-    `session_project_event.post_failed`, and pre-T-12677 ones also `server_project_event.post_failed`.
+    beside `project_registry.refresh_failed` (20 and 14 lines on 2026-11-09); older releases log
+    `session_project_event.post_failed`, and releases older than the lifecycle publication gate also
+    `server_project_event.post_failed`.
     The runtime config path is `/tmp/hv/<name>/state/federation.json`, not a repo file;
     `hv scratch up` does not create it, and the launcher scrubs any inherited `HRC_PEER_CONFIG_FILE` override.
     With that config absent the scratch is single-node (derived nodeId `max3`, the same as live: tell them
@@ -57,7 +58,7 @@ Scratch or live:
     call. Its seat runs under `hrc-pty`, not tmux (features 2 and 8).
   - `hv run` changes nothing but the two roots, so the CLI still runs as your seat (`HRC_RUNTIME_ID` set). Doors
     gated to a module or the operator (`hrc restart`, `/v1/seats/*`, `/v1/runtimes/retire`) therefore refuse
-    `not_authorized` on a scratch too (since 7910b776, T-14885). Drive the refusal; never unset the runtime
+    `not_authorized` on a scratch too (since 7910b776). Drive the refusal; never unset the runtime
     variables or hand-set `x-hrc-principal-ref`/`--as` to pass as the operator: mark the success leg `needs
     operator` (feature 2).
   - The daemon runs in a ghostmux tab to keep it out of your harness's environment. `rusthrc server serve`
@@ -155,16 +156,16 @@ started (SIGTERM, then SIGKILL after 5 s), closes its ghostmux tab and removes `
 copy and the wrkq store. It keeps
 the daemon's log (serve.log), the launcher script hv wrote for it and its start time (up_at) in
 `/tmp/hv/<name>/` for a post-mortem; they are scratch files, not repo paths. A terminated harness can still
-name `/tmp/hv/<name>` for a few seconds after `down` returns (a resumed claude for ~3 s on 2026-10-05,
-T-10350; one process still at +5 s and none at +20 s on 2026-10-19, T-11363; one, gone before it could be listed,
-at ~+20 s and none at ~+30 s after a native hrcpty scratch on 2026-11-02, T-12291; 1 at ~+27 s and 0 at ~+60 s
-on 2026-11-30, T-14885), so recheck before calling the scratch clean. `--dry-run` prints the plan
+name `/tmp/hv/<name>` for a few seconds after `down` returns (a resumed claude for ~3 s on 2026-10-05;
+one process still at +5 s and none at +20 s on 2026-10-19; one, gone before it could be listed,
+at ~+20 s and none at ~+30 s after a native hrcpty scratch on 2026-11-02; 1 at ~+27 s and 0 at ~+60 s
+on 2026-11-30), so recheck before calling the scratch clean. `--dry-run` prints the plan
 first. `hv scratch list` shows what is up. Close any other ghostmux tab you opened
 (`ghostmux kill-surface -t <id> --force`) and confirm no process still names the scratch:
 `ps -axo pid,command | grep -c '/tmp/hv/<nam[e]>'` (0 when clean). Bracket one character so the grep doesn't
 count itself, and keep the plain path out of the rest of that command line: `hv rec` runs it under `bash -c`,
 whose argv is in `ps` too. On 2026-10-19 a check recorded in the same `hv rec` as `HV_HOME=<root> hv scratch
-down` counted 4 processes that were only the probe itself; alone, it counted 0 (T-11363).
+down` counted 4 processes that were only the probe itself; alone, it counted 0.
 
 ## Maintain
 
