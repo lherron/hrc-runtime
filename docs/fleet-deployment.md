@@ -286,26 +286,48 @@ bridge100 addm en7` (macOS uses `addm`/`deletem`). LaunchAgent
 (T-07279/T-07281), so host-only conveniences are absent and host-only workarounds
 linger. Two traps that cost real time:
 
-- **Claude auth must be a real `claude auth login`, never `CLAUDE_CODE_OAUTH_TOKEN`.**
-  Provisioning could not reach the login keychain over ssh, so it left a file-based
-  `~/.claude/oauth-token` plus a `~/.local/bin/claude` zsh shim that exported
-  `CLAUDE_CODE_OAUTH_TOKEN` before `exec`ing the real binary. ASP launch artifacts
-  put that shim in `argv[0]`, so **every** harness session inherited a long-lived
-  token — which Claude Code treats as inference-only, permanently breaking
-  `/remote-control` ("requires a full-scope login token") no matter how often you
-  re-run `claude auth login`. Retired 2026-08-24: shim removed, token file renamed
-  `.disabled`. Since 2026-11-30 hrcdev uses the native Claude installer like max3
-  and mini (`~/.local/bin/claude` -> `~/.local/share/claude/versions/<v>`), upgraded
-  nightly by foundry's agent-cli-upgrade job. Auth now comes from
-  `~/.claude/.credentials.json` like every other node. When diagnosing this class,
-  note the var is **invisible to `env` inside the session** (Claude deletes it from
-  `process.env` at startup) — read the exec env with `ps -Eww -p <pid>`, and check
-  `argv[0]` in the launch artifact before suspecting the broker's env fence.
+- **Never deliver a Claude token through a shim, shell profile or node-wide variable.**
+  hrcdev once had a `~/.local/bin/claude` zsh shim that exported
+  `CLAUDE_CODE_OAUTH_TOKEN`. ASP launch artifacts put it in `argv[0]`, so every
+  harness session got an inference-only token and `claude auth login` could not
+  bring `/remote-control` back. Tokens now come only from the file described in
+  [Claude credentials](#claude-credentials).
 - **Do not pin interpreter minor versions in agent-home hooks.** max3 has
   `~/.local/bin/python3.12`; the guest has only `python3` (3.14). A
   `#!/usr/bin/env python3.12` shebang in the shared `defaults` hooks made every
   PostToolUse hook exit 127 on the guest. Shebangs in `var/agents/spaces/**/hooks`
   are fleet-wide — keep them at `python3`.
+
+### Claude credentials
+
+max3 uses a normal `claude auth login`. mini, hrcdev and Delta move to a one-year
+`claude setup-token` each (Lance ruling 2026-12-06), because a login ends 30 days
+after its browser sign-in and refreshing it does not extend that.
+
+A node uses a token when `~/.config/praesidium/claude-oauth-token` exists. The
+broker reads it at each managed Claude launch and sets `CLAUDE_CODE_OAUTH_TOKEN`
+for that launch only. Without the file the launch uses the node's login. An empty
+or unreadable file fails the launch with an error naming the path. The directory
+is mode 0700 and the file 0600, one line. Any process running as that user can
+read it. Never put the value in mail, a task, argv, a plan or a log.
+
+Seats on a token have no Remote Control, Claude in Chrome or claude.ai connectors;
+they start normally and ignore `--remote-control`. `claude` run by hand or by a
+script outside HRC still uses the node's login.
+
+- **Add or rotate:** Lance runs `claude setup-token` and writes the file on the
+  node himself. Restart that node's Claude seats, since a running seat keeps the
+  credential it started with. Then revoke the old token from his Claude account.
+- **Switch back to a login:** delete the file, run `claude auth login` in the
+  node's own session if the stored login has lapsed, and restart its Claude seats.
+- **Check:** `scripts/claude-auth-expiry.py` runs daily on each node from the
+  `mable/claude-auth-expiry-<node>` schedule and mails `mable@hrc-runtime:primary`
+  7 days before a login ends or 30 days before a token does. It takes the token
+  file's modification time as the mint date. Over ssh the macOS keychain is
+  locked, so a good login reads as logged out there.
+- **Is a seat on the token?** Claude removes the variable from `process.env`, so
+  `env` inside the session won't show it. Count it in the launch environment
+  without printing it: `ps -Eww -p <claude pid> | grep -c CLAUDE_CODE_OAUTH_TOKEN=`.
 
 There is no Bun owner to roll back to: the Bun daemon and CLI packages were
 deleted in T-13157. A saved Bun rollback plist names an entrypoint that no
