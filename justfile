@@ -338,6 +338,24 @@ deploy-svc ref="@max3" aspd="@max3" restart="wait":
 # `hrcdev` here is the Tart macOS guest VM hosted on max3 (`ssh hrcdev`), not the
 # retired ~/praesidium/var/install/hrc-dev lane. See docs/fleet-deployment.md.
 
+# Put the `claude setup-token` value on the clipboard onto a satellite (mini, hrcdev or delta); Lance runs it
+claude-token host:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case '{{ host }}' in
+      mini|hrcdev|delta) ;;
+      *) echo "claude-token: host must be mini, hrcdev or delta" >&2; exit 2 ;;
+    esac
+    # A terminal wraps the token over lines, so drop all whitespace.
+    token="$(pbpaste | tr -d '[:space:]')"
+    [[ "$token" =~ ^sk-ant-oat[A-Za-z0-9_-]{40,}$ ]] || {
+      echo "claude-token: the clipboard does not hold a setup-token; nothing written" >&2
+      exit 1
+    }
+    printf '%s\n' "$token" | ssh '{{ host }}' 'set -e; umask 077; d=$HOME/.config/praesidium; mkdir -p "$d"; chmod 700 "$d"; cat > "$d/.claude-oauth-token.tmp"; mv -f "$d/.claude-oauth-token.tmp" "$d/claude-oauth-token"; ls -l "$d/claude-oauth-token"'
+    pbcopy </dev/null
+    echo "claude-token: written on {{ host }}; clipboard cleared"
+
 # Deploy to the hrcdev logical node (the Tart guest VM on max3)
 deploy-hrcdev ref="@max3" aspd="@max3" restart="wait":
     @just _deploy-node "hrcdev" "hrcdev" "{{ ref }}" "{{ aspd }}" "{{ restart }}" "no-publish"

@@ -315,8 +315,9 @@ Seats on a token have no Remote Control, Claude in Chrome or claude.ai connector
 they start normally and ignore `--remote-control`. `claude` run by hand or by a
 script outside HRC still uses the node's login.
 
-- **Add or rotate:** Lance runs `claude setup-token` and writes the file on the
-  node himself. Restart that node's Claude seats, since a running seat keeps the
+- **Add or rotate:** on max3, Lance runs `claude setup-token`, copies the token it
+  prints, and runs `just claude-token <mini|hrcdev|delta>` in this checkout. That
+  writes the file from the clipboard without showing it. Restart that node's Claude seats, since a running seat keeps the
   credential it started with. Then revoke the old token from his Claude account.
 - **Switch back to a login:** delete the file, run `claude auth login` in the
   node's own session if the stored login has lapsed, and restart its Claude seats.
