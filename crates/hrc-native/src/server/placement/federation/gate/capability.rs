@@ -227,7 +227,7 @@ async fn observe_capability(
                     return Some((
                         "project-checkout",
                         format!(
-                            "project root could not be resolved from {} — ensure the checkout has an asp-targets.toml or git root, or supply an explicit project placement",
+                            "project root could not be resolved from {} — ensure the checkout has a project-agents.toml, asp-targets.toml or git root, or supply an explicit project placement",
                             Path::new(&cwd).join(project.unwrap_or_default()).display()
                         ),
                         Some("project-root-unresolvable"),

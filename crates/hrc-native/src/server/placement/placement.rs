@@ -12,7 +12,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MARKER: &str = "asp-targets.toml";
 const REGISTRY_TTL: Duration = Duration::from_secs(30);
 const REGISTRY_RETRY: Duration = Duration::from_secs(5);
 const WORKTREE_LIST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -108,7 +107,7 @@ pub fn find_project_marker(start: &Path) -> Option<PathBuf> {
     let mut dir = resolve(&cwd(), &start.to_string_lossy());
     let git = git_root(&dir);
     loop {
-        if dir.join(MARKER).exists() {
+        if hrc_common::scope::has_project_marker(&dir) {
             return Some(dir);
         }
         if git.as_ref() == Some(&dir) {
@@ -649,7 +648,7 @@ mod tests {
         let checkout = base.join("checkout");
         let nested = checkout.join("packages");
         fs::create_dir_all(&nested).unwrap();
-        fs::write(checkout.join(MARKER), "").unwrap();
+        fs::write(checkout.join("project-agents.toml"), "").unwrap();
         fs::create_dir_all(checkout.join("real").join(".git")).unwrap();
         let cwd = checkout.to_string_lossy().into_owned();
         assert_eq!(sibling_root("typo", &cwd, None), None);

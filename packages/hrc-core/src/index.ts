@@ -665,7 +665,6 @@ export type {
   ResolvePlacementResponse,
 } from './declaration-contracts.js'
 export {
-  PROJECT_MARKER_FILENAME,
   ROSTER_SLOT_TOKENS,
   defaultAspHome,
   findProjectMarker,

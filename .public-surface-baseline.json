@@ -3959,14 +3959,6 @@
     },
     {
       "package": "hrc-core",
-      "symbol": "PROJECT_MARKER_FILENAME",
-      "kind": "value",
-      "file": "packages/hrc-core/src/placement-conventions.ts",
-      "hash": "hrc-core|PROJECT_MARKER_FILENAME|value",
-      "count": 1
-    },
-    {
-      "package": "hrc-core",
       "symbol": "ProjectMarker",
       "kind": "type",
       "file": "packages/hrc-core/src/placement-conventions.ts",

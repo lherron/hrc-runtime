@@ -10,7 +10,7 @@
  *
  * ASP origin (behavioral copies at hrc-runtime ad04040d; do not extend with
  * new ASP knowledge):
- * - PROJECT_MARKER_FILENAME / findProjectMarker / inferProjectIdFromCwd /
+ * - PROJECT_MARKER_FILENAMES / findProjectMarker / inferProjectIdFromCwd /
  *   getAgentsRoot / getAspHome / DEFAULT_ASP_HOME ← spaces-config
  *   (store/runtime-placement.js, store/asp-config.js, store/paths.js)
  * - ROSTER_SLOT_TOKENS ← spaces-config core/types/agent-profile.js (data only)
@@ -69,8 +69,8 @@ export interface HrcAttachmentRef {
   alt?: string | undefined
 }
 
-/** Filename that marks a directory as an ASP project root. */
-export const PROJECT_MARKER_FILENAME = 'asp-targets.toml'
+/** Files that mark a directory as an ASP project root: the current name, then the one it replaced. */
+const PROJECT_MARKER_FILENAMES = ['project-agents.toml', 'asp-targets.toml'] as const
 
 export interface ProjectMarker {
   dir: string
@@ -163,7 +163,7 @@ function findGitRoot(startDir: string): string | undefined {
 }
 
 /**
- * Walk up from `startDir` looking for an `asp-targets.toml`, or infer an
+ * Walk up from `startDir` looking for a project marker file, or infer an
  * implicit marker from the containing git repository.
  */
 export function findProjectMarker(
@@ -190,7 +190,10 @@ export function findProjectMarker(
     if (boundary !== undefined && !canCrossBoundary(boundary)) {
       return undefined
     }
-    if (boundary === undefined && existsSync(join(dir, PROJECT_MARKER_FILENAME))) {
+    if (
+      boundary === undefined &&
+      PROJECT_MARKER_FILENAMES.some((name) => existsSync(join(dir, name)))
+    ) {
       return { dir, id: basename(dir) }
     }
     if (gitRoot && dir === gitRoot) break
@@ -208,7 +211,7 @@ export function findProjectMarker(
 /**
  * Infer a projectId from the current working directory.
  *
- * Resolution: `asp-targets.toml` (or implicit git-repo root) found by walking
+ * Resolution: project marker file (or implicit git-repo root) found by walking
  * up from cwd — id = basename(markerDir). Intentionally does NOT consult
  * `ASP_PROJECT`.
  */

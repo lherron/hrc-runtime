@@ -17,6 +17,14 @@
 //! only and never accepts caller input.
 use serde_json::{Value, json};
 
+/// Files that mark a directory as an ASP project root: the current name, then
+/// the one it replaced. HRC checks presence only; ASP owns the contents.
+const PROJECT_MARKERS: [&str; 2] = ["project-agents.toml", "asp-targets.toml"];
+
+pub fn has_project_marker(dir: &std::path::Path) -> bool {
+    PROJECT_MARKERS.iter().any(|name| dir.join(name).exists())
+}
+
 /// The fixture's refusal codes (conformance README, "Refusal codes").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeErrorCode {

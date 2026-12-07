@@ -18,7 +18,7 @@ fn cwd_project() -> Option<String> {
     // and wrkq project, and ASP infers the same project for this cwd.
     let mut dir = std::env::current_dir().ok()?;
     loop {
-        if dir.join("asp-targets.toml").exists() || dir.join(".git").exists() {
+        if grammar::has_project_marker(&dir) || dir.join(".git").exists() {
             return dir.file_name().map(|n| n.to_string_lossy().into_owned());
         }
         if !dir.pop() {
@@ -78,7 +78,7 @@ fn managed_project(input: &str, args: &crate::parse::Parsed<'_>) -> Option<Strin
     match std::fs::write(
         &marker,
         format!(
-            "# asp-targets.toml — project marker for {id}\n# Add [targets.<name>] tables to define run targets.\nschema = 1\n"
+            "# asp-targets.toml — project marker for {id}\n# Add [targets.<name>] tables to define run targets.\nschema = 2\n"
         ),
     ) {
         Ok(()) => {
