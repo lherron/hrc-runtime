@@ -91,7 +91,7 @@ hv run <task> -- ~/.bun/bin/hrc monitor wait $T --until-any idle --timeout 1s; e
 hv run <task> -- ~/.bun/bin/hrc monitor wait $T --until idle --until-any busy --timeout 1s; echo "rc=$?"   # 2: mutually exclusive
 hv run <task> -- ~/.bun/bin/hrc monitor wait $T tabularasa@hrc-runtime:other --until-all turn-finished --timeout 1s; echo "rc=$?"  # 2: levels only
 hv run <task> -- ~/.bun/bin/hrc monitor wait bareword --until idle --timeout 1s; echo "rc=$?"                       # 2: unknown session
-hv run <task> -- ~/.bun/bin/hrc monitor wait $T $T --until-all idle --timeout 5s --json | tail -1                  # 10; read .members (T-11869)
+hv run <task> -- ~/.bun/bin/hrc monitor wait $T $T --until-all idle --timeout 5s --json | tail -1                  # 10; read .members
 hv run <task> -- ~/.bun/bin/hrc monitor session-report --runtime $R --json
 ```
 
@@ -117,18 +117,17 @@ hv run <task> -- ~/.bun/bin/hrc monitor session-report --runtime $R --json
 - **The turn response's `transport` is not the seat's.** `--wait final` answered `transport: headless` for a
   runtime whose `~/.bun/bin/hrc runtime list --json` row says `hrcpty` (2026-11-02, T-12291, `evidence/t-12291/runtimes.json`).
   Read transport from the runtime row.
-- **A set-shaped wait on a resumed scope may arm on the wrong generation (product gap T-11869, still in the native
-  port).** Set selectors load every session of the scope `ORDER BY host_session_id` (a random `hsid-<uuid>`) and
-  take the last as current (source-only, 2026-11-02: `crates/hrc-store/src/monitor_read.rs#Store.session_hosts_where`,
-  crates/hrc-cli/src/monitor/engine.rs:~100-105). On 2026-10-26 (Bun) `--until-all idle` armed on dead gen 1 and
-  exited 12. On 2026-11-02 `$T $T --until-all idle` exited 10 on the live gen-4 runtime 5 of 5, but the live
-  hsid (`c83f…`) sorted last of four, so that is no discriminator: T-11869 is neither reproduced nor cleared.
-  Same on 2026-11-09: exit 10 on live gen 3, whose hsid `cf55…` sorted last of three (`aa36…`, `39aa…`), and on
-  2026-11-16: live gen 3 `f550…` sorted last of `383c…`, `6ade…`. **Reproduced 2026-11-23 (T-14430):** dead gen 2
-  `dbbd…` sorted last of `3b36…` and live gen 3 `8757…`, and `$T $T --until-all idle` armed only that terminated
-  runtime: `runtime_death_obstruction`, exit 12, while the exact `--until idle` armed live gen 3 and exited 10.
-  On 2026-11-30 the live gen 2 `e997…` sorted last of `0594…` (dead gen 1) and the lane-probe `c249…`: exit 10, no
-  discriminator (T-11869 still open). Read the `monitor.armed` members before you trust a set wait's exit code.
+- **A set wait on handles arms the live generation; on a prefix it arms dead ones too.** b9637a8b (T-11869) resolves
+  target, scope and session selectors by generation. Proven on 2026-12-07 with the discriminator: dead gen 1 `a912…`
+  sorted after live gen 2 `6564…`, and `$T $T --until-all idle` armed only the live runtime, exit 10 (12 before the
+  fix); `--until-any runtime-dead` timed out, 20. A run where the live hsid sorts last proves nothing. Task and
+  scope-prefix selectors still take every generation: `'scope:agent:tabularasa:project:hrc-runtime:*' --until-all
+  idle` exited 12 `runtime_death_obstruction` with the live seats idle (product gap T-15944). Read the
+  `monitor.armed` members before you trust a prefix wait's exit code.
+- **`monitor wait --json` splits its output.** `monitor.armed` and the prose go to stderr, `monitor.completed` to
+  stdout; pipe stdout alone to `jq` (2026-12-07).
+- `turn.tool_call` rows can carry `displayCommand` (2a97470b; 55 of the newest 200 live rows, none of the three Claude
+  rows checked, 2026-12-07). `/v1/turns` attachments reach only a runtime's birth (f48f8ae5, source-only).
 - **HRC mints the submissionId (91cd6b3d, T-13704).** A send's or turn's run carries `hrc-<uuid>` in
   `runs.minted_submission_id` and in `turn --wait final --json`'s `submissionId` (4 of 6 scratch runs on 2026-11-23;
   the launch-prompt runs of `start -p` and `resume -p` keep the broker's `human_submission_…` id and a null column).
@@ -174,12 +173,10 @@ hv run <task> -- ~/.bun/bin/hrc monitor session-report --runtime $R --json
 `monitor watch` shows that run's `turn.user_prompt`, `turn.message`, `turn.completed`; `events`/`stats` count
 the turns; `search` finds the prompt; `wait --until idle` exits 10;
 `turn --attach` with nothing in flight exits 6; an invalid condition exits 2; `--until-all turn-finished` on a set
-exits 2 and `--until-all idle` exits 10 when its armed members are the live runtimes (on a resumed scope, while T-11869 is
-open, it exits 12 `runtime_death_obstruction` whenever a dead generation's hsid sorts last: read `monitor.armed`).
+exits 2 and `$T $T --until-all idle` on a resumed scope exits 10 with only the live runtime armed.
 
-Driven 2026-11-30 (T-14885 upkeep) on a native scratch (rusthrc, release-20261128232600682-91308, 66bcf5e0),
-scratch `t-14885` (turn `TWO` on resumed generation 2, hrcpty; six `turn.completed` at the HTTP read; `turnTiming`
-on `/v1/turns` with the steer control; the set wait exited 10 on the live gen 2, whose hsid sorted last, so no
-T-11869 discriminator this pass) and live read-only for the failed-turn transcript and the start-refused empty one:
-`~/praesidium/var/wrkq-artifacts/T-14885/{03-turns-monitor,04-http-api,evidence/t-14885}`. Not driven this pass: the armed `turn-finished` wait
-and a cold-scope turn (unchanged CLI code since T-13633).
+Driven 2026-12-07 (T-15929 upkeep) on a native scratch (release-20261204170326682-98906, bedf5888), scratch `t-15929`: warm turns `TWO` and `THREE`, a
+cold-scope turn `COLD` (two `render_frame` lines), a `turn-finished` wait armed before its turn (exit 0, `after-arm`),
+the T-11869 discriminator, the prefix wait, the wait refusals, search, `turnTiming` with the steer control:
+`~/praesidium/var/wrkq-artifacts/T-15929/{03-turns-monitor,evidence/t-15929}`. Not driven this pass: the failed-turn and
+start-refused transcripts (last read live 2026-11-30, T-14885).

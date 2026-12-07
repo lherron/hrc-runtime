@@ -44,18 +44,21 @@ Docs:
   configExists, peerCount, peers.
 - `~/.bun/bin/hrc target bindings [--json]`: the raw sweep behind doctor's skew/policy rows, keys `federationConfigured`,
   `gateMode`, `localNodeId`, `scan` (2026-11-02, T-12291); each `scan.unreadable[]` entry now has `live`
-  (466 unreadable, 0 live on 2026-11-09; 476, 0 live on 2026-11-16; 482 on 2026-11-23 and 2026-11-30), so the human `policy-unreadable:` count exceeds doctor's live warns. Single-flight, 20 s budget, a cut scan answers
+  (466 unreadable, 0 live on 2026-11-09; 482 on 2026-11-30; 499, 0 live on 2026-12-07), so the human `policy-unreadable:` count exceeds doctor's live warns. Single-flight, 20 s budget, a cut scan answers
   `scan.truncated {budgetMs, notAssessed, inFlightScopeRef}`, a slow one logs `federation.bindings.scan_slow`
   to `rusthrc-owner.log` (source-only, 2026-11-02: `crates/hrc-native/src/server/placement/federation/locate.rs#scan_bindings`; 13388 and 14323 ms at 08:35Z; 8092 and 5790 ms on 2026-11-09; no `scan_` line in the 2026-11-16 log, nor in the current and six rotated logs on 2026-11-23). The slow threshold
   is 5 s (`locate.rs#scan_bindings`), and at ~9760 bindings a healthy, untruncated scan crosses it: `scan_slow
-  {scanned 9761, durMs 5296, budgetMs 20000}` on 2026-11-30. A `scan_slow` line is now routine; only
+  {scanned 9761, durMs 5296, budgetMs 20000}` on 2026-11-30, 5500 and 6221 ms at 10777 on 2026-12-07. A `scan_slow` line is now routine; only
   `scan_truncated` (20 s budget, `scan.truncated` set) is a fault. Since 8e49d031 a store snapshot that fails to
   open yields zero rows, which doctor prints as "no placement bindings on this node", the single-node text
   (source-only, 2026-11-30: `locate.rs`; no read-only way to force it).
 - Scope-homed reads are forwarded (T-10418): `/v1/events/tail` for `mable@hrc-runtime:minisvc` answered
   `x-hrc-home-node: svc`, this task's scope no header (2026-11-02, T-12291, `04-http-api`). The native session
-  index is local only; the 30 s failed-peer skip (571c6c56) is Bun only (source-only, 2026-11-02:
-  `crates/hrc-native/src/server/front/index.rs#handle`).
+  index asks every peer since 408331d9: live `GET /v1/sessions/facets` gave `byNodeId {delta 1, hrcdev 217, max3
+  16411, svc 429}`, `complete: true` and a `peerStatus` per node; the scratch gave `{max3: 3}`, and `page?nodes=bogus`
+  is 400 (2026-12-07, `drive-extra.txt`). Each peer has 1.5 s, and a failed one is skipped for 30 s (db6e2226;
+  source-only here, it needs a dead peer: `T-15236/isolated-installed.txt`). Scoped session lists go to the home
+  node too (feature 4).
 - `~/.bun/bin/hrc admin registrations gc` is gone (4c7c3653, T-11542): `/v1/registrations/gc` is 404 on native,
   `route.not_served` (2026-11-02, T-12291, `04-http-api`); the CLI was `unknown command`, rc 2 (2026-10-26).
 - Not driven: `~/.bun/bin/hrc federation retire <scope> --reason <text>` (native CLI over `POST /v1/federation/retire`;
@@ -105,7 +108,7 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
   peer-only `POST /v1/federation/observed-runtimes` (`admin metrics routes --since 7d --listener peer`: count 2,
   errors 0 on 2026-11-23; 23, 0 on 2026-11-30), and since 65d0d507 peers batch-read runtimes over peer `POST
   /v1/runtimes/read` (31927 calls, 0 errors in 7 days, 2026-11-30; feature 4). svc, which hosts the registry, logs `designate_birth.observed|unobserved`, and the
-  enforcing gate maps `claude-hrcpty`, `codex-hrcpty` and `antigravity-hrcpty` to adapters (T-13961); 0
+  enforcing gate maps `claude-hrcpty`, `codex-hrcpty`, `antigravity-hrcpty` and headless `antigravity` (7eed6488) to adapters (T-13961); 0
   `federation.summon_gate.refusal` lines on max3 that day (source-only beyond those reads).
 - **The 466 unreadable placement policies are registry data, not a native regression**, and since a46bdc4f they
   are all dormant, so doctor shows one `+` row, no warns (2026-11-09). Causes on 2026-11-02: 461 "project root
@@ -125,11 +128,11 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
 `target locate` shows your task scope bound in the ledger to max3 with a live runtime observed, a remote scope
 bound to its home node with nothing observed here (its reads answering `x-hrc-home-node`), and
 `--fail-on-skew` exits 0 where doctor's `placement-skew` reports no disagreement; `target bindings`
-`scan.scanned` agrees with doctor's binding count (9761 = 9761 in the 2026-11-30 source read; this pass's doctor read 9760 at 08:32Z and `target bindings` 9761 at 08:38Z, one binding apart); doctor shows one `federation-peer:` row per peer; `runtime list
+`scan.scanned` agrees with doctor's binding count (10777 = 10777 on 2026-12-07; births between the two reads can put them a few apart); doctor shows one `federation-peer:` row per peer; `runtime list
 --all-nodes` shows every peer `answered` on a rerun; the scratch shows derived, single-node, no bindings, no TCP listener.
 
-Driven 2026-11-30 (T-14885 upkeep, live read-only + native scratch, rusthrc, release-20261128232600682-91308, 66bcf5e0):
-`~/praesidium/var/wrkq-artifacts/T-14885/{05-placement-federation,04-http-api,01-server-health}`
-(`--fail-on-skew` rc 0 on minisvc; bindings 9761 vs doctor's 9760 six minutes earlier; 3 peers, all four nodes `answered`; this
-seat's designation follows foundry via EN-66497; scratch single-node, no TCP listener). Not driven: `federation retire` and `rebuild-registry` writes (operator), the peer listener's
-`localOnly` 403 and `/v1/federation/stream` (need a peer bearer token).
+Driven 2026-12-07 (T-15929 upkeep, live read-only on daemon ccfebf45 + native scratch, release-20261204170326682-98906, bedf5888):
+`~/praesidium/var/wrkq-artifacts/T-15929/05-placement-federation` (`--fail-on-skew` rc 0 on minisvc; bindings 10777 =
+doctor's; 3 peers, all four nodes `answered`; this seat's designation follows foundry via EN-79375; session facets
+across four nodes; scratch single-node, no TCP listener). Not driven: `federation retire` and `rebuild-registry` writes
+(operator), the peer listener (32 routes by source count; needs a peer bearer token).

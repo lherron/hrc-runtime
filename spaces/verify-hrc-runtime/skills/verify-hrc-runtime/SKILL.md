@@ -102,7 +102,7 @@ hv run t-xxxxx -- ~/.bun/bin/hrc doctor       # scratch: single-node, no binding
 ```
 
 On max3 `~/.bun/bin/hrc doctor` prints one `+ placement-policy` row counting dormant bindings whose declared policy
-is unreadable (482 on 2026-11-23 and 2026-11-30) and one `+ federation-peer:<node>` row per peer. It warns (`~ placement-policy`,
+is unreadable (482 on 2026-11-30, 499 on 2026-12-07) and one `+ federation-peer:<node>` row per peer. It warns (`~ placement-policy`,
 one row per cause) only for bindings with a live runtime; those are registry data, not a reason to stop, and
 `--strict` turns them into exit 1 (rc 0 on 2026-11-23, feature 1). Every `~/.bun/bin/hrc server status
 --json` path is nested (`.release.runningEqualsInstalled`, `.node.nodeId`); a top-level read answers `null`
@@ -159,7 +159,7 @@ the daemon's log (serve.log), the launcher script hv wrote for it and its start 
 name `/tmp/hv/<name>` for a few seconds after `down` returns (a resumed claude for ~3 s on 2026-10-05;
 one process still at +5 s and none at +20 s on 2026-10-19; one, gone before it could be listed,
 at ~+20 s and none at ~+30 s after a native hrcpty scratch on 2026-11-02; 1 at ~+27 s and 0 at ~+60 s
-on 2026-11-30), so recheck before calling the scratch clean. `--dry-run` prints the plan
+on 2026-11-30, and the same shape on 2026-12-07), so recheck before calling the scratch clean. `--dry-run` prints the plan
 first. `hv scratch list` shows what is up. Close any other ghostmux tab you opened
 (`ghostmux kill-surface -t <id> --force`) and confirm no process still names the scratch:
 `ps -axo pid,command | grep -c '/tmp/hv/<nam[e]>'` (0 when clean). Bracket one character so the grep doesn't

@@ -3,7 +3,9 @@
 The daemon's HTTP surface on its unix socket, served by `rusthrc server serve`. Every native `hrc` verb rides it
 (serve.log `client: rusthrc/0.1.0`), alongside the harness broker
 (`harness-broker/0.1.0`); ACP and the viewer are its other clients; the hosted kernel enters the dispatcher
-in-process. 103 method+path routes at 66bcf5e0 (source count, 2026-11-30: 98 at 439a7d34 plus POST `/v1/runtimes/read`,
+in-process. 108 method+path routes at ccfebf45 (source count, 2026-12-07: 103 at 66bcf5e0 plus POST
+`/v1/participants/release`, GET and POST `/v1/sessions/revival`, POST `/v1/sessions/member-continuities/read` and
+`/v1/sessions/annotation-presence/read`; the 103 were 98 at 439a7d34 plus POST `/v1/runtimes/read`,
 `/v1/sessions/read` (65d0d507) and the module doors `/v1/runtimes/retire`, `/v1/seats/restart`,
 `/v1/seats/force-new-session`; the 98 were 103 at 846648d8, less the seven f682cba8
 retired — GET `/v1/surfaces`, `/v1/transcript-index/status`; POST `/v1/runtimes/ensure`, `/v1/runs/recover-unstarted`,
@@ -11,8 +13,8 @@ retired — GET `/v1/surfaces`, `/v1/transcript-index/status`; POST `/v1/runtime
 `/v1/participants/unpark`): the literals in `implemented()`, the `/v1/sessions/by-host/` prefix,
 `GET /v1/runtimes/<id>/seat`, `GET|PUT /v1/sessions/work`, `PATCH /v1/sessions/metadata`, 5 `GET /v1/events*`, 4
 annotation routes (6 of them, the seat-handoffs and sessions/work routes, are prae-rev1's; 3 are kernel-module doors). This feature drives the
-observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`dispatch_inner` :463,
-`implemented` :806), `server/projection/{lifecycle_events,streams}.rs`, `server/placement/federation/routing.rs`,
+observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`dispatch_inner`,
+`implemented`), `server/projection/{lifecycle_events,streams}.rs`, `server/placement/federation/routing.rs`,
 `server/front/proxy.rs`, `crates/hrc-store/src/events.rs`. Contract: `docs/lifecycle-event-tail.md`.
 
 ## Sub-features
@@ -26,8 +28,10 @@ observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`d
   Read settlement with `GET /v1/broker-events/query?op=disposition&runtimeId=...&submissionId=...`.
   A result of `submission.indeterminate` reports an unresolved delivery. Later
   matching broker evidence takes precedence. Use `includeRetained=true` to include
-  retained producer evidence. T-15450's isolated qualification and installed
-  max3 probe are in the task artifacts.
+  retained producer evidence. On the scratch (2026-12-07, `drive-steer-admission.txt`) the receipt came in 9 ms, the
+  repeat had the same ids and `replayed: true`, and the disposition read `submission.executed`. `origin.principalRef`
+  is required: name yourself. `waitFor` with `wait: true`, or any other value, is 400; on enqueue it is 422
+  `unknown_field`. Failure paths: T-15450's artifacts.
 - `GET /v1/health` → `{"ok":true}`.
 - `GET /v1/events/head` → `{hrcSeq, brokerCommit}` (`{"hrcSeq":124,"brokerCommit":106}`, 2026-11-02, T-12291).
 - `GET /v1/events/tail?limit=N[&beforeHrcSeq=S&ledgerIncarnationId=I][&<filters>]`: newest page in
@@ -47,7 +51,8 @@ observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`d
   `scope_of` :37): a scope homed elsewhere answers with `x-hrc-home-node: <node>` and that node's incarnation and
   head; a local one answers here with no header (live, 2026-11-02, T-12291: minisvc → `svc`, the T-12291 seat →
   none). An unresolvable home is a retryable 503 `session_home_pending|unknown|unreachable|malformed`, and `GET
-  /v1/runs`, bounded-stream, `sessions/get|metadata|work|annotations` and `POST /v1/sessions/resolve` route too
+  /v1/runs`, `GET /v1/sessions?scopeRef=` (b1a55f10; minisvc → `svc`, and `localOnly=true` drops the header, live
+  2026-12-07), bounded-stream, `sessions/get|metadata|work|annotations` and `POST /v1/sessions/resolve` route too
   (source-only, 2026-11-02: `crates/hrc-native/src/server/placement/federation/routing.rs#scope_of`, `crates/hrc-native/src/server/placement/federation/routing.rs#route_request`). `.capabilities.federatedSessionRead` is hard-coded
   `true` (`crates/hrc-native/src/server.rs#status`). `localOnly=true` on `GET /v1/sessions/get|annotations` skips home routing on the unix
   socket: live minisvc `sessions/get` answered `x-hrc-home-node: svc` without it and no header with it
@@ -79,10 +84,25 @@ observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`d
   `GET /v1/broker-stats` needs a selector (400 bare; `monitor stats` calls it, feature 3).
 - `GET /v1/streams/open?scopeRef=…&laneRef=…&kind=pty|screen` is the seat stream behind `hrc seat screen` and
   `hrc-pty attach --seat` (feature 8): without an `hrc-stream/1` upgrade 400 "hrc-stream/1 upgrade is required",
-  without `scopeRef` 400 "scopeRef is required" (2026-11-16). `GET /v1/runs` gained `acceptedSince`,
+  without `scopeRef` 400 "scopeRef is required" (2026-11-16), and a malformed one 400 before the upgrade check. `GET /v1/runs` gained `acceptedSince`,
   `acceptedBefore`, `completedSince`, `open=true`, `order=updatedAt|completedAt`, and `GET /v1/runtimes` exact
   `runtimeId|scopeRef|laneRef` (source-only, 2026-11-16: d01da18b). `sessions/get|page` rows carry `home`,
   `disposition`, `dispositionAt` (feature 5).
+- `GET /v1/runs` refuses an unknown filter: 400 "unknown run filter: bogus" with `detail.accepted` (03abbede;
+  `localOnly` is unknown here too), and `dispatchIdempotencyKey=<key>` returned the one run of the steer above
+  (cbe103a7, 2026-12-07).
+- `inputPresentation=v1` on `/v1/events/tail` and bounded-stream (ccfebf45) needs exact `scopeRef`, `laneRef`,
+  `hostSessionId` and `generation` (400 without); the scratch answered `inputPresentation {version: v1, coverage:
+  complete}` and per-row kinds `startup`, `startup_echo`, `admission`, `executed` (2026-12-07). **Keep it off live
+  until T-15945 is fixed:** it scans the ledger by event type (5.4 s cold).
+- More batch reads (2026-12-07, `drive-new-routes.txt`): `POST /v1/sessions/member-continuities/read {tasks?,
+  roleChildrenOf?, workstreamIds?, nodes?, limit?, cursor?}` → `{items, complete, peerStatus}` (`{}` is 400 "provide 1
+  to 200 member selector entries"; an unknown top-level field is ignored), and `POST
+  /v1/sessions/annotation-presence/read {ns, laneRef?, limit?, cursor?, includeMembership?}` → `{items, issues,
+  complete, nextCursor, membership}` (`limit` counts scopes examined, so an empty page can have a cursor).
+- `GET|POST /v1/sessions/revival` is driven in feature 2; `{}` is 400 there, because it parses the body before the
+  caller check. `POST /v1/participants/release {}` is 403 `server_lifecycle_refused`, `refusal: credential_missing`
+  (feature 7).
 - Batch reads, POST but non-mutating and served locally (not scope-routed): `POST /v1/runtimes/read {scopeRefs?,
   runtimeIds?, hostSessionIds?, omitState?, all?}` → `{runtimes: […]}` (an unknown id is simply absent; `{}` → 400
   "provide between 1 and 500 scopeRefs and runtimeIds in total"; `omitState: true` drops `runtimeStateJson`), and
@@ -181,9 +201,8 @@ each; serve.log shows `owner rusthrc`; on live a remote-homed scope's tail carri
 control does not; the batch reads answer their 400s and `omitState`/`nextCursor` shapes; the module doors refuse an
 anonymous caller 403; a broker-events follow ends `daemon_stopping` at scratch down.
 
-Driven 2026-11-30 (T-14885 upkeep) on a native scratch (rusthrc, release-20261128232600682-91308, 66bcf5e0),
-scratch `t-14885` (104 events at the read; pages 102-104, 99-101 down to [1,2,3] `truncated: false`; six
-`turn.completed`, one per run; `latestGeneration` kept gen 2; batch reads, module-door 403s, slow/cancel log
-lines, the shutdown follows) and live read-only for the routed tail (`x-hrc-home-node: svc`; the local control
-has none), the by-host sweep-summary and the 499 census:
-`~/praesidium/var/wrkq-artifacts/T-14885/{04-http-api,evidence/t-14885}`.
+Driven 2026-12-07 (T-15929 upkeep) on a native scratch (release-20261204170326682-98906, bedf5888), scratch `t-15929` (132 events at the read; pages
+130-132, 127-129 down to [1,2,3] `truncated: false`; seven `turn.completed`, one per completed run; `latestGeneration`;
+steer admission, the new reads and refusals, module-door 403s, slow/cancel log lines, `daemon_stopping` at down) and
+live read-only for the routed tail and session list (`x-hrc-home-node: svc`; the tail's local control has none):
+`~/praesidium/var/wrkq-artifacts/T-15929/{04-http-api,05-placement-federation,evidence/t-15929}`.

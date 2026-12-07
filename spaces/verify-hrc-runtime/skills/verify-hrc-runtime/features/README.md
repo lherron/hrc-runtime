@@ -11,7 +11,7 @@ Proven when. The last lines of each file name the drive that last proved it and 
 | 4 | HTTP API on the daemon socket (`/v1/health`, `/v1/events/tail` paging, selectors and refusals, `/v1/events/head`, `/v1/events/page`, `/v1/streams/open` refusals, retired routes) | [04-http-api.md](04-http-api.md) | scratch |
 | 5 | Placement and federation (`target locate`, `target bindings`, doctor's node/federation/placement rows) | [05-placement-federation.md](05-placement-federation.md) | live read-only; scratch |
 | 6 | Install and release (atomic release, manifest, `runningEqualsInstalled`, the owner tree and staging, release pruning and held releases, the dirty guard) | [06-install-release.md](06-install-release.md) | live read-only; install needs operator |
-| 7 | Maintenance (`admin runs`, `admin metrics`, `admin status`, `runtime diagnostics`, `runtime sweep/prune/prune-window` dry-runs, `capture status`, `broker-verify candidates`, `worktrees audit`, native nightly retention) | [07-maintenance.md](07-maintenance.md) | scratch; live read-only |
+| 7 | Maintenance (`admin runs`, `admin metrics`, `admin status`, `runtime diagnostics`, `runtime sweep/prune/prune-window` dry-runs, `capture status`, `broker-verify candidates`, `worktrees audit`, `admin participants release` refusals, native nightly retention) | [07-maintenance.md](07-maintenance.md) | scratch; live read-only |
 | 8 | Attach (`~/.bun/bin/hrc attach` in a real TTY through ghostmux to an `hrc-pty` seat, detach, the attach descriptor, `hrc-pty attach --seat`) | [08-attach.md](08-attach.md) | scratch |
 
 Since 2026-10-26 the installed CLI and the live daemon are native (`rusthrc`); `hv scratch up` starts the
@@ -22,8 +22,9 @@ Not mapped here: the viewer (it ships from ACP now) and mail delivery (the praes
 mail-delivery module). `~/.bun/bin/hrc federation retire`, `~/.bun/bin/hrc server restart|stop` and `just install|publish|deploy-*`
 are named in their features but are operator steps, never driven by this skill.
 Also not mapped, from the live surface on 2026-10-05 (T-10350), rechecked 2026-10-26 (T-11864), 2026-11-02
-(T-12291, native CLI), 2026-11-09 (T-12756), 2026-11-16 (T-13633), 2026-11-23 (T-14430) and 2026-11-30 (T-14885; no change either
-time, though per-verb flags moved, e.g. `runtime terminate --force`; `index/` in those tasks' artifacts; gone
+(T-12291, native CLI), 2026-11-09 (T-12756), 2026-11-16 (T-13633), 2026-11-23 (T-14430), 2026-11-30 (T-14885; no change either
+time) and 2026-12-07 (T-15929; one new verb, `admin participants release`, mapped in
+feature 7; per-verb flags moved too, e.g. `runtime terminate --force`; `index/` in those tasks' artifacts; gone
 since T-12756: `hrc index status|rebuild`, `hrc admin runtime`, `hrc capture release|recover`, `hrc runtime send`, all
 `unknown command`; new: `seat screen`, `runtime prune-window`, now mapped in features 2 and 7):
 

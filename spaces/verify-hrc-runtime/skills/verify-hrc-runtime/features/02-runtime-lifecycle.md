@@ -29,14 +29,16 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
   Successfully started broker runtimes can also carry `execution` with the launch harness,
   model, reasoning effort and effort applicability. A null effort with `effortApplies: true`
   represents an unknown value for an applicable setting. A false applicability marks a model
-  without the setting. Older runtime rows omit `execution` (T-15427).
+  without the setting; `effortApplies` can also be `null` (live antigravity seats). Runtimes born before cf1b1400 and
+  externally owned participant runtimes omit `execution`, and `runtime status` never shows it. tabularasa reads
+  `{claude-hrcpty, opus[1m], null, true}` (2026-12-07).
 - `~/.bun/bin/hrc ls <runtimes|sessions|messages> [--json]`: the inventory by noun; without one, "error: missing required
   argument 'noun'", rc 2 (2026-11-16).
 - `~/.bun/bin/hrc runtime status <target> [--json]`: lifecycle plus the broker's capture snapshot (`capture.state`,
   `deferredCount`, `blockedUnknown[]`): `open`, 0, 0 on 2026-11-02; `open`, 0, 1 on 2026-11-09 and 2026-11-16, the one entry
   `{nativeType: "session-owner", family: "diagnostic", loadBearing: false, count: 3, message: "Unknown Claude
   transcript row type: session-owner"}` (Gotchas). On 2026-11-23, two: `session-owner` (3) and `data-flow-records` (4);
-  on 2026-11-30 `data-flow-records` (2) and `session-owner` (1).
+  on 2026-11-30 `data-flow-records` (2) and `session-owner` (1); on 2026-12-07 only `api-request-route` (3).
 - `~/.bun/bin/hrc session resolve --scope <scopeRef> [--json]`: `found`, `created: false`, `generation`, `hostSessionId`;
   `--create` makes one: `--lane lane:probe --create` answered `created: true`, rc 0 on 2026-11-23 (a 500 before
   a7194de1) and stores the continuity as bare `probe`; since 4ff43e87 (T-14440, closed) `session get <hostSessionId>`
@@ -67,10 +69,27 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
   Since a8fc5013 a drop on a runtime a later runtime of the same host session superseded keeps the continuation:
   `terminate <predecessor> --drop-continuation` answered `droppedContinuation: false`, `warning: "continuation kept: a
   later runtime on this host session owns it"`, and the session row kept its continuation; the control (the forced
-  busy terminate of a runtime nothing superseded) dropped it (2026-11-30, `drive-successor-continuation.txt`). A
+  busy terminate of a runtime nothing superseded) dropped it (2026-11-30, `drive-successor-continuation.txt`). Since
+  72a1b3a1 the later runtime counts only if its birth was not refused and it is live, has started a turn or applied a
+  non-Codex continuation (source-only: `crates/hrc-native/src/server/turns/control.rs`). A
   `start` on a scope whose runtime terminated idle re-births on the same host session and generation.
 - `~/.bun/bin/hrc resume <scope> [--no-attach] [-p <prompt>]`: re-births from the stored continuation into a new host session
-  and generation (`{sessionRef, hostSessionId, priorHostSessionId, continuation, runtime}`).
+  and generation (`{sessionRef, hostSessionId, priorHostSessionId, continuation, runtime}`). A live seat refuses
+  `resume_runtime_live`, rc 1. **An explicit model lasts one start** (57c32cd4, bac2045a): `start '<scope>+model=sonnet'`
+  ran `sonnet`, and after an idle terminate a plain `resume` ran the profile's `opus[1m]` and still recalled the
+  earlier word; only the harness and provider stay pinned (2026-12-07, `drive-model-revival.txt`).
+- `GET|POST /v1/sessions/revival` (febf81fc; no CLI verb) revives one exact reaped generation. GET
+  `?hostSessionId=H&expectedGeneration=G`: a live seat is `state: unavailable, reason: runtime_live`; after an idle
+  terminate `state: reaped, canContinue: true, canRecap: true`. POST `{hostSessionId, expectedGeneration, requestId,
+  mode: "continue"}` answered `outcome: started` at G+1; the same body again gave the same runtime, and the same
+  `requestId` with another generation is 409 `idempotency_key_conflict`. `mode: "recap"` admits only
+  `agent:seat-restart` (403 anonymous) (2026-12-07, `drive-model-revival.txt`).
+- Tool policy (0cbf0d35, a9ab06b1; HTTP only, `+tools=` is `UNKNOWN_PROVISION_KEY`): `POST /v1/turns` with
+  `runtimeIntent.provision.tools: "none"` on a seat born without it is 409 `provision_tools_mismatch`
+  (`deliveryEvidence: not_written`, no new run), and literal input with `tools` is 400 (2026-12-07,
+  `drive-tools-policy.txt`).
+- `runtime capture` and `peek` are not activity since ebed43b1: `last_activity_at` did not move after either, and a
+  `send` moved it (2026-12-07).
 - `~/.bun/bin/hrc restart <scope> [--force] [--json]` (`POST /v1/sessions/restart`). **Since 7910b776 (T-14514) the
   door admits only `agent:seat-restart` and the operator** (`x-hrc-principal-ref: agent:lance`, which `hrc restart`
   sends only when `HRC_RUNTIME_ID` is unset). From an agent seat, `hv run` keeps that variable, so every restart leg
@@ -89,10 +108,12 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
   `crates/hrc-native/src/server/broker/broker.rs#prepare_dispatch`, `crates/hrc-native/src/server/turns/restart.rs#rotate_and_launch`); the historical Bun replay is outside the native scratch surface. Not `restartme` and not `server restart`.
   Since 5f13a397 (T-13969) `POST /v1/sessions/restart` also takes `provision: {model?, reasoning_effort?}`, HTTP only
   (`hrc restart` sends none): another key, an effort outside low|medium|high|xhigh or a non-object answers 400
-  `malformed_request` and nothing changes; an accepted override answers `summonDirectives` beside `launch`, the
-  successor runs that model (`◇ Sonnet` in its TUI) and a later plain `hrc restart` keeps it (2026-11-23,
-  `T-14430/02-runtime-lifecycle/drive-extra.txt`). Since abab5bfd a `null` provision value clears a summon directive
-  (source-only, 2026-11-30: `server/turns/restart.rs`).
+  `malformed_request` and nothing changes; an accepted override answers `summonDirectives` beside `launch` and the
+  successor runs that model (`◇ Sonnet` in its TUI, 2026-11-23,
+  `T-14430/02-runtime-lifecycle/drive-extra.txt`). Since 57c32cd4 a later plain restart goes back to the profile
+  (it kept the override before). The module's cold restart with `provision` starts from the predecessor's applied
+  execution and refuses 409 when that is missing or changed (9f424df7), and Force New Session is fenced to its exact
+  successor (7298e9c5) (all source-only, 2026-12-07: `crates/hrc-native/src/server/turns/restart.rs`).
 - `POST /v1/terminate` with an `x-hrc-lifecycle-*` header checks operator authority: from a caller that is not
   the runtime's seat it answers 403 `server_lifecycle_refused` "only mable@<project>:primary or the runtime's own
   seat may terminate a runtime …" (`refusal: credential_missing`), nothing terminated (2026-11-09, T-12756). The
@@ -161,6 +182,7 @@ hv run <task> -- ~/.bun/bin/hrc send $T 'Write the numbers from 1 to 300 as Engl
 for i in $(seq 10); do s=$(hv run <task> -- ~/.bun/bin/hrc runtime list --json | jq -r '.[0].status'); echo "t+$i $s"; [ "$s" = busy ] && break; sleep 1; done   # gate on busy (Gotchas)
 hv run <task> -- ~/.bun/bin/hrc runtime terminate <live runtimeId> --reason busy; echo "rc=$?"   # runtime_busy "not terminated", rc 1
 hv run <task> -- ~/.bun/bin/hrc restart $T --json; echo "rc=$?"                   # not_authorized from a seat, rc 1
+hv run <task> -- ~/.bun/bin/hrc start 'tabularasa@hrc-runtime:hvmodel+model=sonnet' -p 'Reply with exactly the word SON. No tools.' --json   # inspect .hrc.execution.model: sonnet; terminate idle, resume: opus[1m]
 # (or, with a second seat: --force, then poll runtime list --all for 20 s: stays terminated, droppedContinuation true)
 # operator shell only (needs operator): restart -> generation+1, launch.status started; wait for 'bypass permissions';
 # the recall turn answers NONE; a busy seat is refused runtime_busy, rc 1
@@ -219,10 +241,10 @@ whose transcript recalls `OK, SENT`; a seat gated on `busy` is refused `runtime_
 seat's `hrc restart` is refused `not_authorized`, rc 1. (Operator only: `restart` births generation+1 that answers
 `NONE`, and refuses a busy seat `runtime_busy`.)
 
-Driven 2026-11-30 (T-14885 upkeep) on a native scratch (rusthrc, release-20261128232600682-91308, 66bcf5e0):
-generations 1–2 (`OK`, `SENT`, resume `OK, SENT`, a same-session re-birth `THREE`), terminate `runtime_busy` rc 1 at
-t+2 (twice), `--force` with the late-projection hold, the superseded-predecessor drop warning and its control, the
-idempotent terminate, restart `not_authorized` (busy and idle), T-14440 fixed, payload stubs, plus the handoff and
-seat-work verbs; evidence `~/praesidium/var/wrkq-artifacts/T-14885/{02-runtime-lifecycle,evidence/t-14885}`.
-Not driven: the restart success, busy and `provision` legs (needs operator since 7910b776; last driven 2026-11-23,
-T-14430) and the 403 lifecycle refusal (unchanged code).
+Driven 2026-12-07 (T-15929 upkeep) on a native scratch (release-20261204170326682-98906, bedf5888): generations 1–2 (`OK`, `SENT`, `TWO`, resume
+`OK, SENT, TWO`), terminate `runtime_busy` rc 1 at t+2, `--force` (stayed `terminated` for 16 s), the idempotent
+terminate, restart `not_authorized` (busy and idle), the one-start model, revival, the tool-policy refusals, screen
+reads without activity, handoff and seat-work verbs; evidence
+`~/praesidium/var/wrkq-artifacts/T-15929/{02-runtime-lifecycle,evidence/t-15929}`. Not driven: the restart success, busy
+and `provision` legs and revival `recap` (operator or module only), payload stubs and the superseded-predecessor drop
+(last driven 2026-11-30, T-14885), Codex continuation rules (72a1b3a1, db0574af: need a Codex seat).

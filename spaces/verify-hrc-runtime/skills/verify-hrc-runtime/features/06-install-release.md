@@ -49,9 +49,9 @@ release into `~/praesidium/var/hrc-owner/hrc-runtime-releases/` and repoints
   `hrcBuild.sourceCommit`, aspContracts, installedAt, processStartedAt, `runningEqualsInstalled`);
   `binaryPath`/`packagePath` are `current_exe`, so they follow the plist: `…/var/hrc-owner/bin/rusthrc` and
   `…/var/hrc-owner/bin` on 2026-11-16 (the owner link spelling through 2026-11-09); schema
-  `0138_prune_runtime_session_index`, `pending: []` (2026-11-30). `runningEqualsInstalled` compares releasePath with `releasePath/../../hrc-runtime-current`, the
-  OWNER link, so after `just install` without `hrc-owner.sh stage` it still reads `true` (source-only,
-  2026-11-16: `crates/hrc-native/src/server/front/release.rs#Release.capture`). Install moves `~/.bun` current, stage moves the owner's, only `hrc
+  `0144_steer_admissions`, `pending: []` (2026-12-07). `runningEqualsInstalled` compares releasePath with `releasePath/../../hrc-runtime-current`, the
+  OWNER link, so after `just install` without `hrc-owner.sh stage` it still reads `true` (seen live on 2026-12-07,
+  Gotchas; `crates/hrc-native/src/server/front/release.rs#Release.capture`). Install moves `~/.bun` current, stage moves the owner's, only `hrc
   server restart` moves "running": compare `basename "$(readlink ~/.bun/install/hrc-runtime-current)"` with
   `.release.releaseId` yourself.
 - The dirty guard: `bun scripts/install-dirty-guard.ts --source-root=$PWD` refuses tracked source
@@ -70,10 +70,14 @@ release into `~/praesidium/var/hrc-owner/hrc-runtime-releases/` and repoints
   the newest 5 plus 11 older ones, each named by ≥1 live process argv (`T-13633/06-install-release/drive.txt`),
   to 5 (719 MB) on 2026-11-30: once supervisors ran from the fixed `bin/hrc-pty`, the 66bcf5e0 stage printed
   `release prune: removed 2 […]; kept 5` with no holders (`~/praesidium/var/scratch/hrc-runtime/primary`, where deploy
-  scratch lives since d6cf508e). `~/.bun` holds 1.
+  scratch lives since d6cf508e). On 2026-12-07: 6 releases, 875 MB (the sixth was held at the last stage and its
+  holder has since exited), and `~/.bun` held 2, the older one pinned by an `hrc-pty serve` of a leftover ACP test
+  root (`/tmp/acp-p3-hrc-…`, pid 29259).
 - `hrc-owner.sh stage` on a `pending` store writes a `pre-activate-*.sqlite` backup with `rusthrc store backup`
-  (`VACUUM INTO`, read-only, passes `quick_check`) after a free-space check (store + WAL + 2 GiB), and deletes
-  no older backup (T-13056); the daemon then migrates at boot. Backups written by the retired Bun `activate` left `-shm`/`-wal` siblings behind (one 25 GB backup plus both siblings in
+  (`VACUUM INTO`, read-only, passes `quick_check`) after a free-space check (store + WAL + 2 GiB). Since 91665c6c it
+  first moves older local backups to the directory named in `var/hrc-owner/backup-offload` (max3: the NAS,
+  `~/nas/artifacts/hrc-backups/max3`, kept 30 days; a failed copy warns and stays local), as does the operator verb
+  `hrc-owner.sh offload-backups` (source-only; one local 23.7 GB file on 2026-12-07); the daemon then migrates at boot. Backups written by the retired Bun `activate` left `-shm`/`-wal` siblings behind (one 25 GB backup plus both siblings in
   `var/state/hrc/backups/` on 2026-11-09); on 2026-11-30 the only file is the 66bcf5e0 stage's
   `pre-activate-20261128T232707Z-92284.sqlite` (25 GB, migrations 0137/0138), no siblings. The daemon ages backups nightly and reports `.data.backupsRemoved` in
   `retention.report` (feature 7, T-13046).
@@ -81,9 +85,10 @@ release into `~/praesidium/var/hrc-owner/hrc-runtime-releases/` and repoints
   in e60e97a3 (2026-11-09).
 - `launchd-install|uninstall` manage auxiliary jobs only. The native owner plist is node-maintained
   by `hrc-owner.sh`; the former tracked Bun owner template is deleted (T-13126).
-- **Needs operator, never driven by this skill:** `just install`, `hrc-owner.sh stage|boot-check|refresh-plist`,
-  `just refresh-owner-exe`, `just publish`, `just deploy-chain <sha>` (svc → max3 → hrcdev; HEAD b8f4f5b6, not yet
-  installed, adds `order=migration` with a schema comparison), `just deploy-delta` and `just install-systemd-owner`
+- **Needs operator, never driven by this skill:** `just install`, `hrc-owner.sh stage|boot-check|refresh-plist|offload-backups`,
+  `just refresh-owner-exe`, `just publish`, `just deploy-chain <sha>` (svc → max3 → hrcdev → delta; `order=migration` is
+  hrcdev → svc → max3 → delta with a schema comparison after each), `just claude-token <host>` (Lance only; its
+  read-only companion `scripts/claude-auth-expiry.py` answered "27 days left", rc 0, on 2026-12-07), `just deploy-delta` and `just install-systemd-owner`
   (the Linux node, T-14846: there the owner runs the release link under a systemd user unit,
   `systemd/praesidium-hrc.service`, not a signed fixed exe under launchd; `docs/fleet-deployment.md`), `just deploy-*` (stages only when `DEPLOY_RESTART_NEEDED=1` and
   `schema-state` is `current` or `pending`, then restarts and runs `boot-check`, which fails on
@@ -125,11 +130,13 @@ cd ~/praesidium/hrc-runtime && bun scripts/install-dirty-guard.ts --source-root=
 
 - **Installed lagging HEAD is the usual state.** On 2026-10-26 installed and running were 02661aeb, six commits
   behind HEAD = origin/main. On 2026-11-02 `~/.bun` current, owner current and `.release` all named 9861ae0e
-  (T-12291); on 2026-11-09 all three named 846648d8, one docs commit behind HEAD 694e6931 (T-12756); on 2026-11-16 all three named 439a7d34 = HEAD (T-13633); on 2026-11-23 all three named 4b31f208, one reaper-script commit behind HEAD 375b8156 (T-14430); on 2026-11-30 all three named 66bcf5e0, five deploy-recipe/Linux commits behind HEAD 0529111d (T-14885). Compare the claim's commit with `.release.hrcBuild.sourceCommit` and both `current` links, not
+  (T-12291); on 2026-11-09 all three named 846648d8, one docs commit behind HEAD 694e6931 (T-12756); on 2026-11-16 all three named 439a7d34 = HEAD (T-13633); on 2026-11-23 all three named 4b31f208, one reaper-script commit behind HEAD 375b8156 (T-14430); on 2026-11-30 all three named 66bcf5e0, five deploy-recipe/Linux commits behind HEAD 0529111d (T-14885); on 2026-12-07 the CLI was bedf5888 and the daemon ccfebf45, HEAD f1341275 (T-15929). Compare the claim's commit with `.release.hrcBuild.sourceCommit` and both `current` links, not
   with HEAD.
 - **`runningEqualsInstalled: true` is not "the latest install is running" on an owner node.** It compares
-  against the owner link only; an install that was never staged still reads `true` (source-only, 2026-11-02:
-  `crates/hrc-native/src/server/front/release.rs#Release.capture`).
+  against the owner link only; an install that was never staged still reads `true`. Live on 2026-12-07: `~/.bun`
+  current was release-20261204170326682-98906 (bedf5888), owner link, fixed exe and daemon were
+  release-20261204130522602-23121 (ccfebf45), and the field said `true`. `git diff --stat ccfebf45 bedf5888` showed CLI
+  help, a fixture and docs only, so no daemon code was waiting.
 - **The daemon holds no manifest, and no release file at all under the fixed exe.** lsof on pid 81530 showed only the
   owner release's `bin/rusthrc` and `rusthrc-owner.log` (2026-11-02, T-12291); pid 37077 showed only
   `var/hrc-owner/bin/rusthrc` and the log (2026-11-16), so lsof no longer names the running release: read
@@ -162,18 +169,19 @@ cd ~/praesidium/hrc-runtime && bun scripts/install-dirty-guard.ts --source-root=
 ## Proven when
 
 `~/.bun` current, owner current, both manifests, the fixed exe's `--version` and `server status` name the same
-releaseId and sourceCommit with `runningEqualsInstalled: true`, the plist and `binaryPath` name
+releaseId and sourceCommit with `runningEqualsInstalled: true` (or `~/.bun` is ahead through an install nobody
+staged, and you name both commits and what differs), the plist and `binaryPath` name
 `var/hrc-owner/bin/rusthrc`, and lsof on the daemon pid shows that exe;
 `~/.bun/install/hrc-runtime-releases` holds current plus whatever the last install prune's `heldBy` named; the
-owner tree count is recorded and every release outside the newest 5 is held by a live process (stage prunes
-the rest; vacuous at 5 releases, as on 2026-11-30), the owner `bin/` holds both signed fixed exes and seat
+owner tree count is recorded and every release outside the newest 5 is held by a live process or was at the last
+stage (stage prunes the rest), the owner `bin/` holds both signed fixed exes and seat
 supervisors run `bin/hrc-pty`; a native scratch
 reports `unmanaged` and leaves both trees unchanged; the dirty guard passes on a clean tree and names the files
 on a dirty one. Install → stage → restart is operator-only and is proven on the operator's run.
 
-Driven 2026-11-30 (T-14885 upkeep, live read-only + native scratch, rusthrc, release-20261128232600682-91308, 66bcf5e0, five
-commits behind HEAD): `~/praesidium/var/wrkq-artifacts/T-14885/{06-install-release,live}` (trees identical before and after the scratch, 1 and 5
-releases, 719M; both fixed exes signed; 32 supervisors on `bin/hrc-pty`; dirty guard rc 0 with only this pass's
-doc edits; `schema-state` `current`; aspContracts the same five at `0.1.1-dev.20261128015855`). Not driven: install,
-stage, restart, `deploy-chain|deploy-delta|install-systemd-owner` (needs operator); the dirty guard's refusal (no
-dirty source today); delta's systemd owner (another node).
+Driven 2026-12-07 (T-15929 upkeep, live read-only + native scratch): CLI release-20261204170326682-98906, bedf5888; daemon
+release-20261204130522602-23121, ccfebf45: `~/praesidium/var/wrkq-artifacts/T-15929/{06-install-release,live}` (trees
+identical before and after the scratch, 2 and 6 releases; both fixed exes signed; 60 supervisors on the owner's
+`bin/hrc-pty`; dirty guard rc 0 on a clean tree; `schema-state` `current`; the same five aspContracts at
+`0.1.1-dev.20261203120020`). Not driven: install, stage, restart, backup offload and every `deploy-*` (needs operator);
+the dirty guard's refusal (no dirty source today); delta's systemd owner (another node).
