@@ -65,7 +65,7 @@ fn managed_project(input: &str, args: &crate::parse::Parsed<'_>) -> Option<Strin
     let cwd = std::env::current_dir().ok()?;
     let id = cwd.file_name()?.to_string_lossy().into_owned();
     eprint!(
-        "\nNo project marker found for {}.\nRegister as project '{id}' (writes asp-targets.toml here)? [Y/n] ",
+        "\nNo project marker found for {}.\nRegister as project '{id}' (writes project-agents.toml here)? [Y/n] ",
         cwd.display()
     );
     let mut answer = String::new();
@@ -74,11 +74,11 @@ fn managed_project(input: &str, args: &crate::parse::Parsed<'_>) -> Option<Strin
         eprintln!("Skipping project registration.\n");
         return None;
     }
-    let marker = cwd.join("asp-targets.toml");
+    let marker = cwd.join("project-agents.toml");
     match std::fs::write(
         &marker,
         format!(
-            "# asp-targets.toml — project marker for {id}\n# Add [targets.<name>] tables to define run targets.\nschema = 2\n"
+            "# project-agents.toml — project marker for {id}\n# Add [targets.<name>] tables to define run targets.\nschema = 2\n"
         ),
     ) {
         Ok(()) => {

@@ -66,7 +66,7 @@ pub(crate) fn intent(
             .map(|roots| roots.iter().filter_map(Value::as_str).collect::<Vec<_>>())
             .unwrap_or_default();
         let suffix = if roots.is_empty() {
-            "no agent roots configured.\n  Set ASP_AGENTS_ROOT or configure agents-root in asp-targets.toml.".into()
+            "no agent roots configured.\n  Set ASP_AGENTS_ROOT or configure agents-root in project-agents.toml.".into()
         } else {
             format!("searched: {}", roots.join(", "))
         };

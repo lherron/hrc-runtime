@@ -23,7 +23,7 @@ describe('CLI helpers', () => {
       'agent "cody" not found; searched: /agents/a, /agents/b'
     )
     expect(formatAgentNotFound('cody', undefined)).toBe(
-      'agent "cody" not found; no agent roots configured.\n  Set ASP_AGENTS_ROOT or configure agents-root in asp-targets.toml.'
+      'agent "cody" not found; no agent roots configured.\n  Set ASP_AGENTS_ROOT or configure agents-root in project-agents.toml.'
     )
   })
 

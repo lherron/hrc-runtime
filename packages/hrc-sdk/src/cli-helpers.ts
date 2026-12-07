@@ -39,5 +39,5 @@ export function formatAgentNotFound(
   if (searchedAgentRoots && searchedAgentRoots.length > 0) {
     return `agent "${agentId}" not found; searched: ${searchedAgentRoots.join(', ')}`
   }
-  return `agent "${agentId}" not found; no agent roots configured.\n  Set ASP_AGENTS_ROOT or configure agents-root in asp-targets.toml.`
+  return `agent "${agentId}" not found; no agent roots configured.\n  Set ASP_AGENTS_ROOT or configure agents-root in project-agents.toml.`
 }
