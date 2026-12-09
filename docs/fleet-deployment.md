@@ -326,11 +326,11 @@ script outside HRC still uses the node's login.
   cuts off all three nodes at once.
 - **Switch back to a login:** delete the file, run `claude auth login` in the
   node's own session if the stored login has lapsed, and restart its Claude seats.
-- **Check:** `scripts/claude-auth-expiry.py` runs daily on each node from the
-  `mable/claude-auth-expiry-<node>` schedule and mails `mable@hrc-runtime:primary`
-  7 days before a login ends or 30 days before a token does. It takes the token
-  file's modification time as the mint date. Over ssh the macOS keychain is
-  locked, so a good login reads as logged out there.
+- **Check:** Lance watches expiry himself (2026-12-09). `scripts/claude-auth-expiry.py`
+  reports a node's login end, or the token's, taking the token file's modification
+  time as its mint date. Run it in the node's own session: over ssh the macOS
+  keychain is locked, so a good login reads as logged out there. The daily
+  `mable/claude-auth-expiry-<node>` schedules exist but are disabled.
 - **Is a seat on the token?** Claude removes the variable from `process.env`, so
   `env` inside the session won't show it. Count it in the launch environment
   without printing it: `ps -Eww -p <claude pid> | grep -c CLAUDE_CODE_OAUTH_TOKEN=`.
