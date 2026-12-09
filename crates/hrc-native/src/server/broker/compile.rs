@@ -554,10 +554,25 @@ impl Compiled {
         if response["schemaVersion"] == "aspc-compile-harness-invocation-response/v2"
             && response["ok"] != true
         {
+            // ASP's diagnostic text is the useful part; carry it in the message.
+            let reasons: Vec<&str> = response["diagnostics"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d["message"].as_str())
+                .collect();
+            let message = if reasons.is_empty() {
+                "ASP compile rejected the invocation".to_owned()
+            } else {
+                format!(
+                    "ASP compile rejected the invocation: {}",
+                    reasons.join("; ")
+                )
+            };
             return Err(ApiError::domain(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "aspd_compile_rejected",
-                "ASP compile rejected the invocation",
+                message,
                 Some(
                     json!({"route":"aspd","endpoint":asp.service()["endpoint"],"admissionCode":"compile-not-ok","rejectedBy":"producer","diagnostics":response["diagnostics"]}),
                 ),

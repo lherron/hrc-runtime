@@ -514,6 +514,35 @@ fn require_eligible(
     Ok(())
 }
 
+/// The model, provider and effort the predecessor's newest runtime resolved,
+/// as summon directive keys. None when that runtime recorded no model.
+fn predecessor_model(
+    db: &hrc_store::Store,
+    host: Option<&str>,
+) -> Result<Option<serde_json::Map<String, Value>>, ApiError> {
+    let Some(prior) = host.map(|h| db.session(h)).transpose()?.flatten() else {
+        return Ok(None);
+    };
+    let Some(runtime) = latest_runtimes(db, &prior)?.into_iter().next() else {
+        return Ok(None);
+    };
+    let selection = &runtime["runtimeStateJson"]["selection"];
+    if !selection["model"].is_string() {
+        return Ok(None);
+    }
+    let mut out = serde_json::Map::new();
+    for (wire, directive) in [
+        ("modelProvider", "model_provider"),
+        ("model", "model"),
+        ("reasoningEffort", "reasoning_effort"),
+    ] {
+        if let Some(v) = selection.get(wire).filter(|v| v.is_string()) {
+            out.insert(directive.into(), v.clone());
+        }
+    }
+    Ok(Some(out))
+}
+
 fn interactive_intent(prior: &Value, harness: &str) -> Value {
     let mut intent = super::context::without_operator_choice(super::context::without_directives(
         prior["lastAppliedIntentJson"].clone(),
@@ -804,24 +833,41 @@ async fn launch(server: &Shared, key: &str, attempt: Attempt) -> Result<(), ApiE
     };
     let run = format!("run-{}", uuid::Uuid::new_v4());
     let origin = json!({"actor":seat_restart::MODULE_PRINCIPAL,"kind":seat_restart::SOURCE,"causationRef":key});
-    let result = broker::birth_revival(
-        server,
-        broker::Birth {
-            session,
-            intent: attempt.intent,
-            prompt,
-            run_id: &run,
-            idempotency: None,
-            origin: (!prompt.is_empty()).then_some(&origin),
-            response_format: None,
-            first_turn_timeout_ms: None,
-            early_steer: None,
-            attach: None,
-        },
-        key,
-        &attempt.seed,
-    )
-    .await;
+    let birth = |intent: Value| broker::Birth {
+        session: session.clone(),
+        intent,
+        prompt,
+        run_id: &run,
+        idempotency: None,
+        origin: (!prompt.is_empty()).then_some(&origin),
+        response_format: None,
+        first_turn_timeout_ms: None,
+        early_steer: None,
+        attach: None,
+    };
+    let mut result =
+        broker::birth_revival(server, birth(attempt.intent.clone()), key, &attempt.seed).await;
+    // The revival pins the predecessor's harness and lets the model follow the
+    // profile, as a resume does. When ASP refuses the profile's model under
+    // that harness (a profile that moved to another provider), keep the model
+    // and effort the predecessor runtime ran with. The compile refused before
+    // anything was written, so exactly one second birth is safe.
+    if let Err(error) = &result
+        && compile::profile_model_refused(error)
+        && attempt.intent["summonDirectives"]["model"].is_null()
+    {
+        let ran = {
+            let db = server.read()?;
+            predecessor_model(&db, attempt.request["hostSessionId"].as_str())?
+        };
+        if let Some(ran) = ran {
+            let mut intent = attempt.intent.clone();
+            for (k, v) in ran {
+                intent["summonDirectives"][k] = v;
+            }
+            result = broker::birth_revival(server, birth(intent), key, &attempt.seed).await;
+        }
+    }
     match result {
         Ok(body) => {
             let first_turn = (!prompt.is_empty() && body["submissionId"].is_string()).then(||
@@ -831,7 +877,7 @@ async fn launch(server: &Shared, key: &str, attempt: Attempt) -> Result<(), ApiE
         Err(error)
             if matches!(
                 error.code,
-                "revival_successor_changed" | "unsupported_launch_target"
+                "revival_successor_changed" | "unsupported_launch_target" | "aspd_compile_rejected"
             ) =>
         {
             settle(
