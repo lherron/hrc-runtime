@@ -300,8 +300,8 @@ linger. Two traps that cost real time:
 
 ### Claude credentials
 
-max3 uses a normal `claude auth login`. mini, hrcdev and Delta move to a one-year
-`claude setup-token` each (Lance ruling 2026-12-06), because a login ends 30 days
+max3 uses a normal `claude auth login`. mini, hrcdev and Delta share one one-year
+`claude setup-token` (Lance rulings 2026-12-06 and 2026-12-09), because a login ends 30 days
 after its browser sign-in and refreshing it does not extend that.
 
 A node uses a token when `~/.config/praesidium/claude-oauth-token` exists. The
@@ -316,9 +316,14 @@ they start normally and ignore `--remote-control`. `claude` run by hand or by a
 script outside HRC still uses the node's login.
 
 - **Add or rotate:** on max3, Lance runs `claude setup-token`, copies the token it
-  prints, and runs `just claude-token <mini|hrcdev|delta>` in this checkout. That
-  writes the file from the clipboard without showing it. Restart that node's Claude seats, since a running seat keeps the
-  credential it started with. Then revoke the old token from his Claude account.
+  prints, and runs `just claude-token <mini|hrcdev|delta>` in this checkout for each
+  node. That writes the file from the clipboard without showing it. Alternatively,
+  write one node and copy it node to node with
+  `ssh hrcdev 'cat ~/.config/praesidium/claude-oauth-token' | ssh <node> ...`,
+  keeping the file's modification time, which the check reads as the mint date.
+  Restart that node's Claude seats, since a running seat keeps the
+  credential it started with. Then revoke the old token from his Claude account. Revoking the shared token
+  cuts off all three nodes at once.
 - **Switch back to a login:** delete the file, run `claude auth login` in the
   node's own session if the stored login has lapsed, and restart its Claude seats.
 - **Check:** `scripts/claude-auth-expiry.py` runs daily on each node from the
