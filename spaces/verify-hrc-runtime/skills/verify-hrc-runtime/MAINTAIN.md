@@ -1,6 +1,6 @@
 # Maintain: the upkeep pass
 
-The pass that keeps this skill true as HRC changes, at least every 14 days (fitkit `verify-upkeep@2` goes
+The pass that keeps this skill true as HRC changes, at least every 14 days (fitkit `verify-upkeep@3` goes
 stale after 14). A schedule files it as an upkeep task in project hrc-runtime and dispatches an agent that
 composes this skill; anyone can run it by hand the same way. Adapted from Foundry's
 `spaces/verify-foundry/skills/verify-foundry/MAINTAIN.md`.
@@ -91,8 +91,8 @@ finding from step 2 that went into the map without a drive behind it, with why i
 ## 7. Post the fact
 
 End every pass by posting `verify.upkeep`, including a blocked one and a pass that stopped early. Its
-attributes are the `consumes` block of fitkit's `verify-upkeep@2` (`foundry direct fitkit.catalog '{}'` from
-`~/praesidium/foundry`). `features` is the count of `features/*.md` other than README.md; `head` is
+attributes are the `consumes` block of fitkit's `verify-upkeep` check (`foundry direct fitkit.definitions '{}' | jq
+'.result.checks[] | select(.check=="verify-upkeep")'` from `~/praesidium/foundry`). `features` is the count of `features/*.md` other than README.md; `head` is
 `git rev-parse HEAD` after the ship. Post it last, after the task comment, so its `occurred_at` is the pass's
 finish time:
 
@@ -107,5 +107,5 @@ The action id makes a repeated post one fact (replay returns the same uuid, `cre
 `--task`: it files the fact under the task's container (`hrc-runtime/verify-upkeep`), which the root timeline
 does not list; the `task` attribute already names the pass. The fitkit
 producer line still names `wrkp post … --key verify-upkeep:<task>`; `wrkp` is not on a prae seat's PATH
-(2026-11-09, T-12756), and the prae post carries the same type, attributes and key. Then complete the task (or leave it open only when it is blocked, and
+(2026-11-09), and the prae post carries the same type, attributes and key. Then complete the task (or leave it open only when it is blocked, and
 say on what).
