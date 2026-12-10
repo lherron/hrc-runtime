@@ -1,5 +1,8 @@
-//! Passive snapshots: an ops connection only, never a supervisor attach.
+//! Passive snapshots, with bounded viewer recovery for legacy Codex seats.
 use super::*;
+
+#[path = "viewer.rs"]
+mod viewer;
 
 async fn consumer_closed(reader: &mut (impl AsyncRead + Unpin)) -> Result<()> {
     if let Some(frame) = read_frame(reader).await? {
@@ -30,6 +33,7 @@ pub(super) async fn relay(
     scope: &str,
     lane: &str,
     rt: &db::Rt,
+    socket: &Path,
     ops: hrcpty::Ops,
     consumer: &mut (impl AsyncRead + AsyncWrite + Unpin),
     styled: bool,
@@ -72,14 +76,28 @@ pub(super) async fn relay(
                 let poll = async {
                     tokio::time::sleep_until(next_poll).await;
                     captures += 1;
-                    capture(&ops, styled).await
+                    if previous.is_none() && viewer::eligible(rt) {
+                        let result = capture(&ops, false).await;
+                        if viewer::pending(&result) {
+                            return match viewer::recover(server, scope, lane, rt, socket, &ops).await {
+                                Some(snapshot) if !styled => Ok(Some(snapshot)),
+                                Some(_) => capture(&ops, true).await.map(Some),
+                                None => Ok(None),
+                            };
+                        }
+                        if !styled || result.is_err() {
+                            return result.map(Some);
+                        }
+                    }
+                    capture(&ops, styled).await.map(Some)
                 };
                 let snapshot = tokio::select! {
                     biased;
                     _ = &mut input => break "consumer_closed",
                     code = &mut monitor => break code,
                     result = poll => match result {
-                        Ok(snapshot) => snapshot,
+                        Ok(Some(snapshot)) => snapshot,
+                        Ok(None) => break close_code(server, scope, lane, rt).unwrap_or("no_screen"),
                         Err(error) => break close_code(server, scope, lane, rt).unwrap_or(
                             if hrcpty::no_child(&error) { "no_screen" } else { "runtime_ended" },
                         ),

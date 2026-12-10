@@ -131,6 +131,7 @@ pub(super) struct Server {
     pub(super) participant_host_requests: Mutex<HashMap<String, Instant>>,
     /// "scope\0lane" -> the continuity's start gate (broker::seat_gate, T-12418).
     pub(super) seat_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    pub(super) screen_recovery_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Broker projection memory; lock after `store`.
     pub(super) projection: Mutex<projection::Memory>,
     pub(super) subscribers: Mutex<subscribers::Registry>,
@@ -211,6 +212,7 @@ impl Server {
             participant_work: Mutex::new(HashSet::new()),
             participant_host_requests: Mutex::new(HashMap::new()),
             seat_gates: Mutex::new(HashMap::new()),
+            screen_recovery_gates: Mutex::new(HashMap::new()),
             projection: Mutex::new(projection::Memory::default()),
             subscribers: Mutex::new(subscribers::Registry::default()),
             seat_streams: Mutex::new(tokio::task::JoinSet::new()),

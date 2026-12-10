@@ -221,8 +221,17 @@ async fn open_as(
             server,
             &mut request,
             move |server, mut consumer| async move {
-                if let Err(error) =
-                    screen::relay(&server, &scope, &lane, &rt, ops, &mut consumer, styled).await
+                if let Err(error) = screen::relay(
+                    &server,
+                    &scope,
+                    &lane,
+                    &rt,
+                    &socket,
+                    ops,
+                    &mut consumer,
+                    styled,
+                )
+                .await
                 {
                     super::stderr_json(
                         "warn",
@@ -327,6 +336,15 @@ where
 
 async fn attach(socket: &Path, params: Value) -> Result<(hrcpty::Ops, UnixStream)> {
     let ops = hrcpty::Ops::connect(socket).await?;
+    let (_, data) = attach_data(socket, &ops, params).await?;
+    Ok((ops, data))
+}
+
+async fn attach_data(
+    socket: &Path,
+    ops: &hrcpty::Ops,
+    params: Value,
+) -> Result<(String, UnixStream)> {
     let attached = ops.call("attach", params).await?;
     let id = attached["attachId"]
         .as_str()
@@ -334,7 +352,7 @@ async fn attach(socket: &Path, params: Value) -> Result<(hrcpty::Ops, UnixStream
     let mut data = tokio::time::timeout(IO_TIMEOUT, UnixStream::connect(socket)).await??;
     data.write_all(format!("{}\n", json!({"attach":id})).as_bytes())
         .await?;
-    Ok((ops, data))
+    Ok((id.to_owned(), data))
 }
 pub(super) async fn read_frame(reader: &mut (impl AsyncRead + Unpin)) -> Result<Option<Frame>> {
     let mut header = [0; codec::HEADER_LEN];
