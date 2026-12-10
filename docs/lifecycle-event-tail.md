@@ -176,6 +176,9 @@ contract.
 An ordinary managed prompt absorbed into a native Claude turn without an HRC
 carrier run keeps its admission presentation when the applied broker start and
 execution prove the native carrier. Its handoff milestone has no sidecar.
+An execution row can carry the launch run's ID after that launch turn has
+ended. The later milestone is plain when the launch terminal and the later
+turn's own native start and execution prove it belongs to a distinct turn.
 Missing carrier proof or a managed thought that may need relocation still
 reports partial coverage.
 

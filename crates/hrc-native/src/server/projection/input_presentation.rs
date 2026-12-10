@@ -426,12 +426,12 @@ fn startup(
     run_id: &str,
     run: &Run,
     submission: &str,
-) -> Result<Option<Value>> {
+) -> Result<Decoration> {
     let db = &store.sqlite;
     if !started_before(db, event, run_id)?
         || milestone_count(db, event, run_id, run, submission, "turn_started")? != 1
     {
-        return Ok(None);
+        return Ok(Decoration::Incomplete);
     }
     let starts = raw(db, run, "'turn.started'", Coordinate::First)?;
     let executions = raw(
@@ -441,16 +441,32 @@ fn startup(
         Coordinate::Submission(submission),
     )?;
     let Some((first, proof)) = starts.first().zip(executions.first()) else {
-        return Ok(None);
+        return Ok(Decoration::Incomplete);
     };
+    if !proof.applied || proof.input().is_some() || proof.run.as_deref() != Some(run_id) {
+        return Ok(Decoration::Incomplete);
+    }
+    if !first.same_turn(proof) {
+        let Some(turn) = proof.turn() else {
+            return Ok(Decoration::Incomplete);
+        };
+        let history = raw(db, run, TURN_BOUNDARIES, Coordinate::Turn(turn))?;
+        if let Some(start) = open_start(&history, proof)
+            && native_execution(start, proof)
+            && launch_ended_before(db, run, run_id, first, start)?
+        {
+            return Ok(Decoration::Plain);
+        }
+        return Ok(Decoration::Incomplete);
+    }
     let Some(text) = run.startup_text(store, run_id, first.id)? else {
-        return Ok(None);
+        return Ok(Decoration::Incomplete);
     };
     Ok((first.applied && first.input().is_none() && first.run.as_deref() == Some(run_id)
-        && proof.applied && proof.input().is_none() && proof.run.as_deref() == Some(run_id)
-        && first.id < proof.id && first.same_turn(proof))
+        && first.id < proof.id)
         .then(|| json!({"kind":"startup","invocationId":run.invocation,"runId":run_id,
-            "carrierRunId":run_id,"submissionId":submission,"turnId":proof.turn(),"text":text,"proof":proof.proof()})))
+            "carrierRunId":run_id,"submissionId":submission,"turnId":proof.turn(),"text":text,"proof":proof.proof()}))
+        .into())
 }
 
 fn execution_sidecar(
@@ -530,24 +546,101 @@ fn absorption_index<'a>(rows: &'a [Raw], input: &str) -> Option<(i64, &'a Raw)> 
     None
 }
 
-fn native_carrier(start: &Raw, absorption: &Raw, history: &[Raw]) -> bool {
+const TURN_BOUNDARIES: &str = "'turn.started','turn.completed','turn.failed','turn.interrupted'";
+
+fn open_start<'a>(history: &'a [Raw], proof: &Raw) -> Option<&'a Raw> {
+    history
+        .iter()
+        .rev()
+        .find(|row| {
+            row.id < proof.id
+                && row.same_turn(proof)
+                && matches!(
+                    row.kind.as_str(),
+                    "turn.started" | "turn.completed" | "turn.failed" | "turn.interrupted"
+                )
+        })
+        .filter(|row| row.kind == "turn.started" && row.applied && row.seq < proof.seq)
+}
+
+fn native_execution(start: &Raw, execution: &Raw) -> bool {
     let provenance = &start.envelope["provenance"];
-    start.input().is_none()
+    start.run.is_none()
+        && start.input().is_none()
         && start.payload["source"] == "hook-observed"
         && provenance["rawRecordId"].as_str().is_some()
-        && history.iter().any(|row| {
-            row.kind == "submission.executed"
-                && row.applied
-                && row.run.is_none()
-                && row.input().is_none()
-                && row.submission().is_some()
-                && start.id < row.id
-                && row.id < absorption.id
-                && start.seq < row.seq
-                && row.seq < absorption.seq
-                && row.same_turn(start)
-                && row.envelope["provenance"] == *provenance
-        })
+        && execution.kind == "submission.executed"
+        && execution.applied
+        && execution.input().is_none()
+        && execution.submission().is_some()
+        && start.id < execution.id
+        && start.seq < execution.seq
+        && execution.same_turn(start)
+        && execution.envelope["provenance"] == *provenance
+}
+
+fn launch_ended_before(
+    db: &Connection,
+    launch: &Run,
+    launch_id: &str,
+    first: &Raw,
+    native: &Raw,
+) -> Result<bool> {
+    let Some(turn) = first.turn() else {
+        return Ok(false);
+    };
+    if !first.applied
+        || first.input().is_some()
+        || first.run.as_deref() != Some(launch_id)
+        || native.turn() == Some(turn)
+    {
+        return Ok(false);
+    }
+    let ends = raw(
+        db,
+        launch,
+        "'turn.completed','turn.failed','turn.interrupted'",
+        Coordinate::Turn(turn),
+    )?;
+    Ok(ends.iter().any(|end| {
+        end.applied
+            && end.run.as_deref() == Some(launch_id)
+            && first.same_turn(end)
+            && first.id < end.id
+            && end.id < native.id
+            && first.seq < end.seq
+            && end.seq < native.seq
+    }))
+}
+
+fn native_carrier(
+    db: &Connection,
+    event: &Value,
+    run: &Run,
+    start: &Raw,
+    absorption: &Raw,
+    history: &[Raw],
+) -> Result<bool> {
+    let Some(execution) = history.iter().find(|row| {
+        row.id < absorption.id && row.seq < absorption.seq && native_execution(start, row)
+    }) else {
+        return Ok(false);
+    };
+    let Some(launch_id) = execution.run.as_deref() else {
+        return Ok(true);
+    };
+    // Submission projection can copy an earlier launch's run onto a later
+    // inputless execution. The native start and launch terminal resolve it.
+    let Some(launch) = Run::for_event(db, event, launch_id)?
+        .filter(|r| r.launch && r.invocation == run.invocation)
+    else {
+        return Ok(false);
+    };
+    let starts = raw(db, &launch, "'turn.started'", Coordinate::First)?;
+    let Some(first) = starts.first() else {
+        return Ok(false);
+    };
+    launch_ended_before(db, &launch, launch_id, first, start)
 }
 
 fn absorbed(
@@ -579,17 +672,7 @@ fn absorbed(
         "'turn.started','submission.executed','turn.completed','turn.failed','turn.interrupted'",
         Coordinate::Turn(turn),
     )?;
-    let start = history.iter().rev().find(|row| {
-        row.id < proof.id
-            && row.same_turn(proof)
-            && matches!(
-                row.kind.as_str(),
-                "turn.started" | "turn.completed" | "turn.failed" | "turn.interrupted"
-            )
-    });
-    let Some(start) =
-        start.filter(|row| row.kind == "turn.started" && row.applied && row.seq < proof.seq)
-    else {
+    let Some(start) = open_start(&history, proof) else {
         return Ok(Decoration::Incomplete);
     };
     if !proof.applied || proof.input() != Some(input) || proof.run.as_deref() != Some(run_id) {
@@ -607,7 +690,7 @@ fn absorbed(
             && run.origin_actor.as_deref() == Some("agent:lance")
             && run.key_class() == Some("hex64");
         return Ok(
-            if !may_require_relocation && native_carrier(start, proof, &history) {
+            if !may_require_relocation && native_carrier(db, event, run, start, proof, &history)? {
                 Decoration::Plain
             } else {
                 Decoration::Incomplete
@@ -778,7 +861,7 @@ fn classify(store: &hrc_store::Store, event: &Value) -> Result<Decoration> {
                     if milestone_count(db, event, run_id, &run, submission, "turn_started")? > 1 {
                         Decoration::Plain
                     } else {
-                        startup(store, event, run_id, &run, submission)?.into()
+                        startup(store, event, run_id, &run, submission)?
                     }
                 }
                 Some("handed_to_harness") if input == Some(submission) => {
