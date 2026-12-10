@@ -265,9 +265,10 @@ impl Cursor {
     }
 }
 
-// SQL narrows the bounded keyset scan without trusting denormalized identity.
-// The canonical parser and current lane-local work decide exact membership.
-// Materialize the task patterns once per page so each candidate only compares strings.
+// Keep the historical raw candidates, including keys exact_candidate rejects
+// after they consume a page slot. The first task marker has a range index.
+// Later markers can share its trailing colon, so search from one byte after
+// its start, restricted to the partial index of repeated-marker keys.
 fn candidate_keys(db: &Store, request: &OwnerRequest) -> anyhow::Result<Vec<Key>> {
     let selectors = serde_json::to_string(&request.selectors)?;
     let (after_scope, after_lane) = request
@@ -277,25 +278,54 @@ fn candidate_keys(db: &Store, request: &OwnerRequest) -> anyhow::Result<Vec<Key>
     let mut query = db.sqlite.prepare(
         "WITH task_patterns AS MATERIALIZED (
              SELECT ':project:' || json_extract(value, '$.projectId') ||
-                    ':task:' || json_extract(value, '$.taskId') || ':' AS needle
+                    ':task:' || json_extract(value, '$.taskId') AS prefix
              FROM json_each(?3, '$.tasks')
+         ), roles AS MATERIALIZED (
+             SELECT json_extract(value, '$.scopeRef') AS scope,
+                    json_extract(value, '$.laneRef') AS lane
+             FROM json_each(?3, '$.roleChildrenOf')
+         ), candidates AS (
+             SELECT c.scope_ref, c.lane_ref, c.active_host_session_id
+             FROM task_patterns t CROSS JOIN continuities c
+             WHERE substr(CAST(c.scope_ref || ':' AS BLOB),
+                          instr(CAST(c.scope_ref AS BLOB), CAST(':project:' AS BLOB)))
+                       >= CAST(t.prefix || ':' AS BLOB)
+               AND substr(CAST(c.scope_ref || ':' AS BLOB),
+                          instr(CAST(c.scope_ref AS BLOB), CAST(':project:' AS BLOB)))
+                       < CAST(t.prefix || ';' AS BLOB)
+             UNION
+             SELECT c.scope_ref, c.lane_ref, c.active_host_session_id
+             FROM task_patterns t
+             CROSS JOIN continuities c INDEXED BY idx_continuities_later_project
+             WHERE instr(substr(CAST(c.scope_ref AS BLOB),
+                                1 + instr(CAST(c.scope_ref AS BLOB), CAST(':project:' AS BLOB))),
+                         CAST(':project:' AS BLOB)) > 0
+               AND instr(substr(CAST(c.scope_ref || ':' AS BLOB),
+                                1 + instr(CAST(c.scope_ref AS BLOB), CAST(':project:' AS BLOB))),
+                         CAST(t.prefix || ':' AS BLOB)) > 0
+               AND (c.scope_ref, c.lane_ref) > (?1, ?2)
+             UNION
+             SELECT c.scope_ref, c.lane_ref, c.active_host_session_id
+             FROM roles r CROSS JOIN continuities c
+             WHERE c.scope_ref = r.scope
+               AND (r.lane IS NULL OR c.lane_ref IN (r.lane, substr(r.lane, 6))
+                    OR c.lane_ref GLOB 'lane:*')
+             UNION
+             SELECT c.scope_ref, c.lane_ref, c.active_host_session_id
+             FROM roles r CROSS JOIN continuities c
+             WHERE c.scope_ref >= r.scope || ':role:' AND c.scope_ref < r.scope || ':role;'
+               AND (r.lane IS NULL OR c.lane_ref IN (r.lane, substr(r.lane, 6))
+                    OR c.lane_ref GLOB 'lane:*')
+             UNION
+             SELECT c.scope_ref, c.lane_ref, c.active_host_session_id
+             FROM json_each(?3, '$.workstreamIds') w CROSS JOIN continuities c
+             WHERE CASE WHEN json_valid(c.seat_work_json)
+                        THEN json_extract(c.seat_work_json, '$.kind') END = 'workstream'
+               AND json_extract(c.seat_work_json, '$.workstreamId') = w.value
          )
-         SELECT c.scope_ref, c.lane_ref
-         FROM continuities c JOIN sessions s ON s.host_session_id = c.active_host_session_id
-         WHERE (c.scope_ref, c.lane_ref) > (?1, ?2) AND (
-             EXISTS (SELECT 1 FROM task_patterns t WHERE
-                 instr(c.scope_ref || ':', t.needle) > 0)
-             OR EXISTS (SELECT 1 FROM json_each(?3, '$.roleChildrenOf') r WHERE
-                 (c.scope_ref = json_extract(r.value, '$.scopeRef') OR
-                  c.scope_ref GLOB json_extract(r.value, '$.scopeRef') || ':role:*')
-                 AND (json_extract(r.value, '$.laneRef') IS NULL OR
-                      c.lane_ref IN (json_extract(r.value, '$.laneRef'),
-                                     substr(json_extract(r.value, '$.laneRef'), 6)) OR
-                      c.lane_ref GLOB 'lane:*'))
-             OR (json_extract(c.seat_work_json, '$.kind') = 'workstream' AND EXISTS (
-                 SELECT 1 FROM json_each(?3, '$.workstreamIds') w
-                 WHERE json_extract(c.seat_work_json, '$.workstreamId') = w.value))
-         )
+         SELECT c.scope_ref, c.lane_ref FROM candidates c
+         WHERE (c.scope_ref, c.lane_ref) > (?1, ?2)
+           AND EXISTS (SELECT 1 FROM sessions s WHERE s.host_session_id = c.active_host_session_id)
          ORDER BY c.scope_ref, c.lane_ref LIMIT ?4",
     )?;
     Ok(query

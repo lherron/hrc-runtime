@@ -367,3 +367,23 @@ pub(super) fn m0144_steer_admissions(db: &Connection) -> anyhow::Result<()> {
     )?;
     Ok(())
 }
+
+/// Index the raw candidates used by the native member-continuity page query.
+/// Byte offsets preserve substring matching across embedded NULs in old keys.
+pub(super) fn m0145_member_continuity_selectors(db: &Connection) -> anyhow::Result<()> {
+    db.execute_batch(
+        "CREATE INDEX idx_continuities_task_marker ON continuities (
+            substr(CAST(scope_ref || ':' AS BLOB),
+                   instr(CAST(scope_ref AS BLOB), CAST(':project:' AS BLOB)))
+         );
+         CREATE INDEX idx_continuities_later_project ON continuities (scope_ref, lane_ref)
+            WHERE instr(substr(CAST(scope_ref AS BLOB),
+                               1 + instr(CAST(scope_ref AS BLOB), CAST(':project:' AS BLOB))),
+                        CAST(':project:' AS BLOB)) > 0;
+         CREATE INDEX idx_continuities_workstream ON continuities (
+            json_extract(seat_work_json, '$.workstreamId'), scope_ref, lane_ref
+         ) WHERE CASE WHEN json_valid(seat_work_json)
+                      THEN json_extract(seat_work_json, '$.kind') END = 'workstream';",
+    )?;
+    Ok(())
+}

@@ -97,6 +97,11 @@ pub const FORWARD: &[Forward] = &[
         rebuild: false,
         apply: forward::m0144_steer_admissions,
     },
+    Forward {
+        id: "0145_member_continuity_selectors",
+        rebuild: false,
+        apply: forward::m0145_member_continuity_selectors,
+    },
 ];
 
 /// Who moved the store, recorded in the `store.migrated` row of an upgrade.
