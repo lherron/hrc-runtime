@@ -20,7 +20,9 @@ predicate: >
   op, and 0x03 JSON close with code and reason followed by connection close.
   The home's first frame is an opened control carrying node, runtimeId,
   generation, kind and mode. Close codes are consumer_closed, runtime_ended,
-  runtime_replaced, daemon_stopping and peer_lost.
+  runtime_replaced, daemon_stopping, peer_lost and no_screen. A screen stream
+  closes with no_screen when the current runtime remains live and its
+  supervisor reports no_child.
   PTY data is raw terminal bytes, beginning with the supervisor's replay
   prefix before live output. Consumer resize controls carry cols, rows,
   xpixel and ypixel. The home attaches using the existing supervisor hello,

@@ -116,6 +116,12 @@ impl Drop for Ops {
     }
 }
 
+pub(crate) fn no_child(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<super::rpc::ErrorReply>()
+        .is_some_and(|reply| reply.0["data"]["code"] == "no_child")
+}
+
 /// `hello` on the socket: the supervisor's pid and its child, or None when
 /// nothing answers there.
 pub async fn hello(socket: &Path) -> Option<Value> {

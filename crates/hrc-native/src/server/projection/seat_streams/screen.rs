@@ -80,7 +80,9 @@ pub(super) async fn relay(
                     code = &mut monitor => break code,
                     result = poll => match result {
                         Ok(snapshot) => snapshot,
-                        Err(_) => break close_code(server, scope, lane, rt).unwrap_or("runtime_ended"),
+                        Err(error) => break close_code(server, scope, lane, rt).unwrap_or(
+                            if hrcpty::no_child(&error) { "no_screen" } else { "runtime_ended" },
+                        ),
                     }
                 };
                 if previous.as_ref() != Some(&snapshot) {
