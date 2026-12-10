@@ -487,7 +487,7 @@ fn seat_handoff_prompt(value: &Value, prior_generation: i64, next_generation: i6
         title => format!(" ({title})"),
     };
     format!(
-        "Fresh context after self-restart (generation {prior_generation} → {next_generation}). Pending seat handoff {id}{title}, etag {etag}. Read it with `prae seat handoff get {id} --json`, absorb it, acknowledge it with `prae seat handoff acknowledge {id} --if-match {etag} --note 'Consumed; <retained context>'`, then continue the work it describes."
+        "Fresh context after self-restart (generation {prior_generation} → {next_generation}). Pending seat handoff {id}{title}, etag {etag}. Read it with `prae seat handoff get {id} --json`, absorb it, acknowledge it with `prae seat handoff acknowledge {id} --if-match {etag} -m 'Consumed; <retained context>'` (a prae that predates `-m` takes `--note` instead), then continue the work it describes."
     )
 }
 
@@ -619,7 +619,7 @@ mod tests {
         let prompt = seat_handoff_prompt(&handoff, 1, 2);
         assert_eq!(
             prompt,
-            "Fresh context after self-restart (generation 1 → 2). Pending seat handoff H-test (Resume), etag 3. Read it with `prae seat handoff get H-test --json`, absorb it, acknowledge it with `prae seat handoff acknowledge H-test --if-match 3 --note 'Consumed; <retained context>'`, then continue the work it describes."
+            "Fresh context after self-restart (generation 1 → 2). Pending seat handoff H-test (Resume), etag 3. Read it with `prae seat handoff get H-test --json`, absorb it, acknowledge it with `prae seat handoff acknowledge H-test --if-match 3 -m 'Consumed; <retained context>'` (a prae that predates `-m` takes `--note` instead), then continue the work it describes."
         );
         assert!(!prompt.contains("Retained context"));
         let untitled = json!({"id":"H-x", "etag":1, "title":"", "body":"b"});
