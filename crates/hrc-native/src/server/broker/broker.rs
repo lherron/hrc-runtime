@@ -460,14 +460,6 @@ async fn start_invocation(
     let mut params = json!({"startRequest":execution["dispatchRequest"]["startRequest"],"dispatchEnv":record["dispatch"]["dispatchEnv"],"lifecyclePolicy":record["dispatch"]["lifecyclePolicy"]});
     if let Some(lease) = allocation.get("lease") {
         params["runtime"] = json!({"terminalSurface":lease});
-        // Codex hrcpty uses this surface for both passive screen capture and
-        // operator attach. Request its viewer on every permitted birth.
-        if lease["kind"] == "hrcpty"
-            && record["admission"]["plan"]["selection"]["harness"] == "codex-hrcpty"
-            && record["intent"]["presentation"]["operator"] != "none"
-        {
-            params["runtime"]["terminalSurfaceRequired"] = true.into();
-        }
     }
     // resolveViewerPaneDispatch: a viewer pane hard-requires its lease, and the
     // renderer reads the SAME observer socket the broker launch carries.
