@@ -22,7 +22,9 @@ predicate: >
   generation, kind and mode. Close codes are consumer_closed, runtime_ended,
   runtime_replaced, daemon_stopping, peer_lost and no_screen. A screen stream
   closes with no_screen when the current runtime remains live and its
-  supervisor reports no_child.
+  supervisor reports no_child outside legacy viewer recovery, or its screen
+  remains pending when the bounded legacy recovery expires. Owner lifecycle
+  close codes take precedence.
   PTY data is raw terminal bytes, beginning with the supervisor's replay
   prefix before live output. Consumer resize controls carry cols, rows,
   xpixel and ypixel. The home attaches using the existing supervisor hello,
@@ -33,12 +35,24 @@ predicate: >
   including for supervisors predating the daemon deployment. Socket and TCP
   backpressure reach the supervisor's existing bounded client queue, which
   drops a stalled PTY consumer.
-  Screen streams call existing capture every 500 ms without attaching, and
-  only while a screen stream is open. Each data frame is one JSON snapshot
-  with text, cursor x/y/visible, cols, rows
-  and screen. The first snapshot is current; subsequent snapshots are sent
-  only on change, at most two per second. Screen consumers send only close;
-  screen observation changes neither terminal size nor attached-client count.
+  Screen streams call existing capture every 500 ms and only while a screen
+  stream is open. Each data frame is one JSON snapshot with text, cursor
+  x/y/visible, cols, rows and screen. The first snapshot is current. Subsequent
+  snapshots are sent only on change, at most two per second. Screen consumers
+  send only close and have no terminal write authority. Ordinary screen
+  observation leaves terminal size and attached-client count unchanged.
+  For an already-running Codex hrcpty runtime with operator presentation
+  permitted at the legacy backfill, the home may recover a pending viewer
+  on screen open through a separate local supervisor writer. Structured
+  no_child, a blank capture and a capture containing only the stock
+  first-turn placeholder are pending and eligible on a later open.
+  HRC serializes recovery per runtime, rechecks that the runtime is current,
+  starts only when supervisor status shows no writer, and attaches at the
+  current grid with zero terminal input or explicit resize. HRC releases the
+  writer when the screen renders, the bounded hold ends, or supervisor status
+  first shows another writer. The internal writer counts as an attached client
+  for that hold. A direct operator who races the attach may briefly see the
+  previous grid during the hold. The exception applies to legacy backfill only.
   HRC owns home discovery and peer credentials. A foreign open uses existing
   locate and GET /v1/federation/stream on the home's peer listener with the
   same query and upgrade. The home authenticates the peer bearer token and
@@ -79,11 +93,19 @@ authority: >
   second in rev 1c. Rev 1b clarifies the kernel's pass-through role; rev 1d
   makes capture cessation after stream close explicit in G5. These retain
   the approved ownership, authority and wire boundaries; no new ruling.
+  T-16248's revised legacy viewer recovery (EN-84309) amends the screen
+  observation predicate under the HRC owner's bounded old-grid exception
+  (EN-84307).
 source:
   - wrkq:T-13420
   - wrkc:EN-52376
   - wrkc:EN-52380
   - wrkc:EN-52396
+  - wrkq:T-16248
+  - wrkc:EN-84292
+  - wrkc:EN-84302
+  - wrkc:EN-84307
+  - wrkc:EN-84309
   - architecture/records/invariants/hrc-runtime.hrcpty-seat-supervision.yaml
   - architecture/records/invariants/hrc-runtime.federated-session-read.yaml
   - architecture/contracts/praesidium-surface.yaml
@@ -151,6 +173,13 @@ design_review: >
   one opened record and one closed record with its capture count; polls do
   not emit logs. Supervisor status exposes no ops-connection count. These isolated runs
   make no fleet or installed acceptance claim.
+  On 2026-12-10, Daedalus verified the T-16248 revision against the existing
+  supervisor's writer IDs, size arbitration and detach recomputation, and
+  the stock Codex wrapper's first-turn launch gate. The requester’s
+  live/legacy-render-detach.txt records rendered text after detach on
+  foundry@loggia:primary with the same wrapper PID and runtime generation.
+  That probe covers legacy detach. The review makes no installed backfill
+  acceptance claim.
 reopen_when: >
   Seat selector or runtime-binding semantics, frame or upgrade format, stream
   kind meaning, read-only authority, replay ordering, backpressure, supervisor
