@@ -530,6 +530,26 @@ fn absorption_index<'a>(rows: &'a [Raw], input: &str) -> Option<(i64, &'a Raw)> 
     None
 }
 
+fn native_carrier(start: &Raw, absorption: &Raw, history: &[Raw]) -> bool {
+    let provenance = &start.envelope["provenance"];
+    start.input().is_none()
+        && start.payload["source"] == "hook-observed"
+        && provenance["rawRecordId"].as_str().is_some()
+        && history.iter().any(|row| {
+            row.kind == "submission.executed"
+                && row.applied
+                && row.run.is_none()
+                && row.input().is_none()
+                && row.submission().is_some()
+                && start.id < row.id
+                && row.id < absorption.id
+                && start.seq < row.seq
+                && row.seq < absorption.seq
+                && row.same_turn(start)
+                && row.envelope["provenance"] == *provenance
+        })
+}
+
 fn absorbed(
     db: &Connection,
     event: &Value,
@@ -572,9 +592,31 @@ fn absorbed(
     else {
         return Ok(Decoration::Incomplete);
     };
-    let Some(carrier) = start.run.as_deref().filter(|carrier| *carrier != run_id) else {
+    if !proof.applied || proof.input() != Some(input) || proof.run.as_deref() != Some(run_id) {
+        return Ok(Decoration::Incomplete);
+    }
+    let Some(source) =
+        first_prompt(db, event, run_id)?.filter(|source| text_prompt(&source["payload"]))
+    else {
         return Ok(Decoration::Incomplete);
     };
+    let Some(carrier) = start.run.as_deref() else {
+        // Ordinary prompts already render at admission. Preserve the gap for
+        // Lance's managed thoughts, which may require a run-backed relocation.
+        let may_require_relocation = run.origin_kind.as_deref() == Some("human")
+            && run.origin_actor.as_deref() == Some("agent:lance")
+            && run.key_class() == Some("hex64");
+        return Ok(
+            if !may_require_relocation && native_carrier(start, proof, &history) {
+                Decoration::Plain
+            } else {
+                Decoration::Incomplete
+            },
+        );
+    };
+    if carrier == run_id {
+        return Ok(Decoration::Incomplete);
+    }
     let Some(owner) =
         Run::for_event(db, event, carrier)?.filter(|owner| owner.invocation == run.invocation)
     else {
@@ -594,18 +636,9 @@ fn absorbed(
     } else {
         start.input().is_some() && start.input() == owner.input.as_deref()
     };
-    if !owned
-        || !proof.applied
-        || proof.input() != Some(input)
-        || proof.run.as_deref() != Some(run_id)
-    {
+    if !owned {
         return Ok(Decoration::Incomplete);
     }
-    let Some(source) =
-        first_prompt(db, event, run_id)?.filter(|source| text_prompt(&source["payload"]))
-    else {
-        return Ok(Decoration::Incomplete);
-    };
     Ok(Decoration::Sidecar(execution_sidecar(
         "absorbed", run_id, run, input, carrier, source, proof,
     )))

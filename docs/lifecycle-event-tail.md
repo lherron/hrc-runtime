@@ -173,6 +173,12 @@ Ordinary mobile input and image prompt rows retain their current display and
 citation. The raw routes and readers that omit the view keep their existing
 contract.
 
+An ordinary managed prompt absorbed into a native Claude turn without an HRC
+carrier run keeps its admission presentation when the applied broker start and
+execution prove the native carrier. Its handoff milestone has no sidecar.
+Missing carrier proof or a managed thought that may need relocation still
+reports partial coverage.
+
 The input view maps one bounded WAL snapshot per read. Absorption uses the
 first existing handoff milestone at which the exact raw absorption must have
 been committed. Its ordinal is the input's count of potential raw milestone
