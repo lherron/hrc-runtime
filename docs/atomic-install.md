@@ -134,9 +134,11 @@ release.
 - Old releases are not retained (T-10024). After the cutover, install deletes
   every `release-*` directory except the new current one and the one the
   running daemon reports in `hrc server status`, plus every release held by a
-  live process (cwd, open manifest/binary, or argv). Both install and startup
-  pruning use the generic live-holder probe; unavailable evidence prevents
-  pruning. The embedded kernel shares rusthrc's lifetime and release.
+  live process (cwd, open manifest/binary, or argv), found by the generic
+  live-holder probe; unavailable evidence prevents pruning. Only install
+  prunes: the native daemon has no startup release prune, so when
+  `hrc server status` gives no answer the old releases stay until the next
+  install. The embedded kernel shares rusthrc's lifetime and release.
   Rollback is a reinstall of a known-good commit.
 - Rust staging builds `rusthrc` and `hrc-pty` through `scripts/lib/native-release.ts`.
   The historical T-12019 separate-kernel bootstrap gate retired with T-12141:

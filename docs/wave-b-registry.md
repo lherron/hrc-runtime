@@ -1,6 +1,6 @@
 # Verdaccio single-authority contract
 
-Status: current as of 2026-09-26. This document supersedes every prior Wave B
+Status: current as of 2026-12-11. This document supersedes every prior Wave B
 assumption about node-local Verdaccio stores, cross-store mirroring, or max3 as
 a registry authority.
 
@@ -14,8 +14,8 @@ http://mini:4873/
 ```
 
 Mini hosts the only Verdaccio service and writable package store. The service
-is operationally owned by `svc`. Every consumer and publisher on `svc` and
-`max3` uses the canonical mini endpoint; no independent registry is an
+is operationally owned by `svc`. Every consumer and publisher on `svc`,
+`max3` and `delta` uses the canonical mini endpoint; no independent registry is an
 authorized source or publish target.
 
 Physical co-hosting does not change logical-node identity. Never infer HRC node
@@ -66,9 +66,9 @@ just publish
 For HRC, `just install` selects a local atomic release and does not write the
 registry. Only max3's `just publish` may advance the canonical HRC `latest`
 tuple; its selected release must be pushed and contained by `origin/main`.
-Linked worktrees retain their isolated `worktree` channel. svc and hrcdev
-deployment lanes consume explicit HRC targets and do not publish the shared
-tuple.
+Linked worktrees retain their isolated `worktree` channel. The svc, hrcdev
+and delta deployment lanes (`just _deploy-node … no-publish`) consume explicit
+HRC targets and do not publish the shared tuple.
 
 ## Publish containment: hrcdev
 
@@ -133,7 +133,7 @@ it, and confirm health with the checks below afterwards.
 
 ## Verification
 
-Verify the canonical endpoint from `svc` and `max3`:
+Verify the canonical endpoint from `svc`, `max3` and `delta`:
 
 ```bash
 curl -fsS http://mini:4873/-/ping

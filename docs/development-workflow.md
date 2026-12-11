@@ -10,12 +10,16 @@ when each rule is broken: [rule-enforcers.md](rule-enforcers.md). Day-to-day com
 ## Validation scope
 
 - Standalone HTML specs go in `docs/html/` (`just serve-docs`).
-- `.hookignore` (gitignore syntax) lists the paths that cannot change what code
-  validation proves — `docs/`, `architecture/`, and prose extensions. A change
-  confined to them skips the lefthook code suites; anything else pays. The list
-  is an explicit allowance, so a new top-level directory is code until someone
-  adds it. `architecture-records` runs unconditionally because it is the only
-  gate that grades `architecture/`.
+- `.hookignore` (gitignore syntax) lists the paths that cannot change what the
+  Bun code suites prove — `docs/`, `architecture/`, `/diagrams/` and prose
+  extensions, plus `/crates/` (TypeScript under it excepted), `/conformance/`
+  and `/contract/`, which the cargo leg grades instead. A change confined to them
+  skips the pre-commit Bun suites; anything else pays. The list is an explicit
+  allowance, so a new top-level directory is code until someone adds it.
+  `.hookignore-cargo` is the inverse allowance for the cargo leg, which runs in
+  `just verify` and in post-push verify on mini, not in a local hook. `architecture-records`
+  runs unconditionally in pre-commit and pre-push because it is the only gate
+  that grades `architecture/`.
 - A spec change that moves a boundary must amend EVERY active record that states
   it. Grep `architecture/records/` for the old premise before submitting to
   Daedalus: the aspd route boundary lived in two invariants
@@ -111,8 +115,8 @@ extends both automatically (T-07695).
 ## Repo Boundaries
 
 Enforced by `bun run check:boundaries`: HRC source **must not** import `acp-*`,
-`gateway-discord`, `gateway-ios`, `coordination-substrate`, `wrkq-lib`, or
-`wlearn`; it may import ASP packages by name (resolved via Verdaccio at install).
+`gateway-discord`, `gateway-ios`, `hrc-injector-core`, `hrc-mail-injector`,
+`coordination-substrate`, `wrkq-lib`, or `wlearn`; it may import ASP packages by name (resolved via Verdaccio at install).
 
 HRC source reaching an ACP-owned package — or either repo's tests asserting the
 other's behavior — is a split violation: the assertion belongs in the other repo,
