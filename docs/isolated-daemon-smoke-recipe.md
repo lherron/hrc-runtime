@@ -42,19 +42,36 @@ Keep the runtime IDs created by the probe. Run probe commands with the same expo
 
 ### Driving viewers and attach in isolation
 
-- `hrc attach <scope>` resolves the scope's project root; an isolated pilot
-  project has no wrkq registration, so run it with
-  `ASP_PROJECT_ROOT_OVERRIDE=<project root>`. `hrc attach <rt-id>` prints the
-  attach descriptor JSON instead of attaching.
+- `hrc attach <scope>` asks the daemon to resolve the scope's project root. The
+  client sends no override, so `ASP_PROJECT_ROOT_OVERRIDE` on the `hrc attach`
+  command does nothing. An unregistered pilot project fails with `project root
+  unknown`. Register it in the isolated store (`wrkq mkdir /<project> --kind project`,
+  then `wrkq set /<project> --root <canonical checkout>`, with `WRKQ_DB` naming
+  that store), or start the daemon with `ASP_PROJECT_ROOT_OVERRIDE=<project root>`.
+- `hrc attach <rt-id>` prints the attach descriptor JSON instead of attaching. Its
+  `transport` says which host the seat uses.
+
+`claude-hrcpty` and `codex-hrcpty` seats run under an `hrc-pty serve` supervisor
+and have no tmux server:
+
+- The socket is `run/bipc/<hash>/hrcpty.sock`; the log is `run/logs/hrcpty/<rt-id>.log`.
+- There is no detach key: the client passes every byte to the seat. Detach by
+  sending SIGTERM to the `hrc-pty attach --socket <socket>` process.
+- To prove which releases a seat runs, use `ps` on the descriptor's
+  `supervisorPid` and on its `libexec/harness-broker run` child.
+
+Seats with `terminalHost: tmux` (the `claude` and `codex` harnesses, for example)
+use a leased tmux server:
+
 - Tmux prefix chords sent through `ghostmux send-keys` do not register as a
   prefix. Detach a client with `tmux -S <btmux sock> detach-client -t <client tty>`
   (`list-clients -F '#{client_tty}'`).
 - When enumerating broker tmux servers, glob `run/btmux/*-rt-*.sock` and bound
-  each call with `timeout`. The same directory holds
+  each call with `timeout`. The same directory can hold
   `codex-app-server-renderer-control.*.sock`, which is not a tmux server; `tmux -S`
   against it hangs.
-- A worker's renderer is a separate pane process; prove which release it came
-  from with `ps` on the `:tui` pane pid (`libexec/harness-broker renderer`).
+- A Codex viewer is a separate pane process; prove which release it came
+  from with `ps` on the `:tui` pane pid (`libexec/harness-broker codex-tui-wrapper`).
 
 ## Tear down
 
@@ -64,4 +81,4 @@ Before stopping the foreground server, terminate every probe runtime you spawned
 hrc runtime terminate <runtimeId>
 ```
 
-Then stop `server serve` with `Ctrl-C` and remove the isolated runtime/state directories when safe. Disclose any runtime, process, socket, database, or directory debris in the handoff or validation evidence.
+Then stop `server serve` with `Ctrl-C` and remove the isolated runtime/state directories when safe. A birth under `hv` also writes `<project>_<agent>` directories outside the scratch root, in the shared `var/spaces-repo/codex-homes` and the agent's `var/state/projects`; remove the ones your probe created. Disclose any runtime, process, socket, database, or directory debris in the handoff or validation evidence.

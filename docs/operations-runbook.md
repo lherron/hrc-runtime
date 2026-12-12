@@ -235,9 +235,9 @@ the installed release with fresh runtime/state roots and a clean supervisor
 shell; never start another daemon directly from an atomic installed release.
 Never copy the live multi-GB store to seed a probe. Keep non-production daemons
 viewer-free. Clean up every runtime, process, socket, and scratch root you
-create and disclose any remaining debris. The historical Bun smoke recipe
-[isolated-daemon-smoke-recipe.md](https://github.com/lherron/hrc-runtime/blob/main/docs/isolated-daemon-smoke-recipe.md) must not be
-counted as proof of native-owner behavior.
+create and disclose any remaining debris. The
+[isolated daemon smoke recipe](https://github.com/lherron/hrc-runtime/blob/main/docs/isolated-daemon-smoke-recipe.md)
+has the launchers, attach notes and teardown.
 
 The native foreground path retains the harness guard against
 `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, and `CODEX_SANDBOX` inheritance
