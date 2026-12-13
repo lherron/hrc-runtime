@@ -160,6 +160,9 @@ fn latest_per_session_query(query: &HashMap<String, String>) -> Result<(String, 
 
 const SCOPE_PREDICATE: &str = "scope_ref = ?";
 const SCOPE_PIN: &str = " INDEXED BY idx_hrc_events_scope_ref_seq";
+const HOST_PREDICATE: &str = "host_session_id = ?";
+const GENERATION_PREDICATE: &str = "generation = ?";
+const GENERATION_PIN: &str = " INDEXED BY idx_hrc_events_host_session_generation_seq";
 
 /// Table source for a filtered ledger read. With no sqlite_stat1 the planner
 /// serves `scope_ref=? AND generation=?` from idx_hrc_events_generation_seq and
@@ -168,8 +171,18 @@ const SCOPE_PIN: &str = " INDEXED BY idx_hrc_events_scope_ref_seq";
 /// hrc_seq bounds, so pin it whenever scope_ref is a predicate, and only then:
 /// without one the index cannot order by hrc_seq. Keyed on the emitted
 /// predicate so a blank scopeRef never pins.
+///
+/// An exact generation (host_session_id and generation both given) pins
+/// (host_session_id, generation, hrc_seq) instead. The scope index cannot stop
+/// early when the generation has fewer rows than LIMIT: it visits every row of
+/// the seat's history to test host and generation, over a second cold on a
+/// 21k-event seat (T-16448). The generation index holds exactly those rows,
+/// with the same hrc_seq bounds and order.
 fn events_source(predicates: &[String]) -> String {
-    let pin = if predicates.iter().any(|p| p == SCOPE_PREDICATE) {
+    let has = |wanted: &str| predicates.iter().any(|p| p == wanted);
+    let pin = if has(HOST_PREDICATE) && has(GENERATION_PREDICATE) {
+        GENERATION_PIN
+    } else if has(SCOPE_PREDICATE) {
         SCOPE_PIN
     } else {
         ""
@@ -324,8 +337,36 @@ mod scope_pin {
     }
 
     fn unpinned(sql: &str) -> String {
-        assert!(sql.contains(SCOPE_PIN), "expected a pinned query: {sql}");
-        sql.replace(SCOPE_PIN, "")
+        assert!(
+            sql.contains(SCOPE_PIN) || sql.contains(GENERATION_PIN),
+            "expected a pinned query: {sql}"
+        );
+        sql.replace(SCOPE_PIN, "").replace(GENERATION_PIN, "")
+    }
+
+    /// The /v1/events/tail shape for one exact generation (T-16448).
+    fn generation_tail() -> HashMap<String, String> {
+        q(&[
+            ("hostSessionId", "hsid-0"),
+            ("scopeRef", SCOPE),
+            ("laneRef", "main"),
+            ("generation", "1"),
+        ])
+    }
+
+    #[test]
+    fn exact_generation_tail_plans_on_generation_index_without_sort() {
+        let (_s, db) = seeded();
+        for descending in [false, true] {
+            let (sql, values) =
+                event_query(&generation_tail(), 0, Some(1_000), Some(500), descending).unwrap();
+            let pinned = plan(&db, &sql, &values);
+            assert!(
+                pinned.contains("USING INDEX idx_hrc_events_host_session_generation_seq (host_session_id=? AND generation=? AND hrc_seq>? AND hrc_seq<?)"),
+                "desc={descending}: {pinned}"
+            );
+            assert!(!pinned.contains("TEMP B-TREE"), "{pinned}");
+        }
     }
 
     /// The three slow shapes from the task body, plus a scope-only control.
@@ -374,6 +415,7 @@ mod scope_pin {
         let (_s, db) = seeded();
         let mut shapes = slow_shapes();
         shapes.push(q(&[("scopeRef", SCOPE)]));
+        shapes.push(generation_tail());
         for query in shapes {
             for descending in [false, true] {
                 for (from, before, limit) in [
