@@ -206,5 +206,16 @@ switch ($Action) {
         if (!$command) { 'missing' }
         elseif ($command.Source -eq $cli -and (Get-Content $cli -Raw).Trim() -ceq $shim) { 'rusthrc' }
         else { 'foreign' }
+        $kernel = "$Namespace\bin\praesidium-kernel.exe"
+        if (!(Test-Path $kernel)) { 'absent'; return }
+        $reading = & $kernel status --json 2>$null
+        if ($LASTEXITCODE -eq 3) { 'down'; return }
+        if ($LASTEXITCODE) { "probe-error:$LASTEXITCODE"; return }
+        $reading = $reading | ConvertFrom-Json
+        $running = $reading.running.sourceCommit ?? $reading.sourceCommit
+        if ($reading.serving -eq $false) { 'down' }
+        elseif ($reading.supervisor.state -eq 'UNSUPERVISED') { 'UNSUPERVISED' }
+        elseif (!$running) { 'unknown' }
+        else { "$($running.Substring(0,8)) $($reading.runningEqualsInstalled ? 'running==installed' : 'STALE PROCESS')" }
     }
 }

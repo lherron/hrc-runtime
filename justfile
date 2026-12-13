@@ -564,7 +564,11 @@ fleet-status:
       zsh -lic "bun --version 2>/dev/null | head -1; codex --version 2>/dev/null | head -1; claude --version 2>/dev/null | head -1" 2>/dev/null'
     tools() {
       local label="$1" target="$2" out
-      out="$(run_on_node "$label" "$target" "$tool_probe" 2>/dev/null)"
+      if [[ "$label" == alphawin ]]; then
+        out="$(ssh -n -o BatchMode=yes -o ConnectTimeout=8 "$target" 'bun --version; codex --version; claude --version' 2>/dev/null | tr -d '\r')"
+      else
+        out="$(run_on_node "$label" "$target" "$tool_probe" 2>/dev/null)"
+      fi
       if [[ -z "$out" ]]; then
         printf '%-8s %s\n' "$label" 'unreachable'
         return
@@ -588,6 +592,7 @@ fleet-status:
     tools svc 'mini'
     tools hrcdev 'hrcdev'
     tools delta 'delta'
+    tools alphawin 'alphawin'
 
     # Bun install layout (T-08855). The fleet runs one bun: ~/.bun/bin/{bun,bunx},
     # first on the login PATH (what `zsh -lc` seats resolve), with no other copy
