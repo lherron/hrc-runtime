@@ -20,7 +20,7 @@ use windows_sys::Win32::System::{
 
 mod explorer;
 
-const USAGE: &str = "hrc-keeper run|ensure --name NAME [--root DIR] [--grace-seconds 30] [--stdout PATH] [--stderr PATH] [--door-only] -- ABSOLUTE.exe [ARGS...]
+const USAGE: &str = "hrc-keeper run|ensure --name NAME [--root DIR] [--env-file PATH] [--grace-seconds 30] [--stdout PATH] [--stderr PATH] [--door-only] -- ABSOLUTE.exe [ARGS...]
 hrc-keeper status|stop|start|restart|exit --name NAME [--root DIR]";
 
 struct Config {
@@ -30,6 +30,7 @@ struct Config {
     log: PathBuf,
     stdout: Option<PathBuf>,
     stderr: Option<PathBuf>,
+    env_file: Option<PathBuf>,
     grace: Duration,
     door: bool,
     command: Vec<String>,
@@ -59,6 +60,7 @@ pub fn run() -> Result<()> {
     let mut root = home.join("praesidium").join("var");
     let mut name = String::new();
     let (mut stdout, mut stderr) = (None, None);
+    let mut env_file = None;
     let mut grace = 30;
     let mut door = false;
     // The registration scripts pass the scheduled arguments verbatim to
@@ -69,6 +71,11 @@ pub fn run() -> Result<()> {
         match flag.as_str() {
             "--name" => name = value()?,
             "--root" => root = value()?.into(),
+            "--env-file" if options => {
+                let path = PathBuf::from(value()?);
+                ensure!(path.is_absolute(), "env file must be absolute");
+                env_file = Some(path);
+            }
             "--stdout" if options => stdout = Some(PathBuf::from(value()?)),
             "--stderr" if options => stderr = Some(PathBuf::from(value()?)),
             "--grace-seconds" if options => grace = value()?.parse()?,
@@ -134,6 +141,7 @@ pub fn run() -> Result<()> {
         socket,
         stdout,
         stderr,
+        env_file,
         grace: Duration::from_secs(grace),
         door,
         command,
@@ -180,6 +188,9 @@ impl Config {
         };
         cmd.stdout(output(&self.stdout)?)
             .stderr(output(&self.stderr)?);
+        if let Some(path) = &self.env_file {
+            apply_environment(&mut cmd, path)?;
+        }
         let grant = self.door.then(|| uuid::Uuid::new_v4().to_string());
         if let Some(key) = &grant {
             cmd.env("HRC_KEEPER_SOCKET", &self.socket)
@@ -193,6 +204,33 @@ impl Config {
             since: Instant::now(),
         })
     }
+}
+
+// Read on each launch. Diagnostics go into the keeper log, so never
+// include a line, key or value, even when parsing fails.
+fn apply_environment(cmd: &mut Command, path: &Path) -> Result<()> {
+    let file = File::open(path).context("cannot open service env file")?;
+    for (index, line) in BufReader::new(file).lines().enumerate() {
+        let invalid = || anyhow::anyhow!("invalid service env file at line {}", index + 1);
+        let line = line.map_err(|_| invalid())?;
+        let line = line.trim_start_matches('\u{feff}').trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line.split_once('=').ok_or_else(invalid)?;
+        if key.is_empty()
+            || key.bytes().enumerate().any(|(i, b)| {
+                !(b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+            })
+            || key.eq_ignore_ascii_case("HRC_KEEPER_SOCKET")
+            || key.eq_ignore_ascii_case("HRC_KEEPER_GRANT")
+            || value.contains('\0')
+        {
+            return Err(invalid());
+        }
+        cmd.env(key, value);
+    }
+    Ok(())
 }
 
 struct Service {

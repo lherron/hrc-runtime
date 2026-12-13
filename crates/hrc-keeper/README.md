@@ -9,7 +9,7 @@ for example `& $keeper status --name hrc | Out-String`. Check
 `$LASTEXITCODE` before consuming the JSON.
 
 ```text
-hrc-keeper.exe run|ensure --name NAME [--root DIR] [--grace-seconds N] [--stdout PATH] [--stderr PATH] [--door-only] -- ABSOLUTE.exe [ARGS...]
+hrc-keeper.exe run|ensure --name NAME [--root DIR] [--env-file PATH] [--grace-seconds N] [--stdout PATH] [--stderr PATH] [--door-only] -- ABSOLUTE.exe [ARGS...]
 hrc-keeper.exe status|stop|start|restart|exit --name NAME [--root DIR]
 hrc-keeper.exe --help
 ```
@@ -25,6 +25,16 @@ and 30 seconds (the default) for the kernel. After grace the keeper kills
 only its direct child. Supply absolute stdout and stderr paths to append on
 each launch. Omitted streams go to the null device. Keeper events go to
 `DIR\logs\hrc-runtime\keeper-NAME.log`.
+
+Pass `--env-file "C:\absolute\owner.env"` in `-KeeperOptions` to override
+inherited variables for the service. The keeper rereads this UTF-8 file
+before every launch. Use one `KEY=VALUE` per line with ASCII identifiers,
+blank lines and whole-line `#` comments. Everything after the first equals
+sign is literal, including spaces, quotes and further equals signs.
+Use unquoted values for compatibility with systemd. Missing or invalid files
+cause launch backoff. Diagnostics identify malformed lines by number.
+`HRC_KEEPER_SOCKET` and `HRC_KEEPER_GRANT` are reserved in any case.
+Only the path appears in the scheduled action. Keep the file private.
 
 Control commands require a running keeper. Success prints JSON. Failure
 writes stderr and exits nonzero. A successful change acknowledges the
