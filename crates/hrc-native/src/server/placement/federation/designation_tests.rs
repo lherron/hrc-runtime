@@ -22,12 +22,11 @@ for line in sys.stdin:
     print(json.dumps(reply), flush=True)
 "#;
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// A listener on a free port, held from here on so nothing else can take it.
+async fn listen() -> (tokio::net::TcpListener, u16) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
 }
 
 fn url(port: u16) -> String {
@@ -128,31 +127,28 @@ fn sender(name: &str) -> String {
 // counted; observation overrides a binding; max3 refuses svc's reply.
 #[tokio::test]
 async fn unbound_sender_is_designated_to_the_one_node_running_it() -> anyhow::Result<()> {
-    let (registry, svc_peer, max3_peer, hrcdev_peer, ghost_peer) = (
-        free_port(),
-        free_port(),
-        free_port(),
-        free_port(),
-        free_port(),
-    );
-    // svc hosts the registry; ghost is configured but never listens.
+    let (registry_listener, registry) = listen().await;
+    let (max3_listener, max3_peer) = listen().await;
+    let (hrcdev_listener, hrcdev_peer) = listen().await;
+    // svc hosts the registry; ghost is configured but never listens, and
+    // no case calls svc's peer listener: both get port 1, which refuses.
     let (_s, svc) = node(
         "svc",
         vec![
             peer("max3", max3_peer),
             peer("hrcdev", hrcdev_peer),
-            peer("ghost", ghost_peer),
+            peer("ghost", 1),
         ],
         &[],
         Some(registry),
     )?;
-    let (_m, max3) = node("max3", vec![peer("svc", svc_peer)], &["svc"], None)?;
-    let (_h, hrcdev) = node("hrcdev", vec![peer("svc", svc_peer)], &["svc"], None)?;
-    let (_g, ghost) = node("ghost", vec![peer("svc", svc_peer)], &["svc"], None)?;
+    let (_m, max3) = node("max3", vec![peer("svc", 1)], &["svc"], None)?;
+    let (_h, hrcdev) = node("hrcdev", vec![peer("svc", 1)], &["svc"], None)?;
+    let (_g, ghost) = node("ghost", vec![peer("svc", 1)], &["svc"], None)?;
     // svc calls each peer with "to-<peer>", which that peer accepts.
-    super::registry_listener::start(svc.clone(), &url(registry)).await?;
-    super::peer_listener::start(max3.clone(), &url(max3_peer)).await?;
-    super::peer_listener::start(hrcdev.clone(), &url(hrcdev_peer)).await?;
+    super::registry_listener::serve(svc.clone(), registry_listener);
+    super::peer_listener::serve(max3.clone(), max3_listener);
+    super::peer_listener::serve(hrcdev.clone(), hrcdev_listener);
 
     runtime(&max3, &sender("on-max3"), "rt-a", "ready")?;
     runtime(&max3, &sender("on-two"), "rt-b1", "ready")?;
@@ -259,9 +255,9 @@ async fn unbound_sender_is_designated_to_the_one_node_running_it() -> anyhow::Re
 // node's view, or reports runtimes of a different scope.
 #[tokio::test]
 async fn observed_runtimes_route_reads_the_local_store_only() -> anyhow::Result<()> {
-    let port = free_port();
+    let (listener, port) = listen().await;
     let (_m, max3) = node("max3", vec![], &["svc"], None)?;
-    super::peer_listener::start(max3.clone(), &url(port)).await?;
+    super::peer_listener::serve(max3.clone(), listener);
     runtime(&max3, &sender("x"), "rt-x", "ready")?;
     runtime(&max3, &sender("y"), "rt-y", "busy")?;
     let call = |token: &str, body: Value| {

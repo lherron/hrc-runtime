@@ -60,9 +60,13 @@ pub async fn start(server: Shared, bind: &str) -> Result<()> {
         "server.start.binding_registry_listener",
         json!({"endpoint":bind}),
     );
+    serve(server, listener);
+    Ok(())
+}
+
+pub(super) fn serve(server: Shared, listener: tokio::net::TcpListener) {
     let app = Router::new().fallback(handle).with_state(server.clone());
     super::serve_listener(&server, "registry", listener, app);
-    Ok(())
 }
 
 /// registry-endpoint.ts `authenticate`: every configured token is compared.
