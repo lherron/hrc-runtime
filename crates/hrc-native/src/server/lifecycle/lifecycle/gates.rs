@@ -77,6 +77,7 @@ pub async fn check(
         server.lifecycle.admission.close(&json!({"operationId":operation,"requestedBy":grant["requestedBy"],"requestedRunId":request.requested_run_id,"reason":request.reason})).await?;
         wait(server, request, true, request.drain_timeout_ms).await?;
         let remaining = in_flight(server, request, true)?;
+        notify_keeper(server, request, grant).await?;
         reopen.keep_closed();
         return Ok(vec![
             format!("turn admission closed ({operation})"),
@@ -132,4 +133,29 @@ pub async fn check(
         message,
         Some(json!({"refusalCode":code,"inFlight":rows})),
     ))
+}
+
+pub(super) async fn notify_keeper(
+    server: &Server,
+    request: &Request,
+    grant: &Value,
+) -> Result<(), ApiError> {
+    if !crate::keeper::managed() {
+        return Ok(());
+    }
+    // The keeper closes stdin before writing its acknowledgement. Let the
+    // EOF path observe the admitted grant only after we have that reply.
+    let _ack = crate::keeper::ACK.lock().await;
+    crate::keeper::notify(&request.action)
+        .await
+        .map_err(|code| {
+            super::authority::error(
+                &request.action,
+                server.federation.node_id(),
+                code,
+                format!("keeper did not acknowledge {}", request.action),
+            )
+        })?;
+    *server.lifecycle.pending_grant.lock().unwrap() = Some(grant.clone());
+    Ok(())
 }

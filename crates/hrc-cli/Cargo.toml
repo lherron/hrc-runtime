@@ -5,17 +5,22 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+hrc-platform-tokio = { path = "../hrc-platform-tokio" }
 hrc-platform = { path = "../hrc-platform" }
 hrc-common = { path = "../hrc-common" }
 serde.workspace = true
 serde_json.workspace = true
 reqwest.workspace = true
-libc.workspace = true
 hrc-store = { path = "../hrc-store" }
 chrono.workspace = true
 uuid.workspace = true
 regex.workspace = true
 tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+hyper.workspace = true
+hyper-util.workspace = true
+url.workspace = true
 
 [lints]
 workspace = true

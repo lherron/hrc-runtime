@@ -6,9 +6,8 @@ use rusqlite::OptionalExtension;
 use serde_json::json;
 use std::{
     collections::HashMap,
-    fs::{self, OpenOptions},
+    fs,
     io::{Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::Arc,
     time::Duration,
@@ -64,7 +63,8 @@ fn mint(directory: &Path, mut binding: Binding) -> Result<Held> {
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     let value: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     fs::create_dir_all(directory)?;
-    fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    #[cfg(unix)]
+    fs::set_permissions(directory, hrc_platform::permissions(0o700))?;
     let destination = directory.join(format!("{}.credential", binding.runtime_id));
     let temporary = directory.join(format!(
         ".{}.{}.{}.tmp",
@@ -73,12 +73,11 @@ fn mint(directory: &Path, mut binding: Binding) -> Result<Held> {
         uuid::Uuid::new_v4()
     ));
     let delivered = (|| -> Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
+        let mut file = hrc_platform::private_file()
             .create_new(true)
-            .mode(0o600)
             .open(&temporary)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        #[cfg(unix)]
+        file.set_permissions(hrc_platform::permissions(0o600))?;
         writeln!(file, "{value}")?;
         fs::rename(&temporary, destination)?;
         Ok(())

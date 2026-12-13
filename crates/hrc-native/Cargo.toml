@@ -9,6 +9,7 @@ name = "rusthrc"
 path = "src/main.rs"
 
 [dependencies]
+hrc-platform-tokio = { path = "../hrc-platform-tokio" }
 hrc-platform = { path = "../hrc-platform" }
 hrc-common = { path = "../hrc-common" }
 hrc-cli = { path = "../hrc-cli" }
@@ -26,7 +27,6 @@ anyhow.workspace = true
 axum.workspace = true
 tokio.workspace = true
 uuid.workspace = true
-libc.workspace = true
 sha2.workspace = true
 hyper.workspace = true
 http-body.workspace = true

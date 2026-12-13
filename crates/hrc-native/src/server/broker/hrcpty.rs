@@ -5,15 +5,13 @@
 use super::{Server, Shared, controller, projection::db, rpc::JsonRpc};
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
+use hrc_platform_tokio::LocalStream as UnixStream;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::UnixStream,
-};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 pub const SUBSTRATE: &str = "leased-hrcpty";
 pub const PROTOCOL: &str = "hrc-pty/1";
@@ -26,6 +24,13 @@ pub const INITIAL_SIZE: (u16, u16) = (80, 24);
 
 /// The release's attach client, or the sibling of an unmanaged executable.
 pub fn binary() -> PathBuf {
+    let mut path = client_path();
+    if cfg!(windows) {
+        path.set_extension("exe");
+    }
+    path
+}
+fn client_path() -> PathBuf {
     if let Some(root) = hrc_common::release::current() {
         return root.join("bin/hrc-pty");
     }
@@ -141,13 +146,10 @@ pub async fn serve(
     broker_stderr: &str,
     runtime_id: &str,
 ) -> Result<i64> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let log_dir = crate::server::log_root(runtime)?.join("hrcpty");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&log_dir)?;
-    std::fs::set_permissions(&log_dir, std::fs::Permissions::from_mode(0o700))?;
+    hrc_platform::private_directory().create(&log_dir)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&log_dir, hrc_platform::permissions(0o700))?;
     let log_path = log_dir.join(format!("{runtime_id}.log"));
     let bin = supervisor_binary();
     let (cols, rows) = INITIAL_SIZE;

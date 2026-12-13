@@ -283,11 +283,8 @@ pub(super) struct Terminal {
 impl Terminal {
     pub fn new(target: &str, body: &str, pretty: bool) -> Self {
         let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
-        let mut size = std::mem::MaybeUninit::<libc::winsize>::zeroed();
-        let width = if tty
-            && unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, size.as_mut_ptr()) } == 0
-        {
-            unsafe { size.assume_init() }.ws_col as usize
+        let width = if tty {
+            hrc_platform::console_columns().unwrap_or(96)
         } else {
             96
         };

@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{fs, path::PathBuf};
 use uuid::Uuid;
 
 /// RuntimeIdentityAllocation in Bun's key order; a first user turn carries the
@@ -696,6 +696,11 @@ pub(super) fn admit(response: &Value, request: &Value, operator: Option<&str>) -
     // T-12046 §5: hrcpty is the supervisor-process terminal host beside tmux,
     // for pty harnesses and, T-12162 §4.3, jsonrpc-stdio ones (codex-hrcpty).
     let host = hosting["terminalHost"].as_str();
+    #[cfg(windows)]
+    ensure!(
+        host == Some("hrcpty"),
+        "tmux_unsupported_on_windows: terminalHost must be hrcpty"
+    );
     ensure!(
         matches!(host, None | Some("tmux" | "hrcpty")),
         "execution-hosting-invalid: terminalHost"
@@ -880,8 +885,17 @@ pub fn validate_release(release: &Value, driver: &Value) -> Result<PathBuf> {
         executable.starts_with(&root) && executable != root,
         "worker_executable_outside_release"
     );
+    #[cfg(windows)]
     ensure!(
-        fs::metadata(&executable)?.permissions().mode() & 0o111 != 0,
+        executable.is_file()
+            && executable
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("exe")),
+        "release_unavailable: worker must be an .exe"
+    );
+    #[cfg(unix)]
+    ensure!(
+        hrc_platform::executable(fs::metadata(&executable)?.permissions()),
         "release_unavailable: worker not executable"
     );
     ensure!(

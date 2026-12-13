@@ -1,6 +1,10 @@
 //! Cancellable NDJSON transport with consumer receipt acknowledgements.
+#[cfg(windows)]
+use crate::local_http::LocalClient as Client;
 use crate::{Error, Result, metrics::Span};
-use reqwest::{Client, Response};
+#[cfg(unix)]
+use reqwest::Client;
+use reqwest::Response;
 use serde_json::{Value, json};
 #[derive(Clone)]
 pub(super) struct AsyncDaemon {
@@ -8,6 +12,13 @@ pub(super) struct AsyncDaemon {
 }
 impl AsyncDaemon {
     pub fn new() -> Result<Self> {
+        #[cfg(windows)]
+        let client = Client::new(
+            crate::client::runtime_root().join("hrc.sock"),
+            crate::client::caller_headers(None),
+            None,
+        );
+        #[cfg(unix)]
         let client = Client::builder()
             .default_headers(crate::client::caller_headers(None))
             .unix_socket(crate::client::runtime_root().join("hrc.sock"))
@@ -34,7 +45,13 @@ impl AsyncDaemon {
         if let Some(body) = body {
             request = request.json(body);
         }
-        let response = request.send().await.map_err(|e| {
+        #[cfg(windows)]
+        use crate::local_http::TransportError;
+        #[cfg(windows)]
+        let result = self.client.send(request).await;
+        #[cfg(unix)]
+        let result = request.send().await;
+        let response = result.map_err(|e| {
             if let Some(span) = &span {
                 span.finish(0, 0);
             }

@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -165,11 +164,9 @@ impl Gate {
                     let temporary = self
                         .marker
                         .with_extension(format!("json.{}.tmp", std::process::id()));
-                    let mut file = fs::OpenOptions::new()
-                        .write(true)
+                    let mut file = hrc_platform::private_file()
                         .create(true)
                         .truncate(true)
-                        .mode(0o600)
                         .open(&temporary)?;
                     writeln!(file, "{closed}")?;
                     fs::rename(temporary, &self.marker)?;

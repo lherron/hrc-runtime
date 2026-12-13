@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(unix)]
 const LEGACY_LABEL: &str = "com.praesidium.hrc-server";
 struct Job {
     label: String,
@@ -19,6 +20,7 @@ struct Job {
 fn tool(program: &str, args: &[&str]) -> crate::process::Run {
     crate::process::run(program, args)
 }
+#[cfg(unix)]
 fn plist_value(path: &Path, key: &str) -> Option<Value> {
     let result = tool(
         "plutil",
@@ -45,11 +47,16 @@ fn governs(job: &Job) -> bool {
         None => std::env::var_os("HRC_RUNTIME_DIR").is_none(),
     }
 }
+#[cfg(windows)]
+fn jobs() -> Vec<Job> {
+    Vec::new()
+}
+#[cfg(unix)]
 fn jobs() -> Vec<Job> {
     if !cfg!(target_os = "macos") {
         return vec![];
     }
-    let domain = format!("gui/{}", unsafe { libc::getuid() });
+    let domain = format!("gui/{}", hrc_platform::uid());
     let home = std::env::var_os(hrc_common::home_key())
         .map(PathBuf::from)
         .unwrap_or_default();
@@ -142,7 +149,7 @@ fn kickstart(job: &Job) -> Result<()> {
     )))
 }
 fn socket_up(path: &Path) -> bool {
-    std::os::unix::net::UnixStream::connect(path).is_ok()
+    hrc_platform::LocalStream::connect(path).is_ok()
 }
 fn wait_until(timeout: f64, mut ready: impl FnMut() -> bool) -> bool {
     let begin = Instant::now();

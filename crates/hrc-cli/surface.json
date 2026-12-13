@@ -216,6 +216,15 @@
           "arguments": [],
           "options": [
             {
+              "flags": "--shutdown-on-stdin-close",
+              "long": "--shutdown-on-stdin-close",
+              "required": false,
+              "optional": false,
+              "mandatory": false,
+              "negate": false,
+              "hidden": true
+            },
+            {
               "flags": "--allow-persona <agentIds...>",
               "long": "--allow-persona",
               "required": true,

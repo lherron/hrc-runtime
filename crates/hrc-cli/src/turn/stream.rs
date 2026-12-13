@@ -9,8 +9,11 @@ use super::{
 use crate::{Error, Result, parse::Parsed, scope::Qualified};
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin, time::Duration};
+#[cfg(unix)]
+use tokio::signal::unix::{Signal, SignalKind, signal};
+#[cfg(windows)]
+use tokio::signal::windows::CtrlC as Signal;
 use tokio::{
-    signal::unix::{Signal, SignalKind, signal},
     sync::watch,
     time::{Instant, Sleep, sleep, sleep_until},
 };
@@ -56,6 +59,10 @@ impl Timers {
         obs: &Observation,
         stacked_stall: Option<watch::Receiver<bool>>,
     ) -> Result<Self> {
+        #[cfg(windows)]
+        let interrupt =
+            tokio::signal::windows::ctrl_c().map_err(|e| Error::failure(e.to_string()))?;
+        #[cfg(unix)]
         let interrupt =
             signal(SignalKind::interrupt()).map_err(|e| Error::failure(e.to_string()))?;
         let forever = Instant::now() + Duration::from_secs(31_536_000);

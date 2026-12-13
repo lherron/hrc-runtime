@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -49,17 +48,17 @@ pub fn hosting(server: &Shared, reg: &Value, attempt: &Value) -> Result<()> {
     let leaf = compile::digest(format!("{}:{runtime}", string(&d, "brokerDriver")?).as_bytes());
     let directory = server.runtime.join("bipc").join(&leaf[..12]);
     fs::create_dir_all(&directory)?;
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+    #[cfg(unix)]
+    fs::set_permissions(&directory, hrc_platform::permissions(0o700))?;
     let token_path = directory.join("attach.token");
-    match fs::OpenOptions::new()
-        .write(true)
+    match hrc_platform::private_file()
         .create_new(true)
-        .mode(0o600)
         .open(&token_path)
     {
         Ok(mut file) => {
             file.write_all(uuid::Uuid::new_v4().to_string().as_bytes())?;
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            #[cfg(unix)]
+            file.set_permissions(hrc_platform::permissions(0o600))?;
             file.sync_all()?;
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -72,7 +71,13 @@ pub fn hosting(server: &Shared, reg: &Value, attempt: &Value) -> Result<()> {
         }
         Err(e) => return Err(e.into()),
     }
+    #[cfg(unix)]
     fs::File::open(&directory)?.sync_all()?;
+    #[cfg(windows)]
+    ensure!(
+        d.get("brokerTerminal").is_none(),
+        "tmux_unsupported_on_windows"
+    );
     let presentation = if let Some(terminal) = d.get("brokerTerminal") {
         ensure!(
             terminal["host"] == "tmux",
@@ -94,7 +99,6 @@ pub fn hosting(server: &Shared, reg: &Value, attempt: &Value) -> Result<()> {
         "HOSTING_INTENT_PERSISTED",
     )
 }
-use std::os::unix::fs::OpenOptionsExt;
 async fn tmux(socket: &Path, args: &[&str]) -> Result<String> {
     let output = tokio::time::timeout(
         Duration::from_secs(10),
@@ -669,8 +673,11 @@ fn dead_transport(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
             matches!(
-                io.raw_os_error(),
-                Some(libc::ENOENT | libc::ECONNREFUSED | libc::ECONNRESET | libc::EPIPE)
+                io.kind(),
+                std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::BrokenPipe
             )
         })
     }) || error.to_string().contains("connection closed")

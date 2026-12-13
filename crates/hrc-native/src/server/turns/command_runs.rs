@@ -15,7 +15,7 @@ use axum::{
 };
 use rusqlite::params;
 use serde_json::{Map, Value, json};
-use std::{env, fs, os::unix::process::ExitStatusExt, process::Stdio, time::Duration};
+use std::{env, fs, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -257,35 +257,8 @@ pub async fn launch(server: &Shared, raw: &[u8]) -> Result<Response, ApiError> {
 
 struct Exit {
     code: i32,
-    signal: Option<i32>,
+    signal: Option<String>,
     error: Option<String>,
-}
-
-fn signal_name(signal: i32) -> String {
-    let names = [
-        (libc::SIGHUP, "SIGHUP"),
-        (libc::SIGINT, "SIGINT"),
-        (libc::SIGQUIT, "SIGQUIT"),
-        (libc::SIGILL, "SIGILL"),
-        (libc::SIGTRAP, "SIGTRAP"),
-        (libc::SIGABRT, "SIGABRT"),
-        (libc::SIGBUS, "SIGBUS"),
-        (libc::SIGFPE, "SIGFPE"),
-        (libc::SIGKILL, "SIGKILL"),
-        (libc::SIGUSR1, "SIGUSR1"),
-        (libc::SIGSEGV, "SIGSEGV"),
-        (libc::SIGUSR2, "SIGUSR2"),
-        (libc::SIGPIPE, "SIGPIPE"),
-        (libc::SIGALRM, "SIGALRM"),
-        (libc::SIGTERM, "SIGTERM"),
-        (libc::SIGXCPU, "SIGXCPU"),
-        (libc::SIGXFSZ, "SIGXFSZ"),
-        (libc::SIGSYS, "SIGSYS"),
-    ];
-    names
-        .iter()
-        .find(|(number, _)| *number == signal)
-        .map_or_else(|| format!("SIG{signal}"), |(_, name)| (*name).into())
 }
 
 async fn execute(
@@ -364,7 +337,10 @@ async fn execute(
             let (tail, status) = result?;
             Ok(Exit {
                 code: status.code().unwrap_or(128),
-                signal: status.signal(),
+                #[cfg(unix)]
+                signal: hrc_platform::exit_signal(status).map(hrc_platform::signal_name),
+                #[cfg(windows)]
+                signal: None,
                 error: (!tail.is_empty()).then_some(tail),
             })
         }
@@ -406,7 +382,7 @@ fn finalize(
             &tx,
             "command_run.exited",
             &event,
-            &json!({"configuredTargetId":target,"binding":binding,"status":status,"exitCode":exit.code,"signal":exit.signal.map(signal_name)}),
+            &json!({"configuredTargetId":target,"binding":binding,"status":status,"exitCode":exit.code,"signal":exit.signal}),
         )?;
         tx.commit()?;
         Ok(())

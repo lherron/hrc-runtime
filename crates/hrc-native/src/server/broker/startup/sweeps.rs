@@ -900,8 +900,10 @@ async fn ipc_dir_sweep(
                 return Ok(());
             }
             for entry in std::fs::read_dir(&dir)?.filter_map(|e| e.ok()) {
-                use std::os::unix::fs::FileTypeExt;
-                let socket = entry.file_type().is_ok_and(|t| t.is_socket()) || entry.file_name().to_string_lossy().ends_with(".sock");
+                #[cfg(windows)]
+                let socket=entry.file_name().to_string_lossy().ends_with(".sock");
+                #[cfg(unix)]
+                let socket = entry.file_type().is_ok_and(hrc_platform::is_socket) || entry.file_name().to_string_lossy().ends_with(".sock");
                 if socket && broker_health(&entry.path()).await != "unreachable" {
                     return Ok(());
                 }
@@ -948,6 +950,7 @@ async fn ipc_dir_sweep(
 // ── renderer-control sockets (sweepOrphanedRendererControlSockets) ────────────
 
 /// parseLsofUnixSocketPaths
+#[cfg(unix)]
 pub(super) fn lsof_paths(stdout: &str) -> HashSet<String> {
     stdout
         .lines()
@@ -1107,8 +1110,14 @@ pub(super) async fn renderer_sweep(
             bump(&mut r, "skippedWithinGrace");
             continue;
         }
-        use std::os::unix::fs::FileTypeExt;
-        if !meta.file_type().is_socket() {
+        #[cfg(unix)]
+        let valid = hrc_platform::is_socket(meta.file_type());
+        #[cfg(windows)]
+        let valid = {
+            use std::os::windows::fs::MetadataExt;
+            meta.file_attributes() & 0x400 != 0 && !meta.file_type().is_symlink()
+        };
+        if !valid {
             bump(&mut r, "errors");
             log(
                 "warn",

@@ -110,7 +110,10 @@ pub struct Actor {
     pub argv0: String,
     pub command: String,
     pub release: String,
+    #[cfg(unix)]
     pub uid: u32,
+    #[cfg(windows)]
+    pub uid: Option<String>,
 }
 impl Actor {
     /// This process. `command` keeps only the leading non-flag tokens, as Bun
@@ -137,7 +140,10 @@ impl Actor {
             argv0,
             command,
             release,
-            uid: unsafe { libc::getuid() },
+            #[cfg(windows)]
+            uid: hrc_platform::username(),
+            #[cfg(unix)]
+            uid: hrc_platform::uid(),
         }
     }
 }

@@ -492,13 +492,16 @@ dependencies = [
  "chrono",
  "hrc-common",
  "hrc-platform",
+ "hrc-platform-tokio",
  "hrc-store",
- "libc",
+ "hyper",
+ "hyper-util",
  "regex",
  "reqwest",
  "serde",
  "serde_json",
  "tokio",
+ "url",
  "uuid",
 ]
 
@@ -555,11 +558,11 @@ dependencies = [
  "hrc-common",
  "hrc-domain",
  "hrc-platform",
+ "hrc-platform-tokio",
  "hrc-store",
  "http-body",
  "hyper",
  "hyper-util",
- "libc",
  "notify",
  "proc-macro2",
  "reqwest",
@@ -581,6 +584,14 @@ dependencies = [
  "cardo-local",
  "libc",
  "windows-sys",
+]
+
+[[package]]
+name = "hrc-platform-tokio"
+version = "0.1.0"
+dependencies = [
+ "hrc-platform",
+ "tokio",
 ]
 
 [[package]]
@@ -607,7 +618,6 @@ dependencies = [
  "chrono",
  "hrc-common",
  "hrc-platform",
- "libc",
  "rusqlite",
  "serde_json",
  "sha2",

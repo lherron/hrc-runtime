@@ -1,12 +1,13 @@
 //! Foreground lifecycle executor: only this execution owner's job or successor.
-use crate::server::{Server, Shared, stderr_json};
-use serde_json::{Value, json};
+use crate::server::{Server, Shared};
+use serde_json::Value;
 use std::{
     env,
     fs::OpenOptions,
     process::{Command, Stdio},
-    sync::atomic::Ordering,
 };
+#[cfg(unix)]
+use {crate::server::stderr_json, serde_json::json, std::sync::atomic::Ordering};
 
 /// The systemd unit treats this completed shutdown as a successful restart.
 pub const SYSTEMD_RESTART_STATUS: i32 = 75;
@@ -23,11 +24,12 @@ pub fn job_label() -> Option<String> {
     (env::var("XPC_SERVICE_NAME").ok().as_deref() == Some(label.as_str())).then_some(label)
 }
 pub fn execute(server: &Shared, grant: Value) {
+    #[cfg(unix)]
     if grant["action"] == "stop"
         && let Some(label) = job_label()
     {
         *server.lifecycle.pending_grant.lock().unwrap() = Some(grant.clone());
-        let target = format!("gui/{}/{label}", unsafe { libc::getuid() });
+        let target = format!("gui/{}/{label}", hrc_platform::uid());
         let spawned = tokio::process::Command::new("launchctl")
             .args(["bootout", &target])
             .stdin(Stdio::null())
@@ -77,16 +79,19 @@ pub fn successor(server: &Server) -> anyhow::Result<()> {
         .append(true)
         .open(server.runtime.join("server.log"))
         .ok();
+    #[cfg(windows)]
+    let mut child = Command::new(env::current_exe()?);
+    #[cfg(unix)]
     let mut child = Command::new("/bin/sh");
+    #[cfg(unix)]
     child
         .args([
             "-c",
             "while kill -0 \"$0\" 2>/dev/null; do sleep 0.05; done; exec \"$@\"",
         ])
         .arg(std::process::id().to_string())
-        .arg(env::current_exe()?)
-        .args(env::args_os().skip(1))
-        .stdin(Stdio::null());
+        .arg(env::current_exe()?);
+    child.args(env::args_os().skip(1)).stdin(Stdio::null());
     if let Some(log) = log {
         child
             .stdout(Stdio::from(log.try_clone()?))

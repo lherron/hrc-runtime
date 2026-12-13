@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -1069,6 +1068,9 @@ fn preparation(
         sanitize(runtime, 32)
     ));
     let socket = ipc.join("b.sock");
+    #[cfg(windows)]
+    hrc_platform::check_socket_path(&ipc.join("hooks").join("claude-hooks.0000000000000000.sock"))?;
+    #[cfg(unix)]
     ensure!(
         socket.as_os_str().len() < 104 && tmux.as_os_str().len() < 104,
         "broker socket path too long"
@@ -1245,7 +1247,8 @@ async fn launch(
     let paths = &record["hosting"]["paths"];
     let ipc = PathBuf::from(string(paths, "ipcDir")?);
     fs::create_dir_all(&ipc)?;
-    fs::set_permissions(&ipc, fs::Permissions::from_mode(0o700))?;
+    #[cfg(unix)]
+    fs::set_permissions(&ipc, hrc_platform::permissions(0o700))?;
     let hrcpty_socket = paths["hrcptySocketPath"].as_str();
     if hrcpty_socket.is_none() {
         fs::create_dir_all(
@@ -1256,9 +1259,10 @@ async fn launch(
     }
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     fs::write(string(paths, "attachTokenPath")?, token)?;
+    #[cfg(unix)]
     fs::set_permissions(
         string(paths, "attachTokenPath")?,
-        fs::Permissions::from_mode(0o600),
+        hrc_platform::permissions(0o600),
     )?;
     let mut argv = vec![executable.to_string_lossy().into_owned()];
     argv.extend(

@@ -1,7 +1,7 @@
 //! The tree renderer.
 use super::paint::{
     BG_WHITE, BLACK, BLUE, BLUE_BRIGHT, BOLD, CYAN, CYAN_BRIGHT, DIM, GREEN, GREEN_BRIGHT, MAGENTA,
-    Paint, RED, YELLOW_BRIGHT, stdout_is_tty,
+    Paint, RED, YELLOW_BRIGHT,
 };
 use super::text::{
     agent_handle, compact_badge, inline_value, is_inline, short_id, short_time, strip_ansi,
@@ -37,12 +37,10 @@ pub(crate) struct Tree {
 }
 
 fn terminal_columns() -> Option<usize> {
-    if !stdout_is_tty() {
+    if !super::paint::stdout_is_tty() {
         return None;
     }
-    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-    (unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0)
-        .then_some(ws.ws_col as usize)
+    hrc_platform::console_columns().filter(|width| *width > 0)
 }
 
 fn message_content(payload: Option<&Value>) -> String {

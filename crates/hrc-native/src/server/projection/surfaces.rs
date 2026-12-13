@@ -6,7 +6,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use std::{env, os::unix::fs::PermissionsExt, path::PathBuf};
+#[cfg(unix)]
+use std::{env, path::PathBuf};
 fn text<'a>(body: &'a Value, key: &str) -> Result<&'a str, ApiError> {
     body[key]
         .as_str()
@@ -53,6 +54,7 @@ fn is_unavailable(runtime: &Value) -> bool {
         .iter()
         .any(|s| runtime["status"] == *s)
 }
+#[cfg(unix)]
 fn tmux_binary() -> String {
     env::var_os("PATH")
         .into_iter()
@@ -60,7 +62,7 @@ fn tmux_binary() -> String {
         .map(|p| p.join("tmux"))
         .find(|p| {
             p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                .is_ok_and(|m| m.is_file() && hrc_platform::executable(m.permissions()))
         })
         .unwrap_or_else(|| PathBuf::from("tmux"))
         .to_string_lossy()
@@ -175,11 +177,7 @@ pub fn descriptor_value(server: &Server, id: &str, strict: bool) -> Result<Value
             detail,
         ));
     }
-    let tmux = &runtime["tmuxJson"];
     let hosting = runtime_views::hosting(&runtime);
-    let operator = hosting
-        .as_ref()
-        .is_some_and(|h| h["presentation"]["kind"] != "none");
     // T-12046 §5 step 5: an hrcpty seat attaches through its supervisor.
     if let Some(h) = hosting
         .as_ref()
@@ -191,96 +189,109 @@ pub fn descriptor_value(server: &Server, id: &str, strict: bool) -> Result<Value
             json!({"transport":"hrcpty","argv":super::hrcpty::attach_argv(socket),"bindingFence":fence}),
         );
     }
-    let (socket, target) = if runtime["controllerKind"] == "harness-broker"
-        && (runtime["transport"] == "tmux" || operator)
+    #[cfg(windows)]
+    return Err(unavailable(
+        "tmux_unsupported_on_windows",
+        json!({"runtimeId":id}),
+    ));
+    #[cfg(unix)]
     {
-        let socket=tmux["socketPath"].as_str().filter(|s|!s.is_empty()).or_else(||hosting.as_ref().and_then(|h|if h["substrate"]["kind"]=="leased-tmux"{h["substrate"]["tmuxSocketPath"].as_str()}else{None})).or_else(||runtime["runtimeStateJson"]["tmux"]["socketPath"].as_str().filter(|s|!s.is_empty())).ok_or_else(||unavailable(format!("broker runtime \"{id}\" is missing tmux socket state"),json!({"runtimeId":id,"transport":runtime["transport"],"controllerKind":runtime["controllerKind"]})))?;
-        let name = tmux["sessionName"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                hosting.as_ref().and_then(|h| {
-                    if h["presentation"]["kind"] == "tmux-tui"
-                        && h["substrate"]["kind"] == "leased-tmux"
-                    {
-                        h["substrate"]["sessionName"].as_str()
+        let tmux = &runtime["tmuxJson"];
+
+        let operator = hosting
+            .as_ref()
+            .is_some_and(|h| h["presentation"]["kind"] != "none");
+        let (socket, target) = if runtime["controllerKind"] == "harness-broker"
+            && (runtime["transport"] == "tmux" || operator)
+        {
+            let socket=tmux["socketPath"].as_str().filter(|s|!s.is_empty()).or_else(||hosting.as_ref().and_then(|h|if h["substrate"]["kind"]=="leased-tmux"{h["substrate"]["tmuxSocketPath"].as_str()}else{None})).or_else(||runtime["runtimeStateJson"]["tmux"]["socketPath"].as_str().filter(|s|!s.is_empty())).ok_or_else(||unavailable(format!("broker runtime \"{id}\" is missing tmux socket state"),json!({"runtimeId":id,"transport":runtime["transport"],"controllerKind":runtime["controllerKind"]})))?;
+            let name = tmux["sessionName"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    hosting.as_ref().and_then(|h| {
+                        if h["presentation"]["kind"] == "tmux-tui"
+                            && h["substrate"]["kind"] == "leased-tmux"
+                        {
+                            h["substrate"]["sessionName"].as_str()
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    format!(
+                        "hrc-{}",
+                        runtime["hostSessionId"]
+                            .as_str()
+                            .unwrap_or("")
+                            .chars()
+                            .take(12)
+                            .collect::<String>()
+                    )
+                });
+            let window = tmux["windowName"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    if hosting.as_ref().is_some_and(|h| {
+                        h["presentation"]["kind"] == "tmux-tui"
+                            && h["substrate"]["kind"] == "leased-tmux"
+                    }) {
+                        Some("tui")
                     } else {
                         None
                     }
-                })
-            })
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                format!(
-                    "hrc-{}",
-                    runtime["hostSessionId"]
-                        .as_str()
-                        .unwrap_or("")
-                        .chars()
-                        .take(12)
-                        .collect::<String>()
-                )
-            });
-        let window = tmux["windowName"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                if hosting.as_ref().is_some_and(|h| {
-                    h["presentation"]["kind"] == "tmux-tui"
-                        && h["substrate"]["kind"] == "leased-tmux"
-                }) {
-                    Some("tui")
+                });
+            (
+                socket.to_owned(),
+                if let Some(window) = window {
+                    format!("{name}:{window}")
                 } else {
-                    None
-                }
-            });
-        (
-            socket.to_owned(),
-            if let Some(window) = window {
-                format!("{name}:{window}")
-            } else {
-                name
-            },
-        )
-    } else {
-        if runtime["transport"] != "tmux" {
-            return Err(unavailable(
-                "attach is only available for interactive runtimes",
-                detail,
-            ));
+                    name
+                },
+            )
+        } else {
+            if runtime["transport"] != "tmux" {
+                return Err(unavailable(
+                    "attach is only available for interactive runtimes",
+                    detail,
+                ));
+            }
+            // Legacy tmux descriptor state is already realized. Never compile or
+            // replace a runtime just to answer an attachment request.
+            let name = tmux["sessionId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    unavailable(
+                        format!("runtime \"{id}\" is missing tmux pane state"),
+                        json!({"runtimeId":id}),
+                    )
+                })?;
+            (
+                server
+                    .runtime
+                    .join("tmux.sock")
+                    .to_string_lossy()
+                    .into_owned(),
+                name.to_owned(),
+            )
+        };
+        let mut fence = json!({"hostSessionId":runtime["hostSessionId"],"runtimeId":runtime["runtimeId"],"generation":runtime["generation"]});
+        for key in ["windowId", "paneId"] {
+            if let Some(v) = tmux
+                .get(key)
+                .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+            {
+                fence[key] = v.clone();
+            }
         }
-        // Legacy tmux descriptor state is already realized. Never compile or
-        // replace a runtime just to answer an attachment request.
-        let name = tmux["sessionId"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                unavailable(
-                    format!("runtime \"{id}\" is missing tmux pane state"),
-                    json!({"runtimeId":id}),
-                )
-            })?;
-        (
-            server
-                .runtime
-                .join("tmux.sock")
-                .to_string_lossy()
-                .into_owned(),
-            name.to_owned(),
+        Ok(
+            json!({"transport":"tmux","argv":[tmux_binary(),"-S",socket,"attach-session","-t",target],"bindingFence":fence}),
         )
-    };
-    let mut fence = json!({"hostSessionId":runtime["hostSessionId"],"runtimeId":runtime["runtimeId"],"generation":runtime["generation"]});
-    for key in ["windowId", "paneId"] {
-        if let Some(v) = tmux
-            .get(key)
-            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
-        {
-            fence[key] = v.clone();
-        }
     }
-    Ok(
-        json!({"transport":"tmux","argv":[tmux_binary(),"-S",socket,"attach-session","-t",target],"bindingFence":fence}),
-    )
 }
 pub fn bind(server: &Server, body: Value) -> Result<Response, ApiError> {
     object(&body)?;

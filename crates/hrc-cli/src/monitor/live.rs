@@ -37,6 +37,10 @@ impl Wake {
                     .build()
                     .unwrap();
                 runtime.block_on(async move {
+                    #[cfg(windows)]
+                    let client =
+                        crate::local_http::LocalClient::new(socket, Default::default(), None);
+                    #[cfg(unix)]
                     let client = reqwest::Client::builder()
                         .unix_socket(socket)
                         .build()
@@ -45,14 +49,19 @@ impl Wake {
                         let mut retry = 100;
                         loop {
                             let request = client
-                                .get("http://localhost/v1/events/bounded-stream")
+                                .request(
+                                    reqwest::Method::GET,
+                                    String::from("http://localhost/v1/events/bounded-stream"),
+                                )
                                 .query(&[
                                     ("ledgerIncarnationId", incarnation.clone()),
                                     ("afterSeq", after.to_string()),
                                     ("follow", "true".into()),
-                                ])
-                                .send()
-                                .await;
+                                ]);
+                            #[cfg(windows)]
+                            let request = client.send(request).await;
+                            #[cfg(unix)]
+                            let request = request.send().await;
                             if let Ok(response) = request {
                                 // A replaced ledger cannot be reconciled with this Live snapshot.
                                 if response.status().as_u16() == 409 {

@@ -109,6 +109,9 @@ pub(super) fn spawn_attach(
     merge_env: bool,
     before_spawn: impl FnOnce(),
 ) -> Result<Child> {
+    #[cfg(windows)]
+    let _ = client;
+    #[cfg(unix)]
     if std::io::stdin().is_terminal()
         && let Ok(surface) = std::env::var("GHOSTTY_SURFACE_UUID")
         && !surface.trim().is_empty()
@@ -120,14 +123,7 @@ pub(super) fn spawn_attach(
             && fence["runtimeId"].is_string()
         {
             // ttyname observes the controlling descriptor without launching a guessed owner.
-            let tty = unsafe {
-                let p = libc::ttyname(0);
-                if p.is_null() {
-                    None
-                } else {
-                    Some(std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned())
-                }
-            };
+            let tty = hrc_platform::stdin_tty();
             if let Some(tty) = tty.filter(|s| s.starts_with("/dev/")) {
                 client.post("/v1/surfaces/bind",json!({"surfaceKind":"ghostty","hostSessionId":fence["hostSessionId"],"runtimeId":fence["runtimeId"],"generation":fence["generation"],"surfaceId":surface.trim(),"clientTty":tty}))?;
             }

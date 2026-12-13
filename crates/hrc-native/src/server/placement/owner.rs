@@ -56,7 +56,7 @@ impl Owner {
         if !hrc_platform::lock_front(&file) {
             bail!("rusthrc front already running ({} is held)", lock.display());
         }
-        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        if occupied(&socket)? {
             bail!("hrc server already running at {}", socket.display());
         }
         let raw = format!(
@@ -84,7 +84,7 @@ impl Owner {
     pub(super) async fn acquire(runtime: &Path) -> Result<Self> {
         fs::create_dir_all(runtime)?;
         let socket = runtime.join("hrc.sock");
-        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        if occupied(&socket)? {
             bail!("hrc server already running at {}", socket.display());
         }
         let lock = runtime.join("server.lock");
@@ -268,15 +268,15 @@ pub(in crate::server) use hrc_platform::pid_alive;
 async fn socket_responsive(socket: &Path) -> bool {
     match tokio::time::timeout(
         SOCKET_PROBE_TIMEOUT,
-        tokio::net::UnixStream::connect(socket),
+        hrc_platform_tokio::LocalStream::connect(socket),
     )
     .await
     {
         Ok(Ok(_)) | Err(_) => true,
-        Ok(Err(e)) => !matches!(
-            e.raw_os_error(),
-            Some(libc::ENOENT | libc::ECONNREFUSED | libc::ENOTSOCK)
-        ),
+        #[cfg(windows)]
+        Ok(Err(e)) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused),
+        #[cfg(unix)]
+        Ok(Err(e)) => !hrc_platform::stale_socket(&e),
     }
 }
 
@@ -301,4 +301,13 @@ fn already_running(lock: &Path, owner: &LockOwner) -> String {
         owner.pid,
         owner.created_at
     )
+}
+
+fn occupied(path: &Path) -> Result<bool> {
+    match hrc_platform::LocalStream::connect(path) {
+        Ok(_) => Ok(true),
+        #[cfg(windows)]
+        Err(e) if e.kind() != ErrorKind::ConnectionRefused && path.try_exists()? => Err(e.into()),
+        Err(_) => Ok(false),
+    }
 }

@@ -1,7 +1,14 @@
 use hrc_native::server;
 
+fn main() -> anyhow::Result<()> {
+    // SAFETY: first operation, before creating the runtime or any threads.
+    unsafe {
+        hrc_native::keeper::capture()?;
+    }
+    run()
+}
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<()> {
     cardo_runtime::declare_component("rusthrc").expect("declare component");
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args == ["--build-info"] {

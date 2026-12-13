@@ -13,7 +13,6 @@ sha2.workspace = true
 anyhow.workspace = true
 uuid.workspace = true
 chrono.workspace = true
-libc.workspace = true
 
 [lints]
 workspace = true

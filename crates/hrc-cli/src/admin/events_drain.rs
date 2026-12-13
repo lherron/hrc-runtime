@@ -89,17 +89,14 @@ fn read_cursors(path: &Path) -> Cursors {
 
 fn write_cursors(path: &Path, cursors: &Cursors) -> Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let io = |e: std::io::Error| Error::failure(e.to_string());
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(io)?;
     }
     let temporary = PathBuf::from(format!("{}.{}.tmp", path.display(), std::process::id()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
+    let mut file = hrc_platform::private_file()
         .create(true)
         .truncate(true)
-        .mode(0o600)
         .open(&temporary)
         .map_err(io)?;
     file.write_all(format!("{}\n", cursors.json()).as_bytes())
@@ -134,7 +131,10 @@ fn server_log_warn(event: &str, data: Value) {
 }
 
 struct Ingest {
+    #[cfg(unix)]
     client: reqwest::blocking::Client,
+    #[cfg(windows)]
+    client: crate::local_http::LocalClient,
     socket: PathBuf,
     source_ref: String,
     cursor_path: PathBuf,
@@ -195,21 +195,24 @@ impl Ingest {
             };
             prepared = best;
         }
-        let response = self
+        let request = self
             .client
-            .post("http://hrc/v1/ingest")
+            .request(reqwest::Method::POST, String::from("http://hrc/v1/ingest"))
             .header("content-type", "application/json")
             .header("user-agent", user_agent())
-            .body(prepared.1)
-            .send()
-            .map_err(|e| {
-                // Bun's fetch wording when the unix socket path is absent.
-                Error::failure(if self.socket.exists() {
-                    e.to_string()
-                } else {
-                    "Was there a typo in the url or port?".into()
-                })
-            })?;
+            .body(prepared.1);
+        #[cfg(windows)]
+        let response = self.client.blocking(request, None);
+        #[cfg(unix)]
+        let response = request.send();
+        let response = response.map_err(|e| {
+            // Bun's fetch wording when the unix socket path is absent.
+            Error::failure(if self.socket.exists() {
+                e.to_string()
+            } else {
+                "Was there a typo in the url or port?".into()
+            })
+        })?;
         let text = response.text().map_err(|e| Error::failure(e.to_string()))?;
         let ack = serde_json::from_str(&text).map_err(|e| Error::failure(e.to_string()))?;
         Ok(Posted::Ack(ack, prepared.0))
@@ -580,6 +583,13 @@ pub(super) fn command(args: &Parsed<'_>) -> Result<()> {
     let socket = crate::client::runtime_root()
         .join("ingest")
         .join("events.sock");
+    #[cfg(windows)]
+    let client = crate::local_http::LocalClient::new(
+        socket.clone(),
+        crate::client::caller_headers(Some("hrc-events-drain")),
+        None,
+    );
+    #[cfg(unix)]
     let client = reqwest::blocking::Client::builder()
         .default_headers(crate::client::caller_headers(Some("hrc-events-drain")))
         .unix_socket(socket.clone())

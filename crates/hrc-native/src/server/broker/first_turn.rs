@@ -17,7 +17,6 @@ use hrc_store::timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value, json};
 use std::{
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -317,11 +316,9 @@ fn bundle_dir(runtime_root: &std::path::Path, runtime_id: &str, trip: i64) -> Pa
 
 fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    std::fs::OpenOptions::new()
-        .write(true)
+    hrc_platform::private_file()
         .create(true)
         .truncate(true)
-        .mode(0o600)
         .open(path)?
         .write_all(bytes)
 }
@@ -510,10 +507,7 @@ async fn assemble(
     }
     bundle["failures"] = failures.clone().into();
     let dir = bundle_dir(&server.runtime, &watch.runtime_id, trip);
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
+    hrc_platform::private_directory().create(&dir)?;
     write_private(
         &dir.join("manifest.json"),
         format!("{}\n", serde_json::to_string_pretty(&bundle)?).as_bytes(),

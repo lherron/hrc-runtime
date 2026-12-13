@@ -425,3 +425,29 @@ n1-target-placement` checks full responses, session/continuity rows and creation
 facts; new identifiers are mapped bijectively after their shape and clocks are
 checked. Archived continuation succession belongs to N2; federated summon
 authority belongs to N4.
+
+### Windows 11 x64 foreground owner
+
+Use a short private root under USERPROFILE. Both the runtime and state paths
+must resolve inside that profile. The embedded kernel expects the runtime
+suffix `run\hrc`. AF_UNIX names must fit in 107 UTF-8 bytes, including the
+broker's `bipc\<12 hex>\hooks\claude-hooks.<16 hex>.sock` suffix. Use
+hrcpty for terminal hosting. Windows refuses tmux hosting.
+
+In a fresh PowerShell session, with the build directory as the working directory,
+start a private instance with the following commands. Set the same two variables
+in another session before running `.\rusthrc.exe server status --json`.
+
+```powershell
+$root = Join-Path $env:USERPROFILE 'hrc-dev'
+$env:HRC_RUNTIME_DIR = Join-Path $root 'run\hrc'
+$env:HRC_STATE_DIR = Join-Path $root 'state'
+.\rusthrc.exe server serve
+```
+
+A supervisor that owns the input pipe should pass
+`server serve --shutdown-on-stdin-close`. EOF then starts normal graceful
+shutdown. Without this option closed stdin has no effect. With the door-only
+keeper, the owner reports a granted stop or restart to the keeper before
+acknowledging it. A refusal leaves the owner serving. Only the keeper launches
+the next owner in this mode.

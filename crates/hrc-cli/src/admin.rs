@@ -67,8 +67,11 @@ fn state_root() -> PathBuf {
     if let Some(root) = env("XDG_STATE_HOME") {
         return PathBuf::from(root).join("hrc");
     }
+    #[cfg(windows)]
+    return std::env::temp_dir().join("hrc-state");
+    #[cfg(unix)]
     PathBuf::from(env("TMPDIR").unwrap_or_else(|| "/tmp".into()))
-        .join(format!("hrc-state-{}", unsafe { libc::getuid() }))
+        .join(format!("hrc-state-{}", hrc_platform::uid()))
 }
 
 /// hrc-core `resolveDatabasePath`.

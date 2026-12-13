@@ -137,26 +137,7 @@ fn wait_for_key(timeout_ms: Option<f64>) {
         }
         return;
     }
-    unsafe {
-        let mut saved: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(0, &mut saved) != 0 {
-            return;
-        }
-        let mut raw = saved;
-        libc::cfmakeraw(&mut raw);
-        libc::tcsetattr(0, libc::TCSANOW, &raw);
-        let mut pfd = libc::pollfd {
-            fd: 0,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let wait = timeout_ms.map_or(-1, |ms| ms.min(i32::MAX as f64) as i32);
-        if libc::poll(&mut pfd, 1, wait) > 0 {
-            let mut byte = [0u8; 64];
-            libc::read(0, byte.as_mut_ptr().cast(), byte.len());
-        }
-        libc::tcsetattr(0, libc::TCSANOW, &saved);
-    }
+    hrc_platform::wait_for_key(timeout_ms);
 }
 
 pub(crate) fn command(p: &Parsed<'_>) -> Result<()> {

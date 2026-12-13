@@ -1,4 +1,7 @@
+#[cfg(windows)]
+use crate::local_http::LocalClient as Client;
 use crate::{Error, Result};
+#[cfg(unix)]
 use reqwest::blocking::Client;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -21,14 +24,19 @@ impl Daemon {
                 socket.display()
             )));
         }
-        let mut builder = Client::builder()
-            .default_headers(caller_headers(None))
-            .unix_socket(socket)
-            .user_agent(concat!("rusthrc/", env!("CARGO_PKG_VERSION")));
-        if let Some(timeout) = timeout {
-            builder = builder.timeout(timeout);
-        }
-        let client = builder.build().map_err(|e| Error::failure(e.to_string()))?;
+        #[cfg(windows)]
+        let client = Client::new(socket, caller_headers(None), timeout);
+        #[cfg(unix)]
+        let client = {
+            let mut builder = Client::builder()
+                .default_headers(caller_headers(None))
+                .unix_socket(socket)
+                .user_agent(concat!("rusthrc/", env!("CARGO_PKG_VERSION")));
+            if let Some(timeout) = timeout {
+                builder = builder.timeout(timeout);
+            }
+            builder.build().map_err(|e| Error::failure(e.to_string()))?
+        };
         Ok(Self { client })
     }
     pub fn get(&self, path: &str, query: &[(String, String)]) -> Result<Value> {
@@ -129,7 +137,13 @@ impl Daemon {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().map_err(|e| {
+        #[cfg(windows)]
+        use crate::local_http::TransportError;
+        #[cfg(windows)]
+        let result = self.client.blocking(request, timeout);
+        #[cfg(unix)]
+        let result = request.send();
+        let response = result.map_err(|e| {
             if let Some(span) = span.as_ref() {
                 span.finish(0, 0);
             }

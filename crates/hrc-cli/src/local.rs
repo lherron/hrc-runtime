@@ -65,6 +65,11 @@ fn env_value(key: &str) -> Option<String> {
 }
 
 /// hrc-core `resolveRuntimeRoot`, unnormalized like Bun's.
+#[cfg(windows)]
+fn runtime_root() -> String {
+    hrc_common::runtime_root().to_string_lossy().into_owned()
+}
+#[cfg(unix)]
 fn runtime_root() -> String {
     if let Some(root) = env_value("HRC_RUNTIME_DIR") {
         return root;
@@ -76,7 +81,7 @@ fn runtime_root() -> String {
         return node_join(&[&root, "hrc"]);
     }
     let tmp = env_value("TMPDIR").unwrap_or_else(|| "/tmp".into());
-    node_join(&[&tmp, &format!("hrc-{}", unsafe { libc::getuid() })])
+    node_join(&[&tmp, &format!("hrc-{}", hrc_platform::uid())])
 }
 
 /// hrc-core `resolveStateRoot`.

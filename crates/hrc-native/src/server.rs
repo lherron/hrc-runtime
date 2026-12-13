@@ -182,18 +182,17 @@ use axum::{
     http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
 };
+use hrc_platform_tokio::LocalListener as UnixListener;
 use hrc_store::{Store, timestamp};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    env, fs,
+    env,
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Instant,
 };
-use tokio::net::UnixListener;
 
 /// Owns its read-only connection and its deferred transaction.
 struct ReadSnapshot {

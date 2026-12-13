@@ -1,7 +1,24 @@
 //! Role-aware owner boot and teardown. The front stays writer-free.
 use super::*;
+#[cfg(unix)]
+use std::fs;
 use std::future::IntoFuture;
-use tokio::signal::unix::{Signal, SignalKind, signal};
+#[cfg(unix)]
+use tokio::signal::unix::{SignalKind, signal};
+#[cfg(windows)]
+#[path = "hosting/windows.rs"]
+mod windows;
+#[cfg(windows)]
+use windows::shutdown_signal;
+
+#[cfg(unix)]
+fn shutdown_signal() -> Result<impl Future<Output = String>> {
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! { _ = int.recv()=>"SIGINT".into(), _ = term.recv()=>"SIGTERM".into() }
+    })
+}
 
 pub(super) fn startup_phase(phase: &str, started: Instant) {
     stderr_json(
@@ -93,41 +110,6 @@ fn install_panic_hook() {
     }));
 }
 
-/// launchd starts the daemon at a 256 soft open-file limit. Every runtime holds
-/// broker and kernel sockets, so ~80 runtimes exhausted it and SQLite opens
-/// failed with CANTOPEN, condemning live runtimes as crashed. Raise the soft
-/// limit toward the hard one; macOS refuses values above kern.maxfilesperproc,
-/// so step down until one is accepted.
-fn raise_open_file_limit() {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
-        return;
-    }
-    let before = limit.rlim_cur;
-    for target in [65536, 10240] {
-        let target = target.min(limit.rlim_max);
-        if target <= before {
-            break;
-        }
-        let raised = libc::rlimit {
-            rlim_cur: target,
-            rlim_max: limit.rlim_max,
-        };
-        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
-            stderr_json(
-                "info",
-                "server",
-                "server.nofile_raised",
-                json!({"from":before,"to":target}),
-            );
-            return;
-        }
-    }
-}
-
 /// Boot migration under the store lock. A failure leaves the store at the set
 /// it had, so the previous release still admits it; the daemon exits unbound.
 fn migrate_store(db: &std::path::Path) -> Result<hrc_store::migrate::StoreOwner> {
@@ -176,7 +158,7 @@ fn migrate_store(db: &std::path::Path) -> Result<hrc_store::migrate::StoreOwner>
 async fn bind_main_socket(
     runtime: &std::path::Path,
     front: bool,
-) -> Result<(Owner, UnixListener, Signal, Signal)> {
+) -> Result<(Owner, UnixListener, impl Future<Output = String> + use<>)> {
     let owner = if front {
         Owner::acquire_front(runtime)?
     } else {
@@ -184,24 +166,44 @@ async fn bind_main_socket(
     };
     // Claim the signals before the socket exists: a SIGTERM that races boot
     // is held until serving starts, then shuts down gracefully.
-    let term = signal(SignalKind::terminate())?;
-    let int = signal(SignalKind::interrupt())?;
+    let signals = shutdown_signal()?;
     let listener = UnixListener::bind(&owner.socket)?;
-    fs::set_permissions(&owner.socket, fs::Permissions::from_mode(0o600))?;
-    Ok((owner, listener, term, int))
+    #[cfg(unix)]
+    fs::set_permissions(&owner.socket, hrc_platform::permissions(0o600))?;
+    Ok((owner, listener, signals))
 }
 
-pub async fn serve(role: Role) -> Result<i32> {
-    let boot_started = Instant::now();
-    install_panic_hook();
-    raise_open_file_limit();
-    let started_at = timestamp();
-    let release = release::Release::capture(&started_at)?;
+fn roots() -> Result<(PathBuf, PathBuf)> {
     let home = hrc_common::home().context("HOME is required")?;
     let runtime = runtime_root()?;
     let state = PathBuf::from(
         env::var("HRC_STATE_DIR").unwrap_or_else(|_| format!("{home}/praesidium/var/state/hrc")),
     );
+    #[cfg(windows)]
+    {
+        for path in [&runtime, &state] {
+            hrc_platform::check_profile_root(path, std::path::Path::new(&home))?;
+        }
+        hrc_platform::check_socket_path(&runtime.join("hrc.sock"))?;
+    }
+    Ok((runtime, state))
+}
+
+pub async fn serve(role: Role) -> Result<i32> {
+    let boot_started = Instant::now();
+    install_panic_hook();
+    #[cfg(unix)]
+    if let Some((before, target)) = hrc_platform::raise_open_file_limit() {
+        stderr_json(
+            "info",
+            "server",
+            "server.nofile_raised",
+            json!({"from":before,"to":target}),
+        );
+    }
+    let started_at = timestamp();
+    let release = release::Release::capture(&started_at)?;
+    let (runtime, state) = roots()?;
     // The owner takes the store lock, then migrates, before any socket or
     // runtime-dir ownership file exists (T-12840 §3). The lock is held for the
     // process lifetime. The front never writes: a read-only handle makes that
@@ -239,7 +241,7 @@ pub async fn serve(role: Role) -> Result<i32> {
         front,
     )?;
     let command_targets = command_runs::load_targets()?;
-    let (owner, listener, mut term, mut int) = bind_main_socket(&runtime, front).await?;
+    let (owner, listener, signals) = bind_main_socket(&runtime, front).await?;
     startup_phase("main_socket_bind", bind_started);
     let state_started = Instant::now();
     let accounting = accounting::Accounting::new();
@@ -301,6 +303,8 @@ pub async fn serve(role: Role) -> Result<i32> {
         json!({"pid":std::process::id(),"socketPath":owner.socket,"owner":"rusthrc","role":role,"startupDurationMs":listening.duration_since(boot_started).as_secs_f64()*1000.0}),
     );
     let (shutdown_started, mut shutdown_began) = tokio::sync::oneshot::channel();
+    #[cfg(windows)]
+    let listener = windows::Listener(listener);
     let serving = axum::serve(
         accounting::ObservedListener(listener),
         accounting::observe_writes(app),
@@ -308,7 +312,8 @@ pub async fn serve(role: Role) -> Result<i32> {
         .with_graceful_shutdown(async move {
             let mut requested = owned.lifecycle.requested.subscribe();
             let (reason, grant) = tokio::select! {
-                reason = shutdown(&mut term, &mut int) => (reason, owned.lifecycle.pending_grant.lock().unwrap().clone()),
+                _ = stdin_closed() => ("stdin_closed".into(),owned.lifecycle.pending_grant.lock().unwrap().clone()),
+                reason = signals => (reason, owned.lifecycle.pending_grant.lock().unwrap().clone()),
                 grant = async {
                     loop {
                         if let Some(grant) = requested.borrow_and_update().clone() { break grant; }
@@ -388,6 +393,10 @@ pub async fn serve(role: Role) -> Result<i32> {
     }
     // No child kills or broker disposal: the owner can be replaced by Bun.
     drop(owner);
+    finish_restart(&final_owner)
+}
+
+fn finish_restart(final_owner: &Server) -> Result<i32> {
     let restart = !final_owner.front
         && final_owner
             .lifecycle
@@ -396,16 +405,27 @@ pub async fn serve(role: Role) -> Result<i32> {
             .unwrap()
             .as_ref()
             .is_some_and(|a| a["grant"]["action"] == "restart");
-    if restart {
+    if restart && !crate::keeper::managed() {
         if lifecycle::actuation::systemd_managed() {
             return Ok(lifecycle::actuation::SYSTEMD_RESTART_STATUS);
         }
         if lifecycle::actuation::job_label().is_none() {
-            lifecycle::actuation::successor(&final_owner)?;
+            lifecycle::actuation::successor(final_owner)?;
         }
     }
     Ok(0)
 }
-async fn shutdown(term: &mut Signal, int: &mut Signal) -> String {
-    tokio::select! { _ = int.recv()=>"SIGINT".into(), _ = term.recv()=>"SIGTERM".into() }
+
+async fn stdin_closed() {
+    if !env::args_os().any(|arg| arg == "--shutdown-on-stdin-close") {
+        return std::future::pending::<()>().await;
+    }
+    // A blocking runtime task would keep Tokio alive on a signal-driven exit.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
+    drop(crate::keeper::ACK.lock().await);
 }

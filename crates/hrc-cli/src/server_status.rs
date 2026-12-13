@@ -7,11 +7,8 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{ErrorKind, Read},
-    os::fd::AsRawFd,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 fn text(value: &Value) -> String {
@@ -54,6 +51,14 @@ pub(crate) fn state_root() -> Result<PathBuf> {
 // session list is progress, not an unresponsive tmux. Nonblocking, bounded reads
 // keep both pipes moving without reader threads or waiting for descendant EOF.
 // Only the probe child may be killed; no tmux server/session is killed.
+#[cfg(unix)]
+use std::{
+    io::{ErrorKind, Read},
+    os::fd::AsRawFd,
+    process::{Command, Stdio},
+    time::Instant,
+};
+#[cfg(unix)]
 fn probe(program: &str, args: &[&str], deadline: Instant) -> (i32, String, String, bool) {
     let child = Command::new(program)
         .args(args)
@@ -69,10 +74,7 @@ fn probe(program: &str, args: &[&str], deadline: Instant) -> (i32, String, Strin
     for fd in [stdout.as_raw_fd(), stderr.as_raw_fd()] {
         // These are our own pipe descriptors. Refuse the probe if nonblocking
         // setup fails rather than risk blocking past the diagnostic deadline.
-        let configured = unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0
-        };
+        let configured = hrc_platform::nonblocking(fd);
         if !configured {
             let _ = child.kill();
             let _ = child.wait();
@@ -148,6 +150,11 @@ fn probe(program: &str, args: &[&str], deadline: Instant) -> (i32, String, Strin
         timed_out,
     )
 }
+#[cfg(windows)]
+fn tmux(root: &Path) -> Value {
+    json!({"available":false,"running":false,"sessionCount":0,"sessions":[],"socketPath":root.join("tmux.sock"),"error":"tmux_unsupported_on_windows"})
+}
+#[cfg(unix)]
 fn tmux(root: &Path) -> Value {
     let socket = root.join("tmux.sock");
     // Share the hard cap across version and session probes.
@@ -215,62 +222,17 @@ fn tmux(root: &Path) -> Value {
 }
 
 // Nonblocking AF_UNIX connect with the same 200ms diagnostic budget as Bun.
+#[cfg(windows)]
 fn socket_responsive(path: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    unsafe {
-        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
-        if fd < 0 {
-            return false;
-        }
-        let result = (|| {
-            let mut addr: libc::sockaddr_un = std::mem::zeroed();
-            addr.sun_family = libc::AF_UNIX as _;
-            let bytes = path.as_os_str().as_bytes();
-            if bytes.len() >= addr.sun_path.len() {
-                return false;
-            }
-            for (to, from) in addr.sun_path.iter_mut().zip(bytes) {
-                *to = *from as _;
-            }
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            if libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-                return false;
-            }
-            if libc::connect(
-                fd,
-                &addr as *const _ as *const libc::sockaddr,
-                size_of_val(&addr) as _,
-            ) == 0
-            {
-                return true;
-            }
-            if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINPROGRESS) {
-                return false;
-            }
-            let mut poll = libc::pollfd {
-                fd,
-                events: libc::POLLOUT,
-                revents: 0,
-            };
-            if libc::poll(&mut poll, 1, 200) <= 0 {
-                return false;
-            }
-            let mut error = 0i32;
-            let mut len = size_of_val(&error) as libc::socklen_t;
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_ERROR,
-                &mut error as *mut _ as *mut _,
-                &mut len,
-            ) == 0
-                && error == 0
-        })();
-        libc::close(fd);
-        result
-    }
+    let path = path.to_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(hrc_platform::LocalStream::connect(path).is_ok());
+    });
+    rx.recv_timeout(Duration::from_millis(200)).unwrap_or(false)
 }
-
+#[cfg(unix)]
+use hrc_platform::socket_responsive;
 fn failed(runtime: &Path, state: &Path, message: String) -> Value {
     let pid = runtime.join("server.pid");
     let socket = runtime.join("hrc.sock");

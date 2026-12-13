@@ -186,3 +186,71 @@ pub fn daemonize(log_path: &Path) -> Result<File> {
     println!("{pid}");
     process::exit(0)
 }
+
+pub fn console_columns() -> Option<usize> {
+    use windows_sys::Win32::System::Console::*;
+    let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+    // SAFETY: the output buffer is valid for the duration of the call.
+    (unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut info) } != 0)
+        .then(|| (info.srWindow.Right - info.srWindow.Left + 1) as usize)
+}
+
+pub fn wait_for_key(timeout_ms: Option<f64>) {
+    use windows_sys::Win32::System::{Console::*, Threading::WaitForSingleObject};
+    let start = std::time::Instant::now();
+    // SAFETY: borrowed console handle and a single initialized record.
+    unsafe {
+        let input = GetStdHandle(STD_INPUT_HANDLE);
+        let mut event = INPUT_RECORD::default();
+        let mut count = 0;
+        loop {
+            let wait = timeout_ms.map_or(u32::MAX, |ms| {
+                (ms - start.elapsed().as_secs_f64() * 1000.0).max(0.0) as u32
+            });
+            if WaitForSingleObject(input, wait) != 0
+                || ReadConsoleInputW(input, &mut event, 1, &mut count) == 0
+                || (event.EventType == KEY_EVENT as u16 && event.Event.KeyEvent.bKeyDown != 0)
+            {
+                break;
+            }
+        }
+    }
+}
+
+pub fn check_socket_path(path: &Path) -> Result<()> {
+    ensure!(
+        path.as_os_str().as_encoded_bytes().len() < 108,
+        "AF_UNIX socket path too long (107 bytes maximum): {}",
+        path.display()
+    );
+    Ok(())
+}
+
+/// Resolve existing ancestors before creating any missing directory, including
+/// junctions. Reject traversal in the missing suffix.
+pub fn check_profile_root(path: &Path, profile: &Path) -> Result<()> {
+    let profile = profile.canonicalize()?;
+    ensure!(
+        path.is_absolute()
+            && !path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)),
+        "invalid HRC root: {}",
+        path.display()
+    );
+    for ancestor in path.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(_) => {
+                ensure!(
+                    ancestor.canonicalize()?.starts_with(&profile),
+                    "HRC root outside USERPROFILE: {}",
+                    path.display()
+                );
+                return Ok(());
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    anyhow::bail!("cannot resolve HRC root: {}", path.display())
+}

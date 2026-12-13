@@ -19,6 +19,8 @@ mod js;
 mod launch;
 mod legacy;
 mod local;
+#[cfg(windows)]
+mod local_http;
 mod metrics;
 mod monitor;
 mod parse;

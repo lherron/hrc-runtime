@@ -34,3 +34,20 @@ pub fn handshake<T>(
     socket.set_write_timeout(None)?;
     Ok(result)
 }
+
+/// Unix needs an explicit mode at creation. Windows inherits the profile ACL.
+pub fn private_file() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
+pub fn private_directory() -> std::fs::DirBuilder {
+    let mut options = std::fs::DirBuilder::new();
+    options.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut options, 0o700);
+    options
+}

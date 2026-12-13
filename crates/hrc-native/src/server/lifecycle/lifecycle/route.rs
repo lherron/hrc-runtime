@@ -126,6 +126,11 @@ async fn execute(
     let notes = gates::check(server, request, &grant)
         .await
         .map_err(Refused::Gate)?;
+    if !request.drain {
+        gates::notify_keeper(server, request, &grant)
+            .await
+            .map_err(Refused::Gate)?;
+    }
     claim.keep();
     let mut log = grant.clone();
     log.as_object_mut()
