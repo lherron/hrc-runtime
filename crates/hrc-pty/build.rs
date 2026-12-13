@@ -41,24 +41,43 @@ fn main() {
         ),
     }
 
-    let lib_dir = if env::var("HRC_PTY_BUILD_VT").as_deref() == Ok("1") {
-        let dir = manifest.join("../target/libghostty-vt").join(&pin);
+    let target = env::var("TARGET").unwrap();
+    let windows = target == "x86_64-pc-windows-msvc";
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") && !windows {
+        panic!("no vendored libghostty-vt for {target}");
+    }
+    let filename = if windows {
+        "ghostty-vt.lib"
+    } else {
+        "libghostty-vt.a"
+    };
+    let (lib_dir, archive) = if env::var("HRC_PTY_BUILD_VT").as_deref() == Ok("1") {
+        let dir = PathBuf::from(env::var("OUT_DIR").unwrap())
+            .join("libghostty-vt")
+            .join(&pin);
+        println!("cargo:rerun-if-changed=scripts/build-libghostty-vt.sh");
+        if windows {
+            println!("cargo:rerun-if-changed=scripts/windows-vt.patch");
+            println!("cargo:rerun-if-env-changed=XWIN_ROOT");
+        }
         let status = Command::new("bash")
             .arg(manifest.join("scripts/build-libghostty-vt.sh"))
             .arg(&pin)
             .arg(&dir)
+            .arg(if windows { &target } else { "native" })
             .status()
             .expect("run build-libghostty-vt.sh");
         assert!(status.success(), "building libghostty-vt {pin} failed");
         println!("cargo:rerun-if-changed={}", dir.join("COMMIT").display());
-        dir
+        let archive = dir.join("zig-out/lib").join(filename);
+        (dir, archive)
     } else {
-        manifest.join("vendor").join(&pin)
-    };
-    let archive = if lib_dir.join("lib/libghostty-vt.a").exists() {
-        lib_dir.join("lib/libghostty-vt.a")
-    } else {
-        lib_dir.join("zig-out/lib/libghostty-vt.a")
+        let dir = manifest.join("vendor").join(&pin);
+        let mut lib = dir.join("lib");
+        if windows {
+            lib.push(target);
+        }
+        (dir, lib.join(filename))
     };
     let built = read_trimmed(&lib_dir.join("COMMIT"));
     assert_eq!(
@@ -82,7 +101,7 @@ fn main() {
     // ld64 would prefer the dylib.
     let link_dir = PathBuf::from(env::var("OUT_DIR").unwrap()).join("lib");
     fs::create_dir_all(&link_dir).unwrap();
-    fs::copy(&archive, link_dir.join("libghostty-vt.a")).unwrap();
+    fs::copy(&archive, link_dir.join(filename)).unwrap();
     println!("cargo:rustc-link-search=native={}", link_dir.display());
     println!("cargo:rustc-link-lib=static=ghostty-vt");
 }

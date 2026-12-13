@@ -255,9 +255,9 @@ hrc-pty-record-answers harness="claude":
     {{rbuild}} --mac --pull {{mac_debug}}/hrc-pty cargo build --manifest-path crates/Cargo.toml --locked -p hrc-pty
     python3 crates/hrc-pty/e2e/record_answers.py --binary {{mac_debug}}/hrc-pty --harness {{harness}} --out "${HRC_PTY_RECORD_ARTIFACTS:-/tmp/hrc-pty-record-$(date +%s)-$$}"
 
-# Rebuild hrc-pty's vendored libghostty-vt from scriptable-ghostty (zig 0.17; after moving GHOSTTY_COMMIT)
-hrc-pty-vendor-lib:
-    bash crates/hrc-pty/scripts/vendor-libghostty-vt.sh
+# Rebuild pinned VT with Zig 0.17. Run native first after a repin, then x86_64-pc-windows-msvc (cargo-xwin SDK).
+hrc-pty-vendor-lib target="native":
+    bash crates/hrc-pty/scripts/vendor-libghostty-vt.sh {{quote(target)}}
 
 # Clean build artifacts
 clean:

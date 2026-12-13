@@ -1,0 +1,62 @@
+diff --git a/build.zig b/build.zig
+index 9e0559cda..1ba9acb5e 100644
+--- a/build.zig
++++ b/build.zig
+@@ -221,4 +221,7 @@ pub fn build(b: *std.Build) !void {
+         &mod,
+     );
++    b.step("windows-vt", "Install static VT").dependOn(&b.addInstallLibFile(
++        libghostty_vt_static.output, "ghostty-vt.lib",
++    ).step);
+     if (config.is_dep) {
+         // If we're a dependency, we need to install everything as-is
+diff --git a/pkg/highway/build.zig b/pkg/highway/build.zig
+index cdf8d7ecb..c25712649 100644
+--- a/pkg/highway/build.zig
++++ b/pkg/highway/build.zig
+@@ -30,4 +30,5 @@ pub fn build(b: *std.Build) !void {
+         .use_llvm = true,
+     });
++    lib.setLibCFile(.{ .cwd_relative = b.graph.environ_map.get("XWIN_LIBC").? });
+
+     lib.root_module.addIncludePath(b.path("src/cpp"));
+diff --git a/pkg/simdutf/build.zig b/pkg/simdutf/build.zig
+index 707bdd566..1403666b2 100644
+--- a/pkg/simdutf/build.zig
++++ b/pkg/simdutf/build.zig
+@@ -25,4 +25,5 @@ pub fn build(b: *std.Build) !void {
+         .linkage = .static,
+     });
++    lib.setLibCFile(.{ .cwd_relative = b.graph.environ_map.get("XWIN_LIBC").? });
+     lib.root_module.addIncludePath(b.path("vendor"));
+
+diff --git a/pkg/wuffs/build.zig b/pkg/wuffs/build.zig
+index 80252a3e3..14700343a 100644
+--- a/pkg/wuffs/build.zig
++++ b/pkg/wuffs/build.zig
+@@ -44,5 +44,5 @@ pub fn build(b: *std.Build) !void {
+         const wuffs_dep = b.lazyDependency("wuffs", .{}) orelse break :translate;
+         const include_paths: []const std.Build.LazyPath = switch (windows) {
+-            true => &.{wuffs_dep.path("release/c")},
++            true => &.{ b.path("include"), wuffs_dep.path("release/c") },
+
+             // Wuffs only needs stdlib.h and string.h from libc, and only for
+@@ -98,5 +98,7 @@ pub fn build(b: *std.Build) !void {
+             .include_paths = include_paths,
+             .link_libc = windows,
+-            .extra_args = macro_flags,
++            // The translator defines MSVC architecture macros but lacks MSVC
++            // byte-swap intrinsics. Select the portable inline declarations.
++            .extra_args = try std.mem.concat(b.allocator, []const u8, &.{ macro_flags, &.{"-U_M_X64"} }),
+         });
+
+diff --git a/src/build/GhosttyLibVt.zig b/src/build/GhosttyLibVt.zig
+index 7e0662ec2..50a05ef4a 100644
+--- a/src/build/GhosttyLibVt.zig
++++ b/src/build/GhosttyLibVt.zig
+@@ -251,4 +251,5 @@ fn initLib(
+         .version = zig.version,
+     });
++    lib.setLibCFile(.{ .cwd_relative = b.graph.environ_map.get("XWIN_LIBC").? });
+     if (kind == .shared and target.result.os.tag.isDarwin()) {
+         // Zig has no option for the compatibility version and always writes
