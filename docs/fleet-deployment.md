@@ -6,11 +6,12 @@ Moved from the root `AGENTS.md`. The authoritative build/deploy digest is
 `~/praesidium/build_deploy_guide.md`; daemon operation is in
 [operations-runbook.md](operations-runbook.md).
 
-Four logical nodes have their own checkouts, releases, and daemons. **svc** runs
+Four logical nodes build from their own checkouts. **svc** runs
 on `mini` (user `lherron`), **max3** is a separate workstation, **hrcdev** is a
 Tart guest VM hosted on max3, and **delta** is an x86_64 Linux workstation.
 Use `just deploy-svc`, `deploy-max3`, `deploy-hrcdev`, or `deploy-delta` to
-target one node. Use `just fleet-status` for a read-only parity table and
+target one node. Alphawin consumes a Windows release built on max3 via
+`just deploy-alphawin`. Use `just fleet-status` for a read-only parity table and
 `just deploy-fleet` to bring svc, hrcdev, and Delta to the builds max3 is running.
 
 **The deploy installs aspd and HRC in dependency order**, each with its own
@@ -112,6 +113,60 @@ Parity is measured in **sourceCommit, never setVersion** — every node's `just
 install` / `build-asp-release` mints its own timestamped version or release ID
 from the same commit. ASP *package* parity inside HRC follows from bun.lock at the
 hrc target commit; the aspd *service* is a separate target.
+
+### Alphawin on Windows 11
+
+Alphawin consumes x86_64 MSVC builds from max3. It has no HRC checkout.
+It appears in `just fleet-status` but is outside `deploy-fleet` and
+`deploy-chain` until enrollment. Run these recipes from max3.
+
+* `just build-windows <ref>` fetches origin/main, requires containment,
+  and builds a Git archive with cargo-xwin and the vendored libghostty-vt.
+  The last line names the tarball in scratch. Its manifest records the
+  HRC build and the ASP contract versions from that revision's bun.lock.
+* `just install-alphawin <ref>` builds and stages the first release only.
+  It checks SHA-256 after scp, then checks the executable's build info
+  against the manifest and requested commit. The SSH alias must log into
+  the intended user's profile. Use pwsh 7.5 or newer. The initial install
+  adds `%USERPROFILE%\\praesidium\\bin` to the user Path. In a fresh shell
+  `hrc.cmd` follows the same junction as the scheduled task.
+* Next install ASP from agent-spaces. It needs HRC's keeper. Configure
+  `var\\config\\hrc\\owner.env` with the node's wrkq address, token file,
+  ASP roots and absolute `HRC_ASPD_SOCKET` pointing at
+  `%USERPROFILE%\\praesidium\\var\\aspd\\run\\aspd.sock`. Expand paths before
+  writing the file. Keep the default var/run/hrc and var/state/hrc roots.
+  Configure federation before enrolling. With the interactive user signed
+  in, run the following from the profile in pwsh.
+
+```powershell
+$current = "$env:USERPROFILE\\praesidium\\var\\hrc-owner\\hrc-runtime-current"
+& "$current\\hrc-owner.ps1" register
+& "$current\\hrc-owner.ps1" status
+```
+
+The `hrc` task runs `ensure`. Explorer starts the door-only keeper, which
+launches rusthrc directly with a 45-second grace period. See the
+[keeper controls](../crates/hrc-keeper/README.md) for durable stops and
+unregistration. The keeper itself can stay on an older release.
+
+`just deploy-alphawin <ref> <aspd> <restart>` defaults to `@max3 @max3 wait`.
+Both running and selected HRC commits must be ancestors of the target.
+As on a sole Delta, ASP must already be serving the target. Use `current`
+to pin the live ASP commit. The driver checks agent-spaces'
+`just aspd-status-windows alphawin` and HRC's own probe before staging
+and after readback. A Mable primary handles any required ASP change with
+`just aspd-deploy-windows alphawin <full-sha>` in agent-spaces.
+
+Under `var\\hrc-owner`, stage selects an immutable
+`hrc-runtime-releases\\release-*` by moving the `hrc-runtime-current`
+junction. It keeps the selected release, newest five and releases with
+live executables, including PTYs and other services' keepers. As on Delta,
+a pending schema requires a checked backup before selection. The invoking
+seat requests the restart through the lifecycle door. Boot-check reads
+the owner log after the pre-restart byte mark and checks the store.
+Readback requires the selected commit, keeper child PID and creation time,
+and this boot's complete broker warmup. A refused restart leaves the
+selection staged. Rerun the recipe from an authorized seat.
 
 ### Delta on Linux
 

@@ -368,6 +368,22 @@ deploy-hrcdev ref="@max3" aspd="@max3" restart="wait":
 deploy-delta ref="@max3" aspd="@max3" restart="wait":
     @just _deploy-node "delta" "delta" "{{ ref }}" "{{ aspd }}" "{{ restart }}" "no-publish"
 
+# Windows consumers are explicit until enrollment.
+[positional-arguments]
+build-windows ref="origin/main":
+    #!/usr/bin/env bash
+    exec bash scripts/windows-release.sh build "$1"
+
+[positional-arguments]
+install-alphawin ref="origin/main":
+    #!/usr/bin/env bash
+    exec bash scripts/windows-release.sh initial "$1"
+
+[positional-arguments]
+deploy-alphawin ref="@max3" aspd="@max3" restart="wait":
+    #!/usr/bin/env bash
+    exec just _deploy-node alphawin alphawin "$1" "$2" "$3" no-publish
+
 # order=migration: hrcdev, svc, max3, delta, with schema comparison after each.
 
 # Wait for post-push verify, then deploy the HRC SHA to svc, max3, hrcdev, and Delta.
@@ -499,7 +515,11 @@ fleet-status:
 
     probe() {
       local label="$1" target="$2" out status health hrc aspd owner cli kernel coherent actual_node
-      out="$(run_on_node "$label" "$target" "$node_probe" 2>/dev/null)"
+      if [[ "$label" == alphawin ]]; then
+        out="$(bash scripts/windows-release.sh owner fleet 2>/dev/null)" || out=""
+      else
+        out="$(run_on_node "$label" "$target" "$node_probe" 2>/dev/null)"
+      fi
       status="$(sed -n '1p' <<<"$out")"
       if [[ -z "$status" || "$status" == '{}' ]]; then
         printf '%-8s %-12s %s\n' "$label" 'unreachable' '-'
@@ -516,7 +536,7 @@ fleet-status:
       hrc="$(jq -r '.release.hrcBuild.sourceCommit // "unknown"' <<<"$status")"
       aspd="$(jq -r 'if .api.aspd.reachable == true then (.api.aspd.release.sourceCommit // "unidentified")[0:8] else "DOWN" end' <<<"$status")"
       # The running binary names the owner: Bun's hrc CLI or the native rusthrc (T-11893).
-      owner="$(jq -r '.binaryPath // "" | if endswith("/rusthrc") then "rusthrc" elif . == "" then "unknown" else "bun" end' <<<"$status")"
+      owner="$(jq -r '.binaryPath // "" | if endswith("/rusthrc") or endswith("\\rusthrc.exe") then "rusthrc" elif . == "" then "unknown" else "bun" end' <<<"$status")"
       coherent="$(jq -r '.release.runningEqualsInstalled // false' <<<"$status")"
       printf '%-8s %-12s %-10s %-10s %-8s %-8s %-28s %s\n' \
         "$label" "$health" "${hrc:0:8}" "$aspd" "$owner" "${cli:-unknown}" "${kernel:-unknown}" \
@@ -528,6 +548,7 @@ fleet-status:
     probe svc 'mini'
     probe hrcdev 'hrcdev'
     probe delta 'delta'
+    probe alphawin 'alphawin'
 
     # Harness tool versions. Read through a LOGIN shell so PATH matches what the
     # node's agents get (mini's codex lives under nvm, invisible to a bare ssh
@@ -738,6 +759,9 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
     phase1_log="$(mktemp "$deploy_scratch/deploy-{{ expected-node }}.XXXXXX")"
     trap 'rm -f "$phase1_log"' EXIT
     # ---- phase 1 on the node: containment, aspd, install ----------------------
+    if [[ '{{ expected-node }}' == alphawin ]]; then
+      bash scripts/windows-release.sh prepare "$target_ref" "$aspd_ref" | tee "$phase1_log"
+    else
     {
       cat '{{ justfile_directory() }}/scripts/hrc-cli-path.sh'
       cat <<'REMOTE'
@@ -800,15 +824,6 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
 
     # containment — every target is contained by freshly fetched origin/main
     #   (`just install` enforces this itself, but only after the checkout moved)
-    resolve_target() {
-      local dir="$1" ref="$2" what="$3" sha
-      git -C "$dir" fetch --quiet --prune origin main
-      sha="$(git -C "$dir" rev-parse --verify --quiet "${ref}^{commit}")" ||
-        fail "cannot resolve $what target ref ${ref} in this checkout"
-      git -C "$dir" merge-base --is-ancestor "$sha" origin/main ||
-        fail "$what target ${sha} is not contained by freshly fetched origin/main"
-      printf '%s\n' "$sha"
-    }
     # The hrc checkout, when it has to MOVE, must be main, clean, and at or
     # behind its target (direction: --ff-only cannot move backwards, so a
     # checkout ahead of the target would no-op and report green). This runs
@@ -1006,6 +1021,7 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
     REMOTE
     } | ssh -o BatchMode=yes -o ConnectTimeout=10 "{{ ssh-target }}" \
       bash -s -- "{{ expected-node }}" "$target_ref" "$aspd_ref" "{{ restart }}" "{{ publication }}" | tee "$phase1_log"
+    fi
 
     # ---- restart, from the invoking seat (T-09861) ---------------------------
     # Install and restart stay ONE recipe invocation. The restart runs in THIS
@@ -1025,15 +1041,19 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
       # boot. schema-state reads the store with the installed release's own
       # rusthrc, read-only; stage backs the store up when that reading is
       # pending, and boot-check reads the boots after the restart back.
-      owner_script='{{ justfile_directory() }}/scripts/hrc-owner.sh'
-      on_node() { ssh -o BatchMode=yes -o ConnectTimeout=10 "{{ ssh-target }}" bash -s -- "$@" < "$owner_script"; }
-      owner="$(on_node kind)"
-      [[ "$owner" == rusthrc ]] || { echo "deploy-{{ expected-node }}: owner is ${owner}, not rusthrc" >&2; exit 1; }
-      schema="$(on_node schema-state)"
-      case "$schema" in
-        current | pending) on_node stage --expect-commit "$target_sha" ;;
-        *) echo "deploy-{{ expected-node }}: installed schema is ${schema}; refusing the deploy before any backup or stage" >&2; exit 1 ;;
-      esac
+      if [[ '{{ expected-node }}' == alphawin ]]; then
+        on_node() { bash scripts/windows-release.sh owner "$@"; }
+      else
+        owner_script='{{ justfile_directory() }}/scripts/hrc-owner.sh'
+        on_node() { ssh -o BatchMode=yes -o ConnectTimeout=10 "{{ ssh-target }}" bash -s -- "$@" < "$owner_script"; }
+        owner="$(on_node kind)"
+        [[ "$owner" == rusthrc ]] || { echo "deploy-{{ expected-node }}: owner is ${owner}, not rusthrc" >&2; exit 1; }
+        schema="$(on_node schema-state)"
+        case "$schema" in
+          current | pending) on_node stage --expect-commit "$target_sha" ;;
+          *) echo "deploy-{{ expected-node }}: installed schema is ${schema}; refusing the deploy before any backup or stage" >&2; exit 1 ;;
+        esac
+      fi
       log_mark="$(on_node log-mark)"
       [[ "$log_mark" =~ ^[0-9]+$ ]] || { echo "deploy-{{ expected-node }}: owner log mark is not a byte count: ${log_mark}" >&2; exit 1; }
       case '{{ restart }}' in
@@ -1055,6 +1075,10 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
       on_node boot-check "$log_mark"
     fi
 
+    if [[ '{{ expected-node }}' == alphawin ]]; then
+      bash scripts/windows-release.sh readback "$target_sha" "$aspd_sha"
+      exit 0
+    fi
     just _node-readback "{{ ssh-target }}" "{{ expected-node }}" "$target_sha" "$aspd_sha" "$aspd_release" "{{ publication }}"
 
     # C1b: retirement is a deploy mutation, after the full running-revision proof.

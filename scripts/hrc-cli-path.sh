@@ -32,3 +32,14 @@ else:
     print('foreign')
 PY
 }
+
+# Shared containment check for satellite builds. The driver defines fail.
+resolve_target() {
+  local dir="$1" ref="$2" what="$3" sha
+  git -C "$dir" fetch --quiet --prune origin main
+  sha="$(git -C "$dir" rev-parse --verify --quiet "${ref}^{commit}")" ||
+    fail "cannot resolve $what target ref ${ref} in this checkout"
+  git -C "$dir" merge-base --is-ancestor "$sha" origin/main ||
+    fail "$what target ${sha} is not contained by freshly fetched origin/main"
+  printf '%s\n' "$sha"
+}
