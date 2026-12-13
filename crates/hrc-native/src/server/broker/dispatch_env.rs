@@ -164,6 +164,11 @@ pub(super) fn dispatch_environment(
         envs["WRKQD_TOKEN_FILE"] = file.clone().into();
     }
     envs["HRC_MAIL_STOP_SOCKET"] = json!(daemon.runtime_root.join("hrc.sock"));
+    #[cfg(windows)]
+    {
+        // The Windows PTY starts the harness with only the composed environment.
+        envs["HRC_RUNTIME_DIR"] = json!(daemon.runtime_root);
+    }
     Ok(envs)
 }
 
