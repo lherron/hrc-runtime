@@ -45,7 +45,6 @@ impl Owner {
     /// has its own. A held flock means a live front; a stale file is reclaimed,
     /// so launchd can respawn the front after a crash.
     pub(super) fn acquire_front(runtime: &Path) -> Result<Self> {
-        use std::os::fd::AsRawFd;
         fs::create_dir_all(runtime)?;
         let socket = runtime.join("hrc.sock");
         let lock = runtime.join("rusthrc-front.lock");
@@ -54,7 +53,7 @@ impl Owner {
             .create(true)
             .truncate(false)
             .open(&lock)?;
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if !hrc_platform::lock_front(&file) {
             bail!("rusthrc front already running ({} is held)", lock.display());
         }
         if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
@@ -261,54 +260,8 @@ fn owner_alive(owner: &LockOwner) -> Result<bool> {
     pid_alive(owner.pid)
 }
 
-/// isLiveProcess: ESRCH is dead, EPERM is alive, anything else is an error.
-pub(in crate::server) fn pid_alive(pid: i32) -> Result<bool> {
-    if unsafe { libc::kill(pid, 0) } == 0 {
-        return Ok(true);
-    }
-    let e = std::io::Error::last_os_error();
-    match e.raw_os_error() {
-        Some(libc::ESRCH) => Ok(false),
-        Some(libc::EPERM) => Ok(true),
-        _ => Err(e.into()),
-    }
-}
-
-/// Date.now() - os.uptime() in epoch milliseconds.
-#[cfg(target_os = "macos")]
-fn boot_ms() -> Option<f64> {
-    let mut boot = libc::timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
-    let mut size = size_of::<libc::timeval>();
-    let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
-    let rc = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            2,
-            (&mut boot as *mut libc::timeval).cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc == 0).then(|| boot.tv_sec as f64 * 1000.0 + f64::from(boot.tv_usec) / 1000.0)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn boot_ms() -> Option<f64> {
-    let uptime: f64 = fs::read_to_string("/proc/uptime")
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
-    Some(now.as_secs_f64() * 1000.0 - uptime * 1000.0)
-}
+use hrc_platform::boot_ms;
+pub(in crate::server) use hrc_platform::pid_alive;
 
 /// isUnixSocketResponsive: only ENOENT/ECONNREFUSED/ENOTSOCK are silent; a
 /// timeout or any other error conservatively counts as a live listener.

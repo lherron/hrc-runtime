@@ -2,7 +2,6 @@
 //! owning release's `evidence-read` mode, one JSON request on stdin, one
 //! response on stdout, its own process group, a minimal environment, a stdout
 //! cap and a timeout.
-use anyhow::Result;
 use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{
@@ -29,25 +28,6 @@ fn failed(outcome: &str, detail: Value, stdout_bytes: usize) -> Call {
     }
 }
 
-/// A bounded one-shot command (`ps`); None on timeout.
-pub async fn bounded(argv: &[&str], timeout: Duration) -> Result<Option<std::process::Output>> {
-    let mut cmd = Command::new(argv[0]);
-    cmd.args(&argv[1..]).kill_on_drop(true);
-    match tokio::time::timeout(timeout, cmd.env("PRAESIDIUM_CALLER", "rusthrc").output()).await {
-        Ok(out) => Ok(Some(out?)),
-        Err(_) => Ok(None),
-    }
-}
-
-fn kill_group(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        // The reader leads its own group: helper grandchildren go with it.
-        unsafe {
-            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
-        }
-    }
-}
-
 pub async fn call(
     executable: &str,
     ledger: &str,
@@ -67,18 +47,17 @@ pub async fn call(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
         .kill_on_drop(true);
-    for key in ["PATH", "HOME", "TMPDIR", "LANG"] {
+    for key in ["PATH", hrc_common::home_key(), "TMPDIR", "LANG"] {
         if let Ok(v) = std::env::var(key) {
             cmd.env(key, v);
         }
     }
-    let mut child = match cmd.env("PRAESIDIUM_CALLER", "rusthrc").spawn() {
-        Ok(c) => c,
-        Err(e) => return failed("reader_failed", json!({"error":e.to_string()}), 0),
-    };
-    let pid = child.id();
+    let (mut child, group) =
+        match crate::server::process::spawn_tree(cmd.env("PRAESIDIUM_CALLER", "rusthrc")) {
+            Ok(c) => c,
+            Err(e) => return failed("reader_failed", json!({"error":e.to_string()}), 0),
+        };
     let body = request.to_string();
     let mut stdin = child.stdin.take();
     let mut stdout = child.stdout.take();
@@ -118,7 +97,7 @@ pub async fn call(
     let (overflow, out, err) = match tokio::time::timeout(timeout, Box::pin(run)).await {
         Ok(r) => r,
         Err(_) => {
-            kill_group(pid);
+            group.kill_group();
             let _ = child.wait().await;
             return failed(
                 "reader_timeout",
@@ -128,7 +107,7 @@ pub async fn call(
         }
     };
     if overflow {
-        kill_group(pid);
+        group.kill_group();
         let _ = child.wait().await;
         return failed(
             "reader_contract_violation",
@@ -139,7 +118,7 @@ pub async fn call(
     let code = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(Ok(status)) => status.code(),
         _ => {
-            kill_group(pid);
+            group.kill_group();
             return failed(
                 "reader_timeout",
                 json!({"timeoutMs":timeout.as_millis() as u64}),

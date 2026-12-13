@@ -50,7 +50,7 @@ fn jobs() -> Vec<Job> {
         return vec![];
     }
     let domain = format!("gui/{}", unsafe { libc::getuid() });
-    let home = std::env::var_os("HOME")
+    let home = std::env::var_os(hrc_common::home_key())
         .map(PathBuf::from)
         .unwrap_or_default();
     [std::env::var("HRC_LAUNCHD_LABEL").unwrap_or_else(|_| LEGACY_LABEL.into())]
@@ -157,7 +157,6 @@ fn wait_until(timeout: f64, mut ready: impl FnMut() -> bool) -> bool {
     }
 }
 fn front_locked(runtime: &Path) -> bool {
-    use std::os::fd::AsRawFd;
     let lock = match fs::OpenOptions::new()
         .read(true)
         .open(runtime.join("rusthrc-front.lock"))
@@ -165,8 +164,8 @@ fn front_locked(runtime: &Path) -> bool {
         Ok(lock) => lock,
         Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
     };
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
+    if hrc_platform::lock_front(&lock) {
+        hrc_platform::unlock_front(&lock);
         false
     } else {
         true
@@ -254,16 +253,7 @@ pub(super) fn prepare(args: &Parsed<'_>) -> Result<bool> {
         .stdin(std::process::Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
-    use std::os::unix::process::CommandExt;
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() < 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
-    }
+    hrc_platform::detach(&mut command);
     let child = command
         .env("PRAESIDIUM_CALLER", "hrc-cli")
         .spawn()

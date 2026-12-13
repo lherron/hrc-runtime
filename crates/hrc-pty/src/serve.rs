@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -95,7 +95,7 @@ struct State {
     child_gen: u64,
     broker: ProcInfo,
     /// The broker's process group, until a waiter has seen it empty.
-    broker_group: Option<u32>,
+    broker_group: Option<Arc<hrc_platform::ProcessTree>>,
     size: (u16, u16),
     cell_px: Option<(u32, u32)>,
     clients: HashMap<String, AttachedClient>,
@@ -225,73 +225,6 @@ fn random_id() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Double-fork and setsid (§4.1). The original process waits on a pipe until
-/// the grandchild has bound the socket, so a caller that sees exit 0 can dial.
-fn daemonize(log_path: &Path) -> anyhow::Result<File> {
-    let mut fds = [0; 2];
-    // SAFETY: pipe fills two fds.
-    anyhow::ensure!(unsafe { libc::pipe(fds.as_mut_ptr()) } == 0, "pipe");
-    // CLOEXEC: the broker and child must not inherit the ready pipe, or the
-    // waiting parent never sees EOF.
-    for fd in fds {
-        // SAFETY: fcntl on fds just returned by pipe.
-        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-    }
-    // SAFETY: fork before any thread exists; both branches only call
-    // async-signal-safe functions until they exec or continue single-threaded.
-    match unsafe { libc::fork() } {
-        -1 => bail!("fork failed"),
-        0 => {}
-        _ => {
-            // SAFETY: fds[0] is ours; the write end belongs to the child.
-            unsafe { libc::close(fds[1]) };
-            // SAFETY: fds[0] is a valid owned fd.
-            let mut ready = unsafe { File::from_raw_fd(fds[0]) };
-            let mut report = String::new();
-            let _ = ready.read_to_string(&mut report);
-            if let Some(pid) = report.strip_prefix("ready ") {
-                println!("{}", pid.trim());
-                std::process::exit(0);
-            }
-            eprintln!(
-                "hrc-pty serve failed to start: {}",
-                if report.is_empty() {
-                    "no report"
-                } else {
-                    &report
-                }
-            );
-            std::process::exit(1);
-        }
-    }
-    // SAFETY: as above; the session leader forks once more so the server can
-    // never reacquire a controlling terminal.
-    unsafe {
-        libc::close(fds[0]);
-        libc::setsid();
-        match libc::fork() {
-            -1 => libc::_exit(1),
-            0 => {}
-            _ => libc::_exit(0),
-        }
-    }
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(log_path)?;
-    let null = File::open("/dev/null")?;
-    // SAFETY: dup2 onto the standard fds.
-    unsafe {
-        libc::dup2(null.as_raw_fd(), 0);
-        libc::dup2(log.as_raw_fd(), 1);
-        libc::dup2(log.as_raw_fd(), 2);
-        libc::umask(0o077);
-    }
-    // SAFETY: fds[1] is the pipe's write end, now owned here.
-    Ok(unsafe { File::from_raw_fd(fds[1]) })
-}
-
 /// Children start with no blocked signals and default SIGPIPE, whatever this
 /// process set for itself. Async-signal-safe; runs in `pre_exec`.
 fn reset_child_signals() {
@@ -331,7 +264,7 @@ pub(crate) fn run(args: ServeArgs) -> anyhow::Result<()> {
     let ready = if args.foreground {
         None
     } else {
-        Some(daemonize(&log_path)?)
+        Some(hrc_platform::daemonize(&log_path)?)
     };
     // Whatever happens, the waiting parent hears it and the pipe closes.
     match start(&args, socket, &ipc_dir) {
@@ -381,7 +314,7 @@ fn start(args: &ServeArgs, socket: PathBuf, ipc_dir: &Path) -> anyhow::Result<Ar
         UnixListener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     let pid_file = ipc_dir.join("hrcpty.pid");
-    fs::write(&pid_file, format!("{}\n", std::process::id()))?;
+    hrc_platform::write_supervisor(&pid_file)?;
     let cell_px = responder.recorded_cell_px();
     let shared = Arc::new(Shared {
         state: Mutex::new(State {
@@ -468,16 +401,15 @@ fn spawn_broker(
     }
     // Its own process group: whatever the broker starts (Codex's app-server)
     // is signalled with it, and the pty child, its own session, is not.
-    let mut child = cmd
-        .process_group(0)
-        .args(&argv[1..])
+    cmd.args(&argv[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(stderr)
-        .env("PRAESIDIUM_CALLER", "hrc-pty")
-        .spawn()
-        .with_context(|| format!("spawn broker {}", argv[0]))?;
+        .env("PRAESIDIUM_CALLER", "hrc-pty");
+    let (mut child, group) =
+        hrc_platform::spawn_tree(&mut cmd).with_context(|| format!("spawn broker {}", argv[0]))?;
     let pid = child.id();
+    let group = Arc::new(group);
     {
         let mut st = shared.state.lock().unwrap();
         st.broker = ProcInfo {
@@ -486,7 +418,7 @@ fn spawn_broker(
             code: None,
             signal: None,
         };
-        st.broker_group = Some(pid);
+        st.broker_group = Some(group.clone());
     }
     log(&format!("broker pid {pid} (own process group)"));
     let shared = shared.clone();
@@ -504,7 +436,7 @@ fn spawn_broker(
         // Any broker exit ends what it started (T-12162 §4.2 step 7): rusthrc
         // crash-marks the runtime without ending the lease, so nothing else
         // would stop an app-server the broker leaves behind.
-        end_group(pid, Duration::from_secs(5));
+        group.end(Duration::from_secs(5), log);
         shared.state.lock().unwrap().broker_group = None;
         // REV 4: no respawn. rusthrc treats the b.sock close as the runtime's
         // crash; Claude, attach and capture are untouched.
@@ -516,41 +448,11 @@ fn spawn_broker(
     Ok(())
 }
 
-fn group_alive(pgid: u32) -> bool {
-    // SAFETY: signal 0 only probes for the group's existence.
-    let probed = unsafe { libc::killpg(pgid as i32, 0) };
-    probed == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-/// TERM a process group, then KILL it if any member outlives `grace`.
-fn end_group(pgid: u32, grace: Duration) {
-    // SAFETY: killpg on a group this process created.
-    if unsafe { libc::killpg(pgid as i32, libc::SIGTERM) } != 0 {
-        return;
-    }
-    let deadline = Instant::now() + grace;
-    while group_alive(pgid) {
-        if Instant::now() >= deadline {
-            log(&format!(
-                "broker group {pgid} outlived {grace:?} after TERM; KILL"
-            ));
-            // SAFETY: as above.
-            unsafe { libc::killpg(pgid as i32, libc::SIGKILL) };
-            let killed = Instant::now() + Duration::from_secs(1);
-            while group_alive(pgid) && Instant::now() < killed {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 fn signal_child(shared: &Shared, sig: i32) -> bool {
     let st = shared.state.lock().unwrap();
     match (st.child.pid, st.child.running) {
         // SAFETY: the child is a session leader, so its pgid is its pid.
-        (Some(pid), true) => unsafe { libc::killpg(pid as i32, sig) == 0 },
+        (Some(pid), true) => hrc_platform::signal_group(pid, sig),
         _ => false,
     }
 }
@@ -566,13 +468,13 @@ fn shutdown(shared: &Arc<Shared>) {
             return;
         }
         st.shutting_down = true;
-        st.broker_group
+        st.broker_group.clone()
     };
     log("shutdown");
     let deadline = Instant::now() + Duration::from_secs(5);
-    let broker = group.map(|pgid| {
+    let broker = group.map(|group| {
         std::thread::spawn(move || {
-            end_group(pgid, deadline.saturating_duration_since(Instant::now()))
+            group.end(deadline.saturating_duration_since(Instant::now()), log)
         })
     });
     let st = shared.state.lock().unwrap();
@@ -1024,7 +926,8 @@ fn spawn(shared: &Arc<Shared>, params: &Value) -> anyhow::Result<Value> {
     unsafe {
         cmd.pre_exec(|| {
             reset_child_signals();
-            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+            hrc_platform::new_session()?;
+            if libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())

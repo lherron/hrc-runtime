@@ -465,7 +465,8 @@ async fn refusal(server: &Shared, row: &Row, invocation: &str) -> Option<(&'stat
 /// An expired revivable runtime needs positive evidence its worker is gone.
 async fn worker_gone_refusal(row: &Row, socket: Option<&str>) -> Option<(&'static str, String)> {
     let Ok(Some(out)) =
-        reader::bounded(&["ps", "-axww", "-o", "command="], Duration::from_secs(5)).await
+        crate::server::process::probe(hrc_platform::Probe::WideCommands, Duration::from_secs(5))
+            .await
     else {
         return Some((
             "offline_read_worker_live",

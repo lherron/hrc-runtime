@@ -181,19 +181,18 @@ pub(super) async fn observe_claim(
         .filter(|p| p["dead"] == false && p["pid"].as_i64().unwrap_or(0) > 0)
         .and_then(|p| p["pid"].as_i64());
     let command = match live_pid {
-        Some(pid) => match bounded(
-            &["ps", "-p", &pid.to_string(), "-o", "command="],
-            PS_PROBE_TIMEOUT,
-        )
-        .await?
-        {
-            None => bail!("ps probe timed out for pid {pid}"),
-            Some(out) if out.status.success() => {
-                Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-                    .filter(|c| !c.is_empty())
+        Some(pid) => {
+            match crate::server::process::probe(hrc_platform::Probe::Command(pid), PS_PROBE_TIMEOUT)
+                .await?
+            {
+                None => bail!("ps probe timed out for pid {pid}"),
+                Some(out) if out.status.success() => {
+                    Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+                        .filter(|c| !c.is_empty())
+                }
+                Some(_) => None,
             }
-            Some(_) => None,
-        },
+        }
         None => None,
     };
     // processCommandIdentifiesRuntimeBroker
@@ -877,13 +876,18 @@ async fn ipc_dir_sweep(
         );
     }
     // Process argv is mandatory negative evidence: without it, keep everything.
-    let commands = match bounded(&["ps", "-axo", "command="], Duration::from_secs(5)).await {
-        Ok(Some(out)) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
-        _ => {
-            r["errors"] = (r["errors"].as_i64().unwrap_or(0) + dirs.len() as i64).into();
-            return Ok(());
-        }
-    };
+    let commands =
+        match crate::server::process::probe(hrc_platform::Probe::Commands, Duration::from_secs(5))
+            .await
+        {
+            Ok(Some(out)) if out.status.success() => {
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            }
+            _ => {
+                r["errors"] = (r["errors"].as_i64().unwrap_or(0) + dirs.len() as i64).into();
+                return Ok(());
+            }
+        };
     let mut refreshed = false;
     for dir in dirs {
         let step: Result<()> = async {
@@ -995,7 +999,10 @@ pub(super) async fn renderer_sweep(
     }
     // Holder state is mandatory evidence: without it every candidate stays.
     let started = std::time::Instant::now();
-    let held = match bounded(&["lsof", "-b", "-w", "-U", "-Fn"], holder_timeout).await {
+    #[cfg(unix)]
+    let held = match crate::server::process::bounded(hrc_platform::socket_holders(), holder_timeout)
+        .await
+    {
         Ok(Some(out)) if out.status.success() => {
             r["holderEnumerationOutcome"] = "ok".into();
             Some(lsof_paths(&String::from_utf8_lossy(&out.stdout)))
@@ -1023,6 +1030,31 @@ pub(super) async fn renderer_sweep(
             );
             None
         }
+    };
+    #[cfg(windows)]
+    let held = {
+        let mut live = HashSet::new();
+        for name in &entries {
+            let path = dir.join(name);
+            // No holder list on Windows. Only a refused connection establishes
+            // absence. A timeout or any other error must preserve the socket.
+            match tokio::time::timeout(holder_timeout, JsonRpc::connect(&path, holder_timeout))
+                .await
+            {
+                Ok(Err(error))
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused) =>
+                {
+                    continue;
+                }
+                Ok(Ok(client)) => client.close(),
+                _ => {}
+            }
+            live.insert(path.to_string_lossy().into_owned());
+        }
+        r["holderEnumerationOutcome"] = "ok".into();
+        Some(live)
     };
     r["holderEnumerationMs"] = (started.elapsed().as_secs_f64() * 1000.0).into();
     let Some(held) = held else {

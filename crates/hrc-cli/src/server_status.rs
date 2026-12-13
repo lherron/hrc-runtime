@@ -33,7 +33,7 @@ fn yes(value: &Value) -> &'static str {
 pub(crate) fn state_root() -> Result<PathBuf> {
     for (key, suffix) in [
         ("HRC_STATE_DIR", ""),
-        ("HOME", "praesidium/var/state/hrc"),
+        (hrc_common::home_key(), "praesidium/var/state/hrc"),
         ("XDG_STATE_HOME", "hrc"),
     ] {
         if let Ok(value) = std::env::var(key)
@@ -323,10 +323,7 @@ pub(crate) fn collect_with_tmux(include_tmux: bool) -> Value {
                 .ok()
         })
         .filter(|p| *p > 0);
-    let alive = pid.is_some_and(|pid| unsafe {
-        libc::kill(pid, 0) == 0
-            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    });
+    let alive = pid.is_some_and(|pid| hrc_platform::pid_alive(pid).unwrap_or(false));
     let responsive = socket_responsive(&socket);
     let mut health = json!({"ok":false,"error":"daemon not running"});
     let mut status = None;

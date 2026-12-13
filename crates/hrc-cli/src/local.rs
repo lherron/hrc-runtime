@@ -69,7 +69,7 @@ fn runtime_root() -> String {
     if let Some(root) = env_value("HRC_RUNTIME_DIR") {
         return root;
     }
-    if let Some(home) = env_value("HOME") {
+    if let Some(home) = env_value(hrc_common::home_key()) {
         return node_join(&[&home, "praesidium", "var", "run", "hrc"]);
     }
     if let Some(root) = env_value("XDG_RUNTIME_DIR") {
@@ -84,7 +84,7 @@ fn state_root() -> Result<String> {
     if let Some(root) = env_value("HRC_STATE_DIR") {
         return Ok(root);
     }
-    if let Some(home) = env_value("HOME") {
+    if let Some(home) = env_value(hrc_common::home_key()) {
         return Ok(node_join(&[&home, "praesidium", "var", "state", "hrc"]));
     }
     if let Some(root) = env_value("XDG_STATE_HOME") {

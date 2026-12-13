@@ -41,10 +41,7 @@ fn yes(value: &Value) -> &'static str {
     if value == true { "yes" } else { "no" }
 }
 fn alive(pid: Option<i64>) -> bool {
-    pid.is_some_and(|pid| unsafe {
-        libc::kill(pid as i32, 0) == 0
-            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    })
+    pid.is_some_and(|pid| hrc_platform::pid_alive(pid as i32).unwrap_or(false))
 }
 fn delay_ms(ms: f64) -> Duration {
     Duration::from_millis(ms.clamp(0.0, u64::MAX as f64) as u64)

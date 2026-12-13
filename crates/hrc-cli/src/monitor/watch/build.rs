@@ -90,7 +90,7 @@ pub(super) fn build_full(
         .filter(|v| !v.trim().is_empty());
     let db = match state_dir {
         Some(dir) => std::path::PathBuf::from(dir.trim()).join("state.sqlite"),
-        None => std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
+        None => std::path::PathBuf::from(hrc_common::home().unwrap_or_default())
             .join("praesidium/var/state/hrc/state.sqlite"),
     };
     let store = Store::open_readonly(&db).map_err(store_err)?;

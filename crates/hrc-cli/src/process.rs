@@ -27,24 +27,12 @@ pub(crate) fn run_bounded(command: &str, args: &[&str], timeout: Duration) -> Ru
 }
 
 fn capture(command: &str, args: &[&str], timeout: Option<Duration>, process_group: bool) -> Run {
-    use std::os::unix::process::CommandExt;
     let mut child = Command::new(command);
     child
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if process_group {
-        unsafe {
-            child.pre_exec(|| {
-                if libc::setsid() < 0 {
-                    Err(std::io::Error::last_os_error())
-                } else {
-                    Ok(())
-                }
-            });
-        }
-    }
     if command == "git" {
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("GIT_") {
@@ -52,7 +40,13 @@ fn capture(command: &str, args: &[&str], timeout: Option<Duration>, process_grou
             }
         }
     }
-    let mut child = match child.env("PRAESIDIUM_CALLER", "hrc-cli").spawn() {
+    child.env("PRAESIDIUM_CALLER", "hrc-cli");
+    let spawned = if process_group {
+        hrc_platform::spawn_session(&mut child).map(|(child, group)| (child, Some(group)))
+    } else {
+        child.spawn().map(|child| (child, None))
+    };
+    let (mut child, group) = match spawned {
         Ok(child) => child,
         Err(e) => {
             let code = if e.kind() == std::io::ErrorKind::NotFound {
@@ -83,10 +77,8 @@ fn capture(command: &str, args: &[&str], timeout: Option<Duration>, process_grou
         match child.try_wait() {
             Ok(Some(status)) => break status.code(),
             Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => {
-                if process_group {
-                    unsafe {
-                        libc::kill(-(child.id() as i32), libc::SIGKILL);
-                    }
+                if let Some(group) = &group {
+                    group.kill();
                 }
                 let _ = child.kill();
                 let _ = child.wait();
@@ -97,12 +89,10 @@ fn capture(command: &str, args: &[&str], timeout: Option<Duration>, process_grou
             Err(_) => break None,
         }
     };
-    if process_group {
+    if let Some(group) = group {
         while !stdout.is_finished() || !stderr.is_finished() {
             if deadline.is_some_and(|d| Instant::now() >= d) {
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
+                group.kill();
                 timed_out = true;
                 status = None;
                 break;

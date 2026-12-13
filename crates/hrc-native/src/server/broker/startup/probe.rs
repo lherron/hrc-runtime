@@ -160,17 +160,6 @@ pub(super) async fn pane_process(socket: &str, pane: &str) -> Result<Option<Valu
         _ => Ok(None),
     }
 }
-pub(super) async fn bounded(
-    argv: &[&str],
-    timeout: Duration,
-) -> Result<Option<std::process::Output>> {
-    let mut cmd = Command::new(argv[0]);
-    cmd.args(&argv[1..]).kill_on_drop(true);
-    match tokio::time::timeout(timeout, cmd.env("PRAESIDIUM_CALLER", "rusthrc").output()).await {
-        Ok(out) => Ok(Some(out?)),
-        Err(_) => Ok(None),
-    }
-}
 
 // ── lease probe (startup-reconcile/broker-probe.ts) ───────────────────────────
 

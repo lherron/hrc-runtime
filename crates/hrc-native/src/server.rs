@@ -23,6 +23,7 @@ mod hosting;
 mod index;
 #[path = "server/projection/member_continuities.rs"]
 mod member_continuities;
+mod process;
 #[path = "server/front/proxy.rs"]
 mod proxy;
 #[path = "server/front/release.rs"]
@@ -232,7 +233,7 @@ impl Drop for ReadSnapshot {
 type Shared = Arc<Server>;
 
 pub fn runtime_root() -> Result<PathBuf> {
-    let home = env::var("HOME").context("HOME is required")?;
+    let home = hrc_common::home().context("HOME is required")?;
     Ok(PathBuf::from(env::var("HRC_RUNTIME_DIR").unwrap_or_else(
         |_| format!("{home}/praesidium/var/run/hrc"),
     )))
@@ -240,7 +241,7 @@ pub fn runtime_root() -> Result<PathBuf> {
 
 /// Keep isolated daemons' diagnostics under their own runtime root.
 fn log_root(runtime: &std::path::Path) -> Result<PathBuf> {
-    let home = PathBuf::from(env::var("HOME").context("HOME is required")?);
+    let home = PathBuf::from(hrc_common::home().context("HOME is required")?);
     Ok(if runtime == home.join("praesidium/var/run/hrc") {
         home.join("praesidium/var/logs/hrc-runtime")
     } else {

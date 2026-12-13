@@ -6,18 +6,17 @@ use std::time::{Duration, Instant};
 
 fn envelope_show(id: &str) -> std::result::Result<Value, String> {
     use std::io::{Read, Write};
-    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let request = json!({"jsonrpc":"2.0","id":1,"method":"wrkq.envelope.show","params":{"envelope":id,"principalRef":"agent:hrc"}});
-    let mut child = Command::new("wrkq")
-        .args(["rpc", "--stdio"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .env("PRAESIDIUM_CALLER", "hrc-cli")
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let (mut child, group) = hrc_platform::spawn_tree(
+        Command::new("wrkq")
+            .args(["rpc", "--stdio"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("PRAESIDIUM_CALLER", "hrc-cli"),
+    )
+    .map_err(|e| e.to_string())?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(format!("{request}\n").as_bytes());
     }
@@ -27,7 +26,7 @@ fn envelope_show(id: &str) -> std::result::Result<Value, String> {
             break;
         }
         if Instant::now() >= deadline {
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            group.kill();
             let _ = child.wait();
             return Err("subprocess timed out after 10000ms: wrkq rpc --stdio".into());
         }

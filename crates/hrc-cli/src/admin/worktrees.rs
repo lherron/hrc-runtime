@@ -76,7 +76,7 @@ fn relative(from: &str, to: &str) -> String {
 }
 
 fn expand_home(path: &str) -> String {
-    let home = std::env::var("HOME").ok().unwrap_or_else(|| {
+    let home = hrc_common::home().ok().unwrap_or_else(|| {
         std::env::home_dir()
             .unwrap_or_default()
             .display()

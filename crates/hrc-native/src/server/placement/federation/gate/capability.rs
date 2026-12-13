@@ -149,7 +149,7 @@ async fn observe_capability(
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = hrc_common::home().unwrap_or_default();
     let (agent, project, task) = scope_parts(scope);
     let hinted = hint
         .map(|h| &h["placement"])

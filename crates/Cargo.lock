@@ -478,6 +478,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "hrc-common",
+ "hrc-platform",
  "hrc-store",
  "libc",
  "regex",
@@ -527,6 +528,7 @@ dependencies = [
  "hrc-cli",
  "hrc-common",
  "hrc-domain",
+ "hrc-platform",
  "hrc-store",
  "http-body",
  "hyper",
@@ -546,12 +548,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrc-platform"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "hrc-pty"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "hrc-common",
+ "hrc-platform",
  "libc",
  "png",
  "serde",
@@ -565,6 +577,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "hrc-common",
+ "hrc-platform",
  "libc",
  "rusqlite",
  "serde_json",

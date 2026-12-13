@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use std::{
     env,
     fs::OpenOptions,
-    os::unix::process::CommandExt,
     process::{Command, Stdio},
     sync::atomic::Ordering,
 };
@@ -95,14 +94,7 @@ pub fn successor(server: &Server) -> anyhow::Result<()> {
     } else {
         child.stdout(Stdio::null()).stderr(Stdio::null());
     }
-    unsafe {
-        child.pre_exec(|| {
-            if libc::setsid() < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    hrc_platform::detach(&mut child);
     child.env("PRAESIDIUM_CALLER", "rusthrc").spawn()?;
     Ok(())
 }

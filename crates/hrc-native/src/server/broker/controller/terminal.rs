@@ -368,5 +368,5 @@ pub(super) async fn broker_pane_alive(server: &Server, runtime_id: &str) -> bool
         .and_then(|p| p.parse::<i32>().ok())
         .unwrap_or(0);
     let dead = parts.next() == Some("1");
-    out.status.success() && pid > 0 && !dead && unsafe { libc::kill(pid, 0) } == 0
+    out.status.success() && pid > 0 && !dead && hrc_platform::alive(i64::from(pid))
 }

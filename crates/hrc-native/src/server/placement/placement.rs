@@ -17,7 +17,7 @@ const REGISTRY_RETRY: Duration = Duration::from_secs(5);
 const WORKTREE_LIST_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn home() -> String {
-    env::var("HOME").unwrap_or_default()
+    hrc_common::home().unwrap_or_default()
 }
 
 /// placement-policy.ts `expandHome`.

@@ -9,7 +9,7 @@ pub struct Release {
 }
 impl Release {
     pub fn is_production_owner(&self, runtime: &std::path::Path, state: &std::path::Path) -> bool {
-        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        let Some(home) = std::env::var_os(hrc_common::home_key()).map(PathBuf::from) else {
             return false;
         };
         let same_root = |actual: &std::path::Path, expected: PathBuf| {

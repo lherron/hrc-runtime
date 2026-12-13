@@ -202,18 +202,7 @@ fn execute_start(
     Ok(result)
 }
 fn local_origin() -> Value {
-    let username = unsafe {
-        let entry = libc::getpwuid(libc::geteuid());
-        if entry.is_null() {
-            None
-        } else {
-            Some(
-                std::ffi::CStr::from_ptr((*entry).pw_name)
-                    .to_string_lossy()
-                    .into_owned(),
-            )
-        }
-    };
+    let username = hrc_platform::username();
     let actor = username
         .filter(|s| !s.is_empty())
         .map(|s| format!("human:{s}"))

@@ -151,7 +151,7 @@ pub(super) fn compact_path(path: &str) -> String {
     let cwd = std::env::current_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
-    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
+    let home = hrc_common::home().ok().filter(|h| !h.is_empty());
     let display = if let Some(rest) = path.strip_prefix(&format!("{cwd}/")) {
         rest.to_owned()
     } else if let Some(rest) = home

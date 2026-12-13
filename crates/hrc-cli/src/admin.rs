@@ -61,7 +61,7 @@ fn state_root() -> PathBuf {
     if let Some(root) = env("HRC_STATE_DIR") {
         return root.into();
     }
-    if let Some(home) = env("HOME") {
+    if let Some(home) = env(hrc_common::home_key()) {
         return PathBuf::from(home).join("praesidium/var/state/hrc");
     }
     if let Some(root) = env("XDG_STATE_HOME") {

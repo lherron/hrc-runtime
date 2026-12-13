@@ -10,12 +10,14 @@ metadata = json.loads(subprocess.check_output([
     "--format-version", "1", "--no-deps", "--offline",
 ], text=True))
 allowed = {
-    "hrc-common": set(), "hrc-store": {"hrc-common"},
+    "hrc-platform": set(),
+    "hrc-platform-tokio": {"hrc-platform"},
+    "hrc-common": set(), "hrc-store": {"hrc-platform", "hrc-common"},
     "hrc-domain": {"hrc-common"},
-    "hrc-cli": {"hrc-common", "hrc-store"},
+    "hrc-cli": {"hrc-platform", "hrc-platform-tokio", "hrc-common", "hrc-store"},
     # The library hosts the kernel (T-12067 §8.1 item 1); CLI is binary-only below.
-    "hrc-native": {"hrc-common", "hrc-store", "hrc-domain", "hrc-cli"},
-    "hrc-pty": {"hrc-common"},  # Shared std-only seat-stream codec; no daemon linkage.
+    "hrc-native": {"hrc-platform", "hrc-platform-tokio", "hrc-common", "hrc-store", "hrc-domain", "hrc-cli"},
+    "hrc-pty": {"hrc-platform", "hrc-common"},  # Shared std-only seat-stream codec; no daemon linkage.
 }
 errors = []
 for package in metadata["packages"]:
@@ -26,6 +28,8 @@ for package in metadata["packages"]:
     for dep in package["dependencies"]:
         if dep["name"].startswith("hrc-") and dep["name"] not in allowed[name]:
             errors.append(f"forbidden crate edge: {name} -> {dep['name']}")
+        if name == "hrc-platform" and dep["name"] not in {"anyhow", "libc", "windows-sys", "cardo-local"}:
+            errors.append(f"forbidden platform dependency: {name} -> {dep['name']}")
         # T-12360: ops reach HRC through the in-process owner seam, never
         # through an HTTP client in hrc-domain; read projection is retired.
         if name == "hrc-domain" and dep["name"] in {"reqwest", "hyper", "hyper-util", "ureq"}:

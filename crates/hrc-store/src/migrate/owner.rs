@@ -62,7 +62,7 @@ impl StoreOwner {
             .create(true)
             .truncate(false)
             .open(&path)?;
-        match file.try_lock() {
+        match hrc_platform::try_lock(&file) {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
                 let mut text = String::new();

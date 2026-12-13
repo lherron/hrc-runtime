@@ -299,7 +299,6 @@ async fn execute(
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .process_group(0)
         .kill_on_drop(true);
     if let Some(cwd) = command["cwd"].as_str() {
         cmd.current_dir(cwd);
@@ -331,8 +330,8 @@ async fn execute(
             cmd.env(key, value.as_str().context("env must be a string")?);
         }
     }
-    let mut child = cmd.env("PRAESIDIUM_CALLER", "rusthrc").spawn()?;
-    let pid = child.id();
+    let (mut child, group) =
+        crate::server::process::spawn_tree(cmd.env("PRAESIDIUM_CALLER", "rusthrc"))?;
     let mut input = child.stdin.take().context("command stdin missing")?;
     let mut stderr = child.stderr.take().context("command stderr missing")?;
     let input = async {
@@ -370,11 +369,7 @@ async fn execute(
             })
         }
         Err(_) => {
-            if let Some(pid) = pid {
-                unsafe {
-                    libc::killpg(pid as libc::pid_t, libc::SIGKILL);
-                }
-            }
+            group.kill_group();
             let _ = child.wait().await;
             bail!("command-run timed out after 3600000ms")
         }

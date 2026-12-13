@@ -515,7 +515,7 @@ pub fn request(
 /// getAspHome: ASP_HOME, else ~/.asp.
 pub fn asp_home() -> String {
     std::env::var("ASP_HOME")
-        .unwrap_or_else(|_| format!("{}/.asp", std::env::var("HOME").unwrap_or_default()))
+        .unwrap_or_else(|_| format!("{}/.asp", hrc_common::home().unwrap_or_default()))
 }
 
 /// A stale task placement is a terminal admission refusal, never a request to

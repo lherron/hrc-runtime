@@ -197,7 +197,7 @@ pub async fn serve(role: Role) -> Result<i32> {
     raise_open_file_limit();
     let started_at = timestamp();
     let release = release::Release::capture(&started_at)?;
-    let home = env::var("HOME").context("HOME is required")?;
+    let home = hrc_common::home().context("HOME is required")?;
     let runtime = runtime_root()?;
     let state = PathBuf::from(
         env::var("HRC_STATE_DIR").unwrap_or_else(|_| format!("{home}/praesidium/var/state/hrc")),

@@ -166,6 +166,10 @@ verify-bun:
     just typecheck
     just test
 
+# Requires rustup target add x86_64-pc-windows-msvc (absent on mini).
+check-platform-windows:
+    cargo check --manifest-path crates/Cargo.toml --locked -p hrc-platform --all-targets --target x86_64-pc-windows-msvc
+
 # Rust's path-scoped landing leg. No TS build/import is involved.
 cargo-check:
     python3 scripts/check-rust-crate-edges.py
