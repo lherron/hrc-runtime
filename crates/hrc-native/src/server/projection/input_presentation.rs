@@ -168,6 +168,7 @@ impl Run {
         let frozen = frozen_slot.as_str().map(str::to_owned);
         let observed: Option<String> = db.query_row(
             "SELECT json_extract(broker_event_json,'$.args') FROM broker_invocation_events
+             INDEXED BY idx_broker_invocation_events_invocation_type_seq
              WHERE invocation_id=? AND runtime_id=? AND run_id=? AND type='invocation.started'
                AND id<? AND projection_status='applied' AND evidence_origin IS NULL AND source_ref IS NULL
              ORDER BY id LIMIT 1",
@@ -273,11 +274,18 @@ fn raw(db: &Connection, run: &Run, kinds: &str, coordinate: Coordinate<'_>) -> R
             (format!("{RAW_SUBMISSION}=?3"), Some(submission), " LIMIT 1")
         }
     };
+    // Left to choose, SQLite avoids the sort by walking the type index in id
+    // order: every older session's events of that type, seconds when cold. A
+    // turn lookup already seeks idx_broker_invocation_events_turn_id.
+    let index = match coordinate {
+        Coordinate::Turn(_) => "",
+        _ => "INDEXED BY idx_broker_invocation_events_invocation_type_seq",
+    };
     let mut stmt = db.prepare_cached(&format!(
         "SELECT id,seq,type,run_id,broker_event_json,broker_envelope_json,
                 projection_status='applied' AND evidence_origin IS NULL AND source_ref IS NULL,
                 harness_generation,turn_attempt
-         FROM broker_invocation_events
+         FROM broker_invocation_events {index}
          WHERE invocation_id=?1 AND runtime_id=?2 AND type IN ({kinds}) AND ({predicate})
          ORDER BY id{limit}"
     ))?;
