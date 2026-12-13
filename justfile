@@ -368,17 +368,19 @@ deploy-hrcdev ref="@max3" aspd="@max3" restart="wait":
 deploy-delta ref="@max3" aspd="@max3" restart="wait":
     @just _deploy-node "delta" "delta" "{{ ref }}" "{{ aspd }}" "{{ restart }}" "no-publish"
 
-# Windows consumers are explicit until enrollment.
+# Cross-compile and package a pushed Windows release on max3.
 [positional-arguments]
 build-windows ref="origin/main":
     #!/usr/bin/env bash
     exec bash scripts/windows-release.sh build "$1"
 
+# Stage the first Windows release on alphawin without starting HRC.
 [positional-arguments]
 install-alphawin ref="origin/main":
     #!/usr/bin/env bash
     exec bash scripts/windows-release.sh initial "$1"
 
+# Promote an enrolled alphawin through the lifecycle door and verify broker recovery.
 [positional-arguments]
 deploy-alphawin ref="@max3" aspd="@max3" restart="wait":
     #!/usr/bin/env bash
