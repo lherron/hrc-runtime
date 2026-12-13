@@ -64,8 +64,11 @@ fn parse_node_id(value: &str, context: &str) -> Fallible<String> {
 
 /// `deriveNodeIdFromHostname(os.hostname())`.
 fn derive_node_id() -> String {
-    let mut buf = [0u8; 256];
+    #[cfg(windows)]
+    let raw = std::env::var("COMPUTERNAME").unwrap_or_default();
+    #[cfg(unix)]
     let raw = unsafe {
+        let mut buf = [0u8; 256];
         if libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) == 0 {
             let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
             String::from_utf8_lossy(&buf[..end]).into_owned()

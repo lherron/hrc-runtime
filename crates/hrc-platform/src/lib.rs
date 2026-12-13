@@ -17,3 +17,20 @@ pub enum Probe {
     WideCommands,
     Command(i64),
 }
+
+pub use cardo_local::{LocalListener, LocalStream};
+
+/// The cloned handles share socket options. Bound only the HTTP handshake.
+pub fn handshake<T>(
+    path: &std::path::Path,
+    timeout: std::time::Duration,
+    open: impl FnOnce(LocalStream, LocalStream) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let socket = LocalStream::connect(path)?;
+    socket.set_read_timeout(Some(timeout))?;
+    socket.set_write_timeout(Some(timeout))?;
+    let result = open(socket.try_clone()?, socket.try_clone()?)?;
+    socket.set_read_timeout(None)?;
+    socket.set_write_timeout(None)?;
+    Ok(result)
+}

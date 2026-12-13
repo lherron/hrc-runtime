@@ -228,19 +228,22 @@ impl Client {
         }
         let pairs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let caller = hrc_common::caller::resolve(None);
-        let (mut reader, stream, opened) = match codec::open(socket, &pairs, &caller, HANDSHAKE) {
-            Ok(Open::Upgraded {
-                reader,
-                stream,
-                opened,
-            }) => (reader, stream, opened),
-            Ok(Open::Refused {
-                status,
-                code,
-                message,
-            }) => return refused(status, code, message),
-            Err(_) => return Next::Retry("transport".into()),
-        };
+        let (mut reader, stream, opened) =
+            match hrc_platform::handshake(socket, HANDSHAKE, |r, w| {
+                codec::open(r, w, &pairs, &caller)
+            }) {
+                Ok(Open::Upgraded {
+                    reader,
+                    stream,
+                    opened,
+                }) => (reader, stream, opened),
+                Ok(Open::Refused {
+                    status,
+                    code,
+                    message,
+                }) => return refused(status, code, message),
+                Err(_) => return Next::Retry("transport".into()),
+            };
         let Ok(write_half) = stream.try_clone() else {
             return Next::Retry("transport".into());
         };

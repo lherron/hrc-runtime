@@ -81,12 +81,12 @@ impl Frame {
 }
 
 /// The outcome of one `GET /v1/streams/open` on a unix socket.
-pub enum Open {
+pub enum Open<R, W> {
     /// HTTP 101 and the home's `opened` control frame. Read further frames
     /// from `reader` (it may hold buffered frame bytes); write on `stream`.
     Upgraded {
-        reader: io::BufReader<std::os::unix::net::UnixStream>,
-        stream: std::os::unix::net::UnixStream,
+        reader: io::BufReader<R>,
+        stream: W,
         opened: serde_json::Value,
     },
     /// Any other HTTP answer; `code` is the JSON error code when there is one.
@@ -97,27 +97,23 @@ pub enum Open {
     },
 }
 
-/// Open a stream by hand (sync clients have no HTTP library): one request,
-/// then the `opened` frame. `timeout` bounds the handshake only.
-pub fn open(
-    socket: &std::path::Path,
+/// Perform the HTTP upgrade on a caller-owned transport.
+pub fn open<R: Read, W: Write>(
+    reader: R,
+    mut stream: W,
     query: &[(&str, &str)],
     caller: &str,
-    timeout: std::time::Duration,
-) -> io::Result<Open> {
+) -> io::Result<Open<R, W>> {
     use io::BufRead;
-    let stream = std::os::unix::net::UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
     let query = url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(query)
         .finish();
     let caller: String = caller.chars().filter(|c| c.is_ascii_graphic()).collect();
     write!(
-        &stream,
+        stream,
         "GET /v1/streams/open?{query} HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: {PROTOCOL}\r\nx-praesidium-caller: {caller}\r\n\r\n"
     )?;
-    let mut reader = io::BufReader::new(stream.try_clone()?);
+    let mut reader = io::BufReader::new(reader);
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let status: u16 = line
@@ -168,8 +164,6 @@ pub fn open(
         .ok()
         .filter(|v: &serde_json::Value| frame.kind == Kind::Control && v["op"] == "opened")
         .ok_or_else(|| invalid("first frame is not opened"))?;
-    stream.set_read_timeout(None)?;
-    stream.set_write_timeout(None)?;
     Ok(Open::Upgraded {
         reader,
         stream,

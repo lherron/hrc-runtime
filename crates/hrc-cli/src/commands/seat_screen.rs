@@ -15,11 +15,10 @@ pub(super) fn command(args: &Parsed<'_>) -> Result<()> {
         ("styled", if args.flag("styled") { "true" } else { "false" }),
     ];
     let caller = hrc_common::caller::resolve(Some("seat-screen"));
-    let open = seat_stream::open(
+    let open = hrc_platform::handshake(
         &crate::client::runtime_root().join("hrc.sock"),
-        &query,
-        &caller,
         Duration::from_secs(10),
+        |r, w| seat_stream::open(r, w, &query, &caller),
     )
     .map_err(|e| Error::failure(e.to_string()))?;
     let Open::Upgraded {

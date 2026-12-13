@@ -35,6 +35,9 @@ pub fn runtime_root() -> std::path::PathBuf {
     if let Some(root) = env_value("XDG_RUNTIME_DIR") {
         return PathBuf::from(root).join("hrc");
     }
+    #[cfg(windows)]
+    return std::env::temp_dir().join("hrc");
+    #[cfg(unix)]
     // SAFETY: getuid has no preconditions.
     PathBuf::from(env_value("TMPDIR").unwrap_or_else(|| "/tmp".into()))
         .join(format!("hrc-{}", unsafe { libc::getuid() }))
