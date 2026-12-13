@@ -151,11 +151,11 @@ fn probe(program: &str, args: &[&str], deadline: Instant) -> (i32, String, Strin
     )
 }
 #[cfg(windows)]
-fn tmux(root: &Path) -> Value {
+pub(crate) fn tmux(root: &Path) -> Value {
     json!({"available":false,"running":false,"sessionCount":0,"sessions":[],"socketPath":root.join("tmux.sock"),"error":"tmux_unsupported_on_windows"})
 }
 #[cfg(unix)]
-fn tmux(root: &Path) -> Value {
+pub(crate) fn tmux(root: &Path) -> Value {
     let socket = root.join("tmux.sock");
     // Share the hard cap across version and session probes.
     let deadline = Instant::now() + Duration::from_secs(5);

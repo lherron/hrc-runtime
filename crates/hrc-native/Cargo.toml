@@ -38,6 +38,9 @@ toml.workspace = true
 futures-util.workspace = true
 notify = "8"
 
+[target.'cfg(windows)'.dependencies]
+getrandom = { version = "0.4", features = ["std"] }
+
 [dev-dependencies]
 proc-macro2 = "1"
 syn = { version = "2", features = ["full", "visit"] }

@@ -37,6 +37,16 @@ fn diagnostic(result: &Run) -> String {
     })
 }
 
+#[cfg(windows)]
+fn resolve(segments: &[&str]) -> String {
+    let joined: std::path::PathBuf = segments.iter().collect();
+    std::path::absolute(&joined)
+        .unwrap_or(joined)
+        .display()
+        .to_string()
+}
+
+#[cfg(unix)]
 /// node:path `resolve` against the process cwd (lexical, no symlinks).
 fn resolve(segments: &[&str]) -> String {
     let mut joined = String::new();
@@ -65,6 +75,7 @@ fn resolve(segments: &[&str]) -> String {
     format!("/{}", parts.join("/"))
 }
 
+#[cfg(unix)]
 /// node:path `relative` between two resolved absolute paths.
 fn relative(from: &str, to: &str) -> String {
     let from: Vec<&str> = from.split('/').filter(|s| !s.is_empty()).collect();
@@ -186,6 +197,22 @@ fn live_occupancies() -> Result<Vec<Occupancy>> {
     Ok(occupancies)
 }
 
+#[cfg(windows)]
+fn path_contains(root: &str, candidate: &str) -> bool {
+    // An inaccessible or stale cwd cannot prove the worktree is unoccupied.
+    if !Path::new(candidate).is_absolute() {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(root),
+        std::fs::canonicalize(candidate),
+    ) {
+        (Ok(root), Ok(candidate)) => candidate.starts_with(root),
+        _ => true,
+    }
+}
+
+#[cfg(unix)]
 fn path_contains(root: &str, candidate: &str) -> bool {
     if !candidate.starts_with('/') {
         return false;
@@ -242,11 +269,10 @@ fn project_root(project: &Value) -> Option<String> {
     let configured = std::env::var("HRC_PROJECT_SEARCH_ROOTS")
         .ok()
         .and_then(|roots| {
-            roots
-                .split(':')
-                .map(js::trim)
-                .find(|r| !r.is_empty())
-                .map(str::to_owned)
+            std::env::split_paths(&roots).find_map(|path| {
+                let root = js::trim(path.to_str()?);
+                (!root.is_empty()).then(|| root.to_owned())
+            })
         });
     let search = resolve(&[&expand_home(
         configured.as_deref().unwrap_or("~/praesidium"),

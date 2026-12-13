@@ -4,14 +4,7 @@ use anyhow::Result;
 use axum::http::HeaderMap;
 use rusqlite::OptionalExtension;
 use serde_json::json;
-use std::{
-    collections::HashMap,
-    fs,
-    io::{Read, Write},
-    path::Path,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, fs, io::Write, path::Path, sync::Arc, time::Duration};
 
 /// Window that coalesces ledger commits into one credential reconcile.
 const RECONCILE_COALESCE: Duration = Duration::from_secs(1);
@@ -60,7 +53,13 @@ fn warning(event: &str, runtime: Option<&str>, error: &dyn std::fmt::Display) {
 }
 fn mint(directory: &Path, mut binding: Binding) -> Result<Held> {
     let mut bytes = [0u8; 32];
-    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    }
+    #[cfg(windows)]
+    getrandom::fill(&mut bytes)?;
     let value: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     fs::create_dir_all(directory)?;
     #[cfg(unix)]

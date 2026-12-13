@@ -38,9 +38,14 @@ pub fn resolve(base: &Path, path: &str) -> PathBuf {
     } else {
         base.join(path)
     };
+    #[cfg(unix)]
     let mut out = PathBuf::from("/");
+    #[cfg(windows)]
+    let mut out = PathBuf::new();
     for part in joined.components() {
         match part {
+            #[cfg(windows)]
+            Component::Prefix(_) | Component::RootDir => out.push(part.as_os_str()),
             Component::ParentDir => {
                 out.pop();
             }
@@ -140,11 +145,11 @@ fn registry_entry<'a>(projects: &'a [Value], project: &str) -> Option<&'a Value>
 
 fn search_roots() -> Vec<PathBuf> {
     match env::var("HRC_PROJECT_SEARCH_ROOTS") {
-        Ok(configured) if !configured.is_empty() => configured
-            .split(':')
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(|p| resolve(&cwd(), &expand_home(p)))
+        Ok(configured) if !configured.is_empty() => env::split_paths(&configured)
+            .filter_map(|path| {
+                let root = path.to_str()?.trim();
+                (!root.is_empty()).then(|| resolve(&cwd(), &expand_home(root)))
+            })
             .collect(),
         _ => vec![PathBuf::from(format!("{}/praesidium", home()))],
     }

@@ -459,7 +459,7 @@ fn provider_transcript(
         )?;
         Ok(())
     };
-    let Some(path) = path.filter(|p| !p.is_empty() && p.starts_with('/')) else {
+    let Some(path) = path.filter(|p| std::path::Path::new(p).is_absolute()) else {
         return warn("invalid_path");
     };
     let Ok(bytes) = std::fs::read(path) else {

@@ -61,6 +61,9 @@ pub fn start(server: &Shared) {
     });
 }
 pub async fn tmux() -> Value {
+    if cfg!(windows) {
+        return json!({"available":false,"error":"tmux_unsupported_on_windows"});
+    }
     let mut command = tokio::process::Command::new("tmux");
     command.arg("-V").kill_on_drop(true);
     let Ok(Ok(out)) = tokio::time::timeout(

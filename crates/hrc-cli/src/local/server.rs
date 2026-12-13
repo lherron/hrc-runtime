@@ -166,6 +166,9 @@ fn leases(root: &str) -> (Vec<Value>, Value) {
 
 fn collect() -> Value {
     let root = runtime_root();
+    if cfg!(windows) {
+        return crate::server_status::tmux(std::path::Path::new(&root));
+    }
     let socket = node_join(&[&root, "tmux.sock"]);
     let version = probe(&["-V"]);
     let version_output =

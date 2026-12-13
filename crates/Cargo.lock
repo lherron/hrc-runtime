@@ -555,6 +555,7 @@ dependencies = [
  "crossbeam-channel",
  "form_urlencoded",
  "futures-util",
+ "getrandom",
  "hrc-cli",
  "hrc-common",
  "hrc-domain",
