@@ -27,6 +27,8 @@ pub(crate) struct Answer {
 }
 
 pub(crate) struct Live {
+    #[cfg(windows)]
+    pub(crate) cursor: (u16, u16),
     pub(crate) kitty_flags: u8,
     /// Cell size in pixels (width, height) of the last attached client.
     pub(crate) cell_px: Option<(u32, u32)>,
@@ -164,6 +166,14 @@ impl Responder {
     }
 
     fn answer(&self, seq: &[u8], live: &Live) -> Option<(String, Vec<u8>)> {
+        #[cfg(windows)]
+        if seq == b"\x1b[6n" {
+            let (x, y) = live.cursor;
+            return Some((
+                "cursor".into(),
+                format!("\x1b[{};{}R", y + 1, x + 1).into_bytes(),
+            ));
+        }
         let a = self.answers.iter().find(|a| a.query.as_bytes() == seq)?;
         if a.reply.is_empty() {
             return None;

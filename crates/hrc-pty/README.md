@@ -12,7 +12,7 @@ hrc-pty vt-capture --cols N --rows N [--scrollback N] FILE  # a byte log through
 hrc-pty version
 ```
 
-`serve` double-forks, prints its pid and exits 0 once the socket (mode 0600) is
+On Unix, `serve` double-forks, prints its pid and exits 0 once the socket (mode 0600) is
 bound; startup errors come back on stderr with exit 1. The token defaults to
 `<ipcDir>/attach.token`, the standalone log to `<ipcDir>/hrcpty.log` (0600).
 HRC passes `--log` explicitly: `~/praesidium/var/logs/hrc-runtime/hrcpty/<runtime-id>.log`
@@ -21,9 +21,36 @@ for isolated daemons. The `hrcpty/` log directory is 0700. Startup prunes regula
 `rt-*.log` files older than seven days unless a non-terminal runtime row still
 claims the id; symlinks and legacy IPC logs are untouched.
 
+## Windows 11 x64
+
+Build from `crates/` with `cargo xwin build --locked -p hrc-pty --target x86_64-pc-windows-msvc`.
+Use an IPC directory inside the user profile. Its inherited permissions protect
+the token, log and socket. Keep the absolute AF_UNIX path below 108 UTF-8 bytes
+to leave space for its terminating NUL.
+
+```powershell
+& $pty serve --socket "$ipc\hrcpty.sock" --cols 100 --rows 32 --broker-stderr "$ipc\broker.log" --broker-argv $broker @brokerArgs
+```
+
+The launcher waits for the detached supervisor to bind the socket before
+printing its PID. Job breakaway is required. An SSH disconnect or daemon
+exit leaves the supervisor running. The PID file also records creation time.
+
+Use the same `hrc-pty/1` operations. Supply an absolute executable path ending
+in `.exe` as `spawn.argv[0]` and the complete environment as `spawn.env`.
+The supervisor sets `HRC_PTY_SOCKET` and launches directly under ConPTY.
+For `attach --seat`, `--status-fd` takes an inherited Windows handle value.
+Redirected attach streams retain the seat size when no console is available.
+
+The supervisor assigns the suspended broker and child to separate
+kill-on-close jobs before resuming either process. When either exits,
+its descendants are terminated. Broker exit leaves the child available
+for attach. Interrupt writes Ctrl-C. Shutdown closes ConPTY and gives the
+child up to five seconds to exit before closing its job.
+
 ## Broker and child lifecycle
 
-The broker runs in its own process group (T-12162 §4.1). Whenever the broker
+On Unix, the broker runs in its own process group (T-12162 §4.1). Whenever the broker
 exits, for any reason, hrc-pty TERMs that group, KILLs it if a member is still
 alive 5 s later, and only then emits `broker.exited`; the pty child is its own
 session and keeps running. `shutdown` ends the same group the same way, whether

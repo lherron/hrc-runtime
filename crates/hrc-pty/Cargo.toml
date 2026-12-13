@@ -15,11 +15,19 @@ hrc-platform = { path = "../hrc-platform" }
 hrc-common = { path = "../hrc-common" }
 serde.workspace = true
 serde_json.workspace = true
-libc.workspace = true
 base64.workspace = true
 anyhow.workspace = true
 # Kitty images arrive as PNG (f=100); libghostty-vt decodes through a host hook.
 png = "0.18"
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+uuid.workspace = true
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Threading",
+] }
 
 [lints]
 workspace = true

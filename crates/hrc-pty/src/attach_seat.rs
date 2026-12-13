@@ -2,13 +2,16 @@
 //! over a `pty` seat stream on the local daemon (T-13420 spec 3.5). The seat
 //! is named, never a runtime or socket; every reconnect resolves it again,
 //! and the supervisor's replay prefix repaints the screen.
-use crate::attach::{RawMode, noop_handler, winsize};
+#[cfg(unix)]
+use crate::attach::noop_handler;
+use crate::attach::{RawMode, Size, winsize};
 use hrc_common::seat_stream::{self as codec, Frame, Kind, Open};
+use hrc_platform::LocalStream;
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -45,7 +48,7 @@ enum Next {
 }
 
 /// The seat's terminal size as the stream query and resize control send it.
-fn size(ws: &libc::winsize) -> Option<[u16; 4]> {
+fn size(ws: &Size) -> Option<[u16; 4]> {
     (ws.ws_col != 0 && ws.ws_row != 0).then_some([ws.ws_col, ws.ws_row, ws.ws_xpixel, ws.ws_ypixel])
 }
 
@@ -58,7 +61,7 @@ fn resize_frame(size: [u16; 4]) -> Vec<u8> {
 }
 
 /// The connection stdin and SIGWINCH write to; None while reconnecting.
-type Writer = Arc<Mutex<Option<UnixStream>>>;
+type Writer = Arc<Mutex<Option<LocalStream>>>;
 
 fn send(writer: &Writer, bytes: &[u8]) {
     if let Some(stream) = writer.lock().unwrap().as_mut() {
@@ -70,6 +73,25 @@ fn send(writer: &Writer, bytes: &[u8]) {
 /// Exit codes: 0 when the seat ends after a connection, 2 when the first open
 /// is refused, 64 for a bad --status-fd.
 pub(crate) fn run(args: SeatArgs) -> i32 {
+    #[cfg(windows)]
+    let status = match args.status_fd {
+        None => Status(None),
+        Some(fd) => {
+            use std::os::windows::io::{FromRawHandle, OwnedHandle};
+            use windows_sys::Win32::Foundation::GetHandleInformation;
+            let handle = fd as usize as *mut _;
+            let mut flags = 0;
+            // SAFETY: probe the inherited handle before accepting ownership.
+            if fd <= 0 || unsafe { GetHandleInformation(handle, &mut flags) } == 0 {
+                eprintln!("hrc-pty attach: --status-fd {fd} is not an open handle");
+                return 64;
+            }
+            Status(Some(File::from(unsafe {
+                OwnedHandle::from_raw_handle(handle)
+            })))
+        }
+    };
+    #[cfg(unix)]
     let status = match args.status_fd {
         // SAFETY: F_GETFD only probes that the descriptor is open.
         Some(fd) if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 => {
@@ -94,6 +116,7 @@ pub(crate) fn run(args: SeatArgs) -> i32 {
     // takes them. XNU drops a default-ignore signal that has no handler even
     // while it is blocked, so SIGWINCH needs one for sigwait to see it.
     // SAFETY: sigset manipulation on a local.
+    #[cfg(unix)]
     let set = unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
@@ -110,6 +133,16 @@ pub(crate) fn run(args: SeatArgs) -> i32 {
     };
     let raw = Arc::new(RawMode::enter());
     let writer: Writer = Arc::new(Mutex::new(None));
+    #[cfg(windows)]
+    {
+        let writer = writer.clone();
+        crate::attach::watch(winsize(), move |ws| {
+            if let Some(size) = size(ws) {
+                send(&writer, &resize_frame(size));
+            }
+        });
+    }
+    #[cfg(unix)]
     {
         let raw = raw.clone();
         let writer = writer.clone();
@@ -269,6 +302,7 @@ impl Client {
 
     /// Relay home frames to the terminal; return the close code or `transport`.
     fn pump(&mut self, reader: &mut impl std::io::Read) -> String {
+        #[cfg(unix)]
         let fd = std::io::stdout().as_raw_fd();
         loop {
             let frame = match Frame::read(reader) {
@@ -281,7 +315,11 @@ impl Client {
                     if let Some(log) = self.byte_log.as_mut() {
                         let _ = log.write_all(bytes);
                     }
+                    #[cfg(windows)]
+                    let _ = crate::attach::write_stdout(bytes);
+                    #[cfg(unix)]
                     let mut written = 0;
+                    #[cfg(unix)]
                     while written < bytes.len() {
                         // SAFETY: raw write to stdout, bypassing std's line buffering.
                         let w = unsafe {

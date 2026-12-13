@@ -582,6 +582,8 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "uuid",
+ "windows-sys",
 ]
 
 [[package]]

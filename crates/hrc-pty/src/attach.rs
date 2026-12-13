@@ -2,13 +2,16 @@
 //! tab) runs as its pty child. A dumb raw-mode pipe between its own tty and
 //! the data connection; SIGWINCH becomes `resize` on the control connection.
 use crate::rpc;
+use hrc_platform::LocalStream;
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::Mutex;
 
 pub(crate) struct AttachArgs {
     pub(crate) socket: PathBuf,
@@ -20,7 +23,7 @@ pub(crate) struct AttachArgs {
 
 /// Exit codes: 0 when hrc-pty closes the socket, 2 when it is absent at start.
 pub(crate) fn run(args: AttachArgs) -> i32 {
-    let control = match UnixStream::connect(&args.socket) {
+    let control = match LocalStream::connect(&args.socket) {
         Ok(stream) => stream,
         Err(error) => {
             eprintln!("hrc-pty attach: {}: {error}", args.socket.display());
@@ -36,6 +39,13 @@ pub(crate) fn run(args: AttachArgs) -> i32 {
     }
 }
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::{RawMode, Size, watch, winsize};
+#[cfg(unix)]
+pub(crate) type Size = libc::winsize;
+#[cfg(unix)]
 pub(crate) fn winsize() -> libc::winsize {
     // SAFETY: TIOCGWINSZ fills a winsize on stdout's tty; zeroes if not a tty.
     unsafe {
@@ -46,17 +56,20 @@ pub(crate) fn winsize() -> libc::winsize {
 }
 
 /// No tty (a logging observer): send no size, so the pty keeps its own.
-fn size_params(ws: &libc::winsize) -> Value {
+fn size_params(ws: &Size) -> Value {
     if ws.ws_col == 0 || ws.ws_row == 0 {
         return json!({});
     }
     json!({"cols": ws.ws_col, "rows": ws.ws_row, "xpixel": ws.ws_xpixel, "ypixel": ws.ws_ypixel})
 }
 
+#[cfg(unix)]
 pub(crate) extern "C" fn noop_handler(_: libc::c_int) {}
 
+#[cfg(unix)]
 pub(crate) struct RawMode(Option<libc::termios>);
 
+#[cfg(unix)]
 impl RawMode {
     pub(crate) fn enter() -> Self {
         // SAFETY: tcgetattr/tcsetattr on stdin with locals.
@@ -80,7 +93,7 @@ impl RawMode {
     }
 }
 
-fn attach(args: AttachArgs, control: UnixStream) -> anyhow::Result<i32> {
+fn attach(args: AttachArgs, control: LocalStream) -> anyhow::Result<i32> {
     let token_file = args.token_file.clone().unwrap_or_else(|| {
         args.socket
             .parent()
@@ -97,6 +110,7 @@ fn attach(args: AttachArgs, control: UnixStream) -> anyhow::Result<i32> {
     // it read first. Only SIGWINCH: the others stay deliverable so a stalled
     // attach can still be interrupted.
     // SAFETY: sigset manipulation on a local.
+    #[cfg(unix)]
     unsafe {
         let mut winch: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut winch);
@@ -120,6 +134,7 @@ fn attach(args: AttachArgs, control: UnixStream) -> anyhow::Result<i32> {
     // Block the rest before any thread exists so only the signal thread
     // takes them. SIGWINCH is already blocked and has its handler.
     // SAFETY: sigset manipulation on a local.
+    #[cfg(unix)]
     let set = unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
@@ -134,11 +149,17 @@ fn attach(args: AttachArgs, control: UnixStream) -> anyhow::Result<i32> {
     // From here on the control connection only carries `resize`; discard the
     // replies so they never back up in the socket.
     std::thread::spawn(move || std::io::copy(&mut &drain, &mut std::io::sink()));
-    let mut data = UnixStream::connect(&args.socket)?;
+    let mut data = LocalStream::connect(&args.socket)?;
     rpc::write_frame(&mut data, &json!({"attach": attach_id}))?;
     let raw = Arc::new(RawMode::enter());
 
+    #[cfg(windows)]
+    watch(ws, move |ws| {
+        let _ = client.notify_call("resize", size_params(ws));
+    });
+    #[cfg(unix)]
     let client = Arc::new(Mutex::new(client));
+    #[cfg(unix)]
     {
         let raw = raw.clone();
         let client = client.clone();
@@ -187,7 +208,9 @@ fn attach(args: AttachArgs, control: UnixStream) -> anyhow::Result<i32> {
         Some(path) => Some(OpenOptions::new().create(true).append(true).open(path)?),
         None => None,
     };
+    #[cfg(unix)]
     let stdout = std::io::stdout();
+    #[cfg(unix)]
     let fd = stdout.as_raw_fd();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -195,10 +218,14 @@ fn attach(args: AttachArgs, control: UnixStream) -> anyhow::Result<i32> {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
+        #[cfg(windows)]
+        write_stdout(&buf[..n])?;
         if let Some(log) = byte_log.as_mut() {
             let _ = log.write_all(&buf[..n]);
         }
+        #[cfg(unix)]
         let mut written = 0;
+        #[cfg(unix)]
         while written < n {
             // SAFETY: raw write to stdout, bypassing std's line buffering.
             let w = unsafe { libc::write(fd, buf[written..n].as_ptr().cast(), n - written) };
@@ -210,4 +237,11 @@ fn attach(args: AttachArgs, control: UnixStream) -> anyhow::Result<i32> {
     }
     raw.restore();
     Ok(0)
+}
+
+#[cfg(windows)]
+pub(crate) fn write_stdout(bytes: &[u8]) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(bytes)?;
+    out.flush()
 }

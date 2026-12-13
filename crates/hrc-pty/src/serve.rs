@@ -7,32 +7,31 @@ use crate::rpc;
 use crate::vt::{KittyImage, KittyPlacement, Vt};
 use anyhow::{Context, bail};
 use base64::Engine;
+use hrc_platform::{LocalListener, LocalStream};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as platform;
+#[cfg(windows)]
+mod windows;
+use platform::{KILL, Terminal, signal_child};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+use windows as platform;
 
 const PROTOCOL: &str = "hrc-pty/1";
 const KITTY_STORAGE_LIMIT: u64 = 256 * 1024 * 1024;
 const CLIENT_QUEUE: usize = 8192;
-/// Stripped from the caller's env: each one makes Claude decide it is in tmux
-/// or overrides its own terminal decision (§4.2).
-const STRIPPED_ENV: [&str; 4] = [
-    "TMUX",
-    "TMUX_PANE",
-    "CLAUDE_CODE_TMUX_TRUECOLOR",
-    "CLAUDE_CODE_FORCE_TERMINAL_IMAGES",
-];
-
 pub(crate) struct ServeArgs {
     pub(crate) socket: PathBuf,
     pub(crate) broker_argv: Vec<String>,
@@ -75,7 +74,7 @@ struct AttachedClient {
     remote: bool,
     /// The last `CSI I`/`CSI O` this client's terminal sent; true until the first.
     focused: bool,
-    stream: UnixStream,
+    stream: LocalStream,
 }
 
 struct PendingAttach {
@@ -88,7 +87,7 @@ struct PendingAttach {
 
 struct State {
     vt: Option<Vt>,
-    master_fd: Option<RawFd>,
+    terminal: Option<Terminal>,
     child: ProcInfo,
     /// Bumped by every spawn; an output loop of an earlier pty stops feeding
     /// the model when it sees a newer one.
@@ -124,26 +123,33 @@ impl State {
             .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)));
         if let Some((cols, rows)) = size
             && self.size != (cols, rows)
+            && let Err(e) = self.apply_size(cols, rows, None)
         {
-            self.apply_size(cols, rows, None);
+            log(&e.to_string());
         }
     }
 
-    fn apply_size(&mut self, cols: u16, rows: u16, cell_px: Option<(u32, u32)>) {
+    fn apply_size(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        cell_px: Option<(u32, u32)>,
+    ) -> anyhow::Result<()> {
         if cols == 0 || rows == 0 {
-            return;
+            return Ok(());
         }
         if cell_px.is_some() {
             self.cell_px = cell_px;
         }
-        self.size = (cols, rows);
         let (cw, ch) = self.cell_px.unwrap_or((0, 0));
-        if let Some(fd) = self.master_fd {
-            set_winsize(fd, cols, rows, cw, ch);
+        if let Some(fd) = &self.terminal {
+            platform::set_winsize(fd, cols, rows, cw, ch)?;
         }
+        self.size = (cols, rows);
         if let Some(vt) = self.vt.as_mut() {
             vt.resize(cols, rows, cw, ch);
         }
+        Ok(())
     }
 }
 
@@ -203,56 +209,19 @@ fn unix_ms() -> u128 {
         .unwrap_or(0)
 }
 
-fn set_winsize(fd: RawFd, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {
-    let ws = libc::winsize {
-        ws_row: rows,
-        ws_col: cols,
-        ws_xpixel: (u32::from(cols) * cell_w).min(u32::from(u16::MAX)) as u16,
-        ws_ypixel: (u32::from(rows) * cell_h).min(u32::from(u16::MAX)) as u16,
-    };
-    // SAFETY: TIOCSWINSZ reads a winsize from a valid pointer.
-    unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) };
-}
-
-fn random_id() -> String {
-    let mut bytes = [0u8; 16];
-    if File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .is_err()
-    {
-        bytes[..16].copy_from_slice(&unix_ms().to_le_bytes());
-    }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Children start with no blocked signals and default SIGPIPE, whatever this
-/// process set for itself. Async-signal-safe; runs in `pre_exec`.
-fn reset_child_signals() {
-    // SAFETY: sigprocmask/signal on a local empty set.
-    unsafe {
-        let mut empty: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut empty);
-        libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
-}
-
-fn block_signals() -> libc::sigset_t {
-    // SAFETY: sigset manipulation on a local.
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-            libc::sigaddset(&mut set, sig);
-        }
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-        set
-    }
-}
-
 pub(crate) fn run(args: ServeArgs) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    anyhow::ensure!(
+        args.cols <= i16::MAX as u16 && args.rows <= i16::MAX as u16,
+        "ConPTY dimensions exceed 32767"
+    );
     let socket = absolute(&args.socket)?;
+    #[cfg(windows)]
+    anyhow::ensure!(
+        socket.as_os_str().len() < 108,
+        "AF_UNIX path too long (108 bytes including NUL): {}",
+        socket.display()
+    );
     let ipc_dir = socket
         .parent()
         .context("socket path has no directory")?
@@ -295,7 +264,8 @@ fn absolute(path: &Path) -> anyhow::Result<PathBuf> {
 }
 
 fn start(args: &ServeArgs, socket: PathBuf, ipc_dir: &Path) -> anyhow::Result<Arc<Shared>> {
-    let sigset = block_signals();
+    #[cfg(unix)]
+    let sigset = platform::block_signals();
     crate::vt::install_png_decoder();
     let answers = match &args.answers {
         Some(path) => {
@@ -305,13 +275,19 @@ fn start(args: &ServeArgs, socket: PathBuf, ipc_dir: &Path) -> anyhow::Result<Ar
     };
     let responder = Responder::load(&answers).context("responder answers")?;
     if socket.exists() {
-        if UnixStream::connect(&socket).is_ok() {
-            bail!("{} is already served", socket.display());
+        match LocalStream::connect(&socket) {
+            Ok(_) => bail!("{} is already served", socket.display()),
+            #[cfg(windows)]
+            Err(e) if e.kind() != std::io::ErrorKind::ConnectionRefused => {
+                return Err(e).context(format!("probe {}", socket.display()));
+            }
+            Err(_) => {}
         }
         fs::remove_file(&socket)?;
     }
     let listener =
-        UnixListener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
+        LocalListener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
+    #[cfg(unix)]
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     let pid_file = ipc_dir.join("hrcpty.pid");
     hrc_platform::write_supervisor(&pid_file)?;
@@ -319,7 +295,7 @@ fn start(args: &ServeArgs, socket: PathBuf, ipc_dir: &Path) -> anyhow::Result<Ar
     let shared = Arc::new(Shared {
         state: Mutex::new(State {
             vt: None,
-            master_fd: None,
+            terminal: None,
             child: ProcInfo::default(),
             child_gen: 0,
             broker: ProcInfo::default(),
@@ -354,8 +330,11 @@ fn start(args: &ServeArgs, socket: PathBuf, ipc_dir: &Path) -> anyhow::Result<Ar
     if !args.broker_argv.is_empty() {
         spawn_broker(&shared, &args.broker_argv, args.broker_stderr.as_deref())?;
     }
-    let signals = shared.clone();
-    std::thread::spawn(move || signal_loop(signals, sigset));
+    #[cfg(unix)]
+    {
+        let signals = shared.clone();
+        std::thread::spawn(move || platform::signal_loop(signals, sigset));
+    }
     let accept = shared.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -364,22 +343,6 @@ fn start(args: &ServeArgs, socket: PathBuf, ipc_dir: &Path) -> anyhow::Result<Ar
         }
     });
     Ok(shared)
-}
-
-fn signal_loop(shared: Arc<Shared>, set: libc::sigset_t) {
-    loop {
-        let mut sig = 0;
-        // SAFETY: waits for one of the signals blocked in `block_signals`.
-        if unsafe { libc::sigwait(&set, &mut sig) } != 0 {
-            continue;
-        }
-        log(&format!("signal {sig}"));
-        if sig == libc::SIGHUP {
-            continue;
-        }
-        signal_child(&shared, libc::SIGTERM);
-        shutdown(&shared);
-    }
 }
 
 fn spawn_broker(
@@ -392,13 +355,7 @@ fn spawn_broker(
         None => Stdio::null(),
     };
     let mut cmd = Command::new(&argv[0]);
-    // SAFETY: reset_child_signals only calls async-signal-safe functions.
-    unsafe {
-        cmd.pre_exec(|| {
-            reset_child_signals();
-            Ok(())
-        });
-    }
+    platform::prepare_broker(&mut cmd);
     // Its own process group: whatever the broker starts (Codex's app-server)
     // is signalled with it, and the pty child, its own session, is not.
     cmd.args(&argv[1..])
@@ -424,9 +381,7 @@ fn spawn_broker(
     let shared = shared.clone();
     std::thread::spawn(move || {
         let status = child.wait();
-        let (code, signal) = status
-            .map(|s| (s.code(), s.signal()))
-            .unwrap_or((None, None));
+        let (code, signal) = status.map(platform::exit).unwrap_or((None, None));
         {
             let mut st = shared.state.lock().unwrap();
             st.broker.running = false;
@@ -448,15 +403,6 @@ fn spawn_broker(
     Ok(())
 }
 
-fn signal_child(shared: &Shared, sig: i32) -> bool {
-    let st = shared.state.lock().unwrap();
-    match (st.child.pid, st.child.running) {
-        // SAFETY: the child is a session leader, so its pgid is its pid.
-        (Some(pid), true) => hrc_platform::signal_group(pid, sig),
-        _ => false,
-    }
-}
-
 /// End of lease (§4.6): the child gets 5 s after its TERM, then KILL; the
 /// broker's process group is TERMed, and KILLed if a member outlives the same
 /// 5 s, whether or not the broker itself is still alive (T-12162 §4.2 step 9);
@@ -471,6 +417,8 @@ fn shutdown(shared: &Arc<Shared>) {
         st.broker_group.clone()
     };
     log("shutdown");
+    #[cfg(windows)]
+    signal_child(shared, windows::TERM);
     let deadline = Instant::now() + Duration::from_secs(5);
     let broker = group.map(|group| {
         std::thread::spawn(move || {
@@ -489,7 +437,7 @@ fn shutdown(shared: &Arc<Shared>) {
     drop(st);
     if timeout.timed_out() {
         log("child outlived 5 s after shutdown; KILL");
-        signal_child(shared, libc::SIGKILL);
+        signal_child(shared, KILL);
         let st = shared.state.lock().unwrap();
         let _ = shared
             .child_exit
@@ -508,7 +456,7 @@ fn shutdown(shared: &Arc<Shared>) {
     std::process::exit(0);
 }
 
-fn handle_connection(shared: Arc<Shared>, stream: UnixStream) {
+fn handle_connection(shared: Arc<Shared>, stream: LocalStream) {
     let Ok(read_half) = stream.try_clone() else {
         return;
     };
@@ -593,7 +541,7 @@ fn handle_connection(shared: Arc<Shared>, stream: UnixStream) {
     }
 }
 
-fn event_stream(mut writer: UnixStream, rx: Receiver<Value>) {
+fn event_stream(mut writer: LocalStream, rx: Receiver<Value>) {
     for frame in rx {
         if rpc::write_frame(&mut writer, &frame).is_err() {
             return;
@@ -637,13 +585,7 @@ fn dispatch(shared: &Arc<Shared>, method: &str, params: &Value) -> anyhow::Resul
         }
         "interrupt" => input(shared, &[0x03], None),
         "signal" => {
-            let sig = match params["signal"].as_str().unwrap_or("") {
-                "TERM" => libc::SIGTERM,
-                "HUP" => libc::SIGHUP,
-                "KILL" => libc::SIGKILL,
-                "INT" => libc::SIGINT,
-                other => bail!("bad_request: unsupported signal {other:?}"),
-            };
+            let sig = platform::signal(params["signal"].as_str().unwrap_or(""))?;
             anyhow::ensure!(signal_child(shared, sig), "no_child: no running child");
             Ok(json!({"ok": true}))
         }
@@ -670,7 +612,7 @@ fn dispatch(shared: &Arc<Shared>, method: &str, params: &Value) -> anyhow::Resul
                 }
             } else if st.size != (cols, rows) {
                 // An independent ops connection retains direct resize semantics.
-                st.apply_size(cols, rows, None);
+                st.apply_size(cols, rows, None)?;
             }
             Ok(json!({"cols": cols, "rows": rows}))
         }
@@ -693,7 +635,7 @@ fn dispatch(shared: &Arc<Shared>, method: &str, params: &Value) -> anyhow::Resul
                 remote: params["remote"].as_bool().unwrap_or(false),
                 cell_px: cell_px_param(params, cols, rows),
             };
-            let id = random_id();
+            let id = platform::random_id();
             shared
                 .state
                 .lock()
@@ -707,9 +649,13 @@ fn dispatch(shared: &Arc<Shared>, method: &str, params: &Value) -> anyhow::Resul
 }
 
 fn u16_param(params: &Value, key: &str) -> anyhow::Result<u16> {
+    #[cfg(windows)]
+    let limit = i16::MAX as u64;
+    #[cfg(unix)]
+    let limit = u64::from(u16::MAX);
     params[key]
         .as_u64()
-        .filter(|v| (1..=u64::from(u16::MAX)).contains(v))
+        .filter(|v| (1..=limit).contains(v))
         .map(|v| v as u16)
         .with_context(|| format!("bad_request: {key} must be a positive integer"))
 }
@@ -802,52 +748,21 @@ fn capture(shared: &Shared, params: &Value) -> anyhow::Result<Value> {
     }))
 }
 
-fn terminfo_present(env: &HashMap<String, String>) -> bool {
-    let mut cmd = Command::new("/usr/bin/infocmp");
-    cmd.arg("xterm-ghostty")
-        .env_clear()
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    for key in ["HOME", "TERMINFO", "TERMINFO_DIRS"] {
-        if let Some(v) = env.get(key) {
-            cmd.env(key, v);
+fn spawn(shared: &Arc<Shared>, params: &Value) -> anyhow::Result<Value> {
+    #[cfg(windows)]
+    {
+        anyhow::ensure!(
+            params["argv"]
+                .as_array()
+                .is_some_and(|a| a.iter().all(Value::is_string)),
+            "bad_request: expected string argv"
+        );
+        for key in ["cols", "rows"] {
+            if params.get(key).is_some() {
+                u16_param(params, key)?;
+            }
         }
     }
-    cmd.env("PRAESIDIUM_CALLER", "hrc-pty")
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-fn child_env(params: &Value) -> HashMap<String, String> {
-    let mut env: HashMap<String, String> = match params["env"].as_object() {
-        Some(map) => map
-            .iter()
-            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-            .collect(),
-        None => std::env::vars().collect(),
-    };
-    for key in STRIPPED_ENV {
-        env.remove(key);
-    }
-    env.insert("TERM".into(), "xterm-ghostty".into());
-    env.insert("TERM_PROGRAM".into(), "ghostty".into());
-    env.insert(
-        "TERM_PROGRAM_VERSION".into(),
-        env!("HRC_PTY_GHOSTTY_VERSION").into(),
-    );
-    env.insert("COLORTERM".into(), "truecolor".into());
-    let home = env.get("HOME").cloned().unwrap_or_default();
-    // The trailing empty entry keeps the system database searched (§4.7).
-    let dirs = match env.get("TERMINFO_DIRS") {
-        Some(existing) if !existing.is_empty() => format!("{home}/.terminfo:{existing}"),
-        _ => format!("{home}/.terminfo:"),
-    };
-    env.insert("TERMINFO_DIRS".into(), dirs);
-    env
-}
-
-fn spawn(shared: &Arc<Shared>, params: &Value) -> anyhow::Result<Value> {
     let argv: Vec<String> = params["argv"]
         .as_array()
         .map(|a| {
@@ -857,17 +772,10 @@ fn spawn(shared: &Arc<Shared>, params: &Value) -> anyhow::Result<Value> {
         })
         .unwrap_or_default();
     anyhow::ensure!(!argv.is_empty(), "bad_request: argv is required");
-    let mut env = child_env(params);
-    // §4.3: the child can reach its supervisor (token at <ipcDir>/attach.token).
-    env.insert(
-        "HRC_PTY_SOCKET".into(),
-        shared.socket.to_string_lossy().into_owned(),
-    );
-    anyhow::ensure!(
-        terminfo_present(&env),
-        "terminfo_missing: infocmp xterm-ghostty failed"
-    );
+    let env = platform::environment(shared, params)?;
     let mut st = shared.state.lock().unwrap();
+    #[cfg(windows)]
+    anyhow::ensure!(!st.shutting_down, "shutdown: seat closing");
     anyhow::ensure!(!st.child.running, "child_alive: a child is already running");
     let cols = params["cols"]
         .as_u64()
@@ -877,73 +785,12 @@ fn spawn(shared: &Arc<Shared>, params: &Value) -> anyhow::Result<Value> {
         .as_u64()
         .map(|v| v as u16)
         .unwrap_or(st.size.1);
-    let shell = env
-        .get("SHELL")
-        .cloned()
-        .unwrap_or_else(|| "/bin/sh".into());
-    let cwd = params["cwd"].as_str().map(PathBuf::from);
-
-    let (mut master, mut slave) = (0, 0);
-    let mut ws = libc::winsize {
-        ws_row: rows,
-        ws_col: cols,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    // SAFETY: out-pointers to locals; null name and termios.
-    let rc = unsafe {
-        libc::openpty(
-            &mut master,
-            &mut slave,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut ws,
-        )
-    };
-    anyhow::ensure!(
-        rc == 0,
-        "pty_failed: openpty: {}",
-        std::io::Error::last_os_error()
-    );
-    // SAFETY: openpty returned two fresh fds we now own.
-    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
-    // SAFETY: mark the master close-on-exec so neither child inherits it.
-    unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
-
-    let mut cmd = Command::new(&shell);
-    // One login shell whose only job is to exec the argv: Claude inherits the
-    // login environment with no interactive shell under it (§4.2).
-    cmd.arg("-lc").arg("exec \"$@\"").arg("hrc-pty").args(&argv);
-    cmd.env_clear().envs(&env).env_remove("PRAESIDIUM_CALLER");
-    if let Some(cwd) = &cwd {
-        cmd.current_dir(cwd);
-    }
-    cmd.stdin(Stdio::from(slave.try_clone()?))
-        .stdout(Stdio::from(slave.try_clone()?))
-        .stderr(Stdio::from(slave));
-    // SAFETY: setsid and TIOCSCTTY are async-signal-safe; stdio is already
-    // the slave when pre_exec runs.
-    unsafe {
-        cmd.pre_exec(|| {
-            reset_child_signals();
-            hrc_platform::new_session()?;
-            if libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("spawn_failed: {shell}"))?;
-    drop(cmd);
+    let (mut child, terminal, reader, writer) = platform::launch(env, params, &argv, cols, rows)?;
     let pid = child.id();
 
     let vt = Vt::new(cols, rows)?;
     vt.enable_kitty_graphics(KITTY_STORAGE_LIMIT)?;
-    let master_fd = master.as_raw_fd();
-    let reader = File::from(master.try_clone()?);
-    shared.master.lock().unwrap().file = Some(File::from(master));
+    shared.master.lock().unwrap().file = Some(writer);
     // A new pty and model replace the last child's (§4.2 step 6): clients
     // still showing its final screen reset, as a fresh attach would.
     if st.vt.is_some() {
@@ -955,7 +802,7 @@ fn spawn(shared: &Arc<Shared>, params: &Value) -> anyhow::Result<Value> {
     st.child_gen += 1;
     let generation = st.child_gen;
     st.vt = Some(vt);
-    st.master_fd = Some(master_fd);
+    st.terminal = Some(terminal);
     st.child = ProcInfo {
         pid: Some(pid),
         running: true,
@@ -964,22 +811,23 @@ fn spawn(shared: &Arc<Shared>, params: &Value) -> anyhow::Result<Value> {
     };
     st.responder.reset();
     st.answered.clear();
-    st.apply_size(cols, rows, None);
+    #[cfg(unix)]
+    st.apply_size(cols, rows, None)?;
+    #[cfg(windows)]
+    {
+        st.size = (cols, rows);
+    }
     drop(st);
-    log(&format!(
-        "spawned child pid {pid}: {shell} -lc 'exec \"$@\"' {argv:?}"
-    ));
-
     let out = shared.clone();
     std::thread::spawn(move || output_loop(out, reader, generation));
     let waiter = shared.clone();
     std::thread::spawn(move || {
         let status = child.wait();
-        let (code, signal) = status
-            .map(|s| (s.code(), s.signal()))
-            .unwrap_or((None, None));
+        let (code, signal) = status.map(platform::exit).unwrap_or((None, None));
         {
             let mut st = waiter.state.lock().unwrap();
+            #[cfg(windows)]
+            drop(st.terminal.take());
             st.child.running = false;
             st.child.code = code;
             st.child.signal = signal;
@@ -1015,6 +863,8 @@ fn output_loop(shared: Arc<Shared>, mut master: File, generation: u64) {
             }
             let replies = if st.read_write_clients() == 0 {
                 let live = Live {
+                    #[cfg(windows)]
+                    cursor: st.vt.as_ref().map(|v| v.cursor()).unwrap_or_default(),
                     kitty_flags: st
                         .vt
                         .as_ref()
@@ -1057,8 +907,8 @@ fn output_loop(shared: Arc<Shared>, mut master: File, generation: u64) {
 
 fn data_connection(
     shared: Arc<Shared>,
-    mut reader: BufReader<UnixStream>,
-    stream: UnixStream,
+    mut reader: BufReader<LocalStream>,
+    stream: LocalStream,
     attach_id: String,
 ) {
     let (tx, rx) = sync_channel::<Arc<[u8]>>(CLIENT_QUEUE);
@@ -1343,15 +1193,16 @@ pub(crate) fn kitty_replay(placements: &[KittyPlacement], images: &[KittyImage])
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod human_input_tests {
     use super::*;
+    use std::os::fd::OwnedFd;
 
-    fn shared_with_master(writer: UnixStream) -> Arc<Shared> {
+    fn shared_with_master(writer: LocalStream) -> Arc<Shared> {
         Arc::new(Shared {
             state: Mutex::new(State {
                 vt: None,
-                master_fd: None,
+                terminal: None,
                 child: ProcInfo::default(),
                 child_gen: 0,
                 broker: ProcInfo::default(),
@@ -1422,7 +1273,7 @@ mod human_input_tests {
 
     #[test]
     fn conditional_write_refuses_without_writing_and_does_not_stamp() {
-        let (writer, mut reader) = UnixStream::pair().unwrap();
+        let (writer, mut reader) = LocalStream::pair().unwrap();
         reader.set_nonblocking(true).unwrap();
         let shared = shared_with_master(writer);
         assert_eq!(
@@ -1448,7 +1299,7 @@ mod human_input_tests {
 
     #[test]
     fn blocked_pty_write_does_not_hold_output_state() {
-        let (writer, mut reader) = UnixStream::pair().unwrap();
+        let (writer, mut reader) = LocalStream::pair().unwrap();
         let shared = shared_with_master(writer);
         let writing = shared.clone();
         let worker = std::thread::spawn(move || input(&writing, &vec![b'x'; 1024 * 1024], None));
