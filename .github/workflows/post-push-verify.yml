@@ -37,9 +37,12 @@ jobs:
       # CI builds start from a cached target, never an edited tree, so
       # incremental state only takes disk.
       CARGO_INCREMENTAL: "0"
-      # Ignored build output persists between runs; past this many GiB the
-      # worktree's target/ is dropped and the next build warms it again (T-10419).
+      # Ignored build output persists between runs; past its cap a target dir
+      # is dropped and the next build warms it again (T-10419). Cargo builds
+      # into crates/target, where one warm verify alone is about 9 GiB (debug,
+      # aarch64-apple-darwin, cardo-conformance), so its cap sits above that.
       TARGET_CAP_GB: "3"
+      CRATES_TARGET_CAP_GB: "12"
       # Private cargo git deps (cardo) fetch over mini's ssh key.
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
       GIT_CONFIG_COUNT: "1"
@@ -62,12 +65,15 @@ jobs:
         run: |
           mkdir -p "$(dirname "$LOCK")"
           lockf "$LOCK" sh -c '
-            [ -d target ] || exit 0
-            kb=$(du -sk target | cut -f1)
-            if [ "$kb" -gt $((TARGET_CAP_GB * 1048576)) ]; then
-              echo "target/ is $((kb / 1024))M, over the ${TARGET_CAP_GB}G cap; removing it"
-              rm -rf target
-            fi'
+            for spec in "target:$TARGET_CAP_GB" "crates/target:$CRATES_TARGET_CAP_GB"; do
+              dir=${spec%%:*} cap=${spec#*:}
+              [ -d "$dir" ] || continue
+              kb=$(du -sk "$dir" | cut -f1)
+              if [ "$kb" -gt $((cap * 1048576)) ]; then
+                echo "$dir/ is $((kb / 1024))M, over the ${cap}G cap; removing it"
+                rm -rf "$dir"
+              fi
+            done'
 
       # dev-env reuses a running ephemeral daemon, which would serve an earlier
       # push's code. Each post-push verify starts from a fresh environment.
