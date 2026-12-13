@@ -77,15 +77,24 @@ pub fn pid_alive(pid: i32) -> Result<bool> {
     }
 }
 
-// Keep the full FILETIME precision. Record the actual release image because
-// the current junction may point to another release by the time we reconnect.
-fn identity(handle: HANDLE) -> Result<String> {
+/// Windows FILETIME ticks from the original child handle, without reopening a pid.
+pub fn child_creation_time(child: &process::Child) -> Result<u64> {
+    creation_time(child.as_raw_handle())
+}
+
+fn creation_time(handle: HANDLE) -> Result<u64> {
     let mut times = [FILETIME::default(); 4];
     let [created, exit, kernel, user] = &mut times;
     if unsafe { GetProcessTimes(handle, created, exit, kernel, user) } == 0 {
         return Err(io::Error::last_os_error().into());
     }
-    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
+// Record the actual release image because the current junction may point
+// to another release by the time we reconnect.
+fn identity(handle: HANDLE) -> Result<String> {
+    let ticks = creation_time(handle)?;
     let mut buf = vec![0u16; 32768];
     let mut len = buf.len() as u32;
     if unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) } == 0 {
