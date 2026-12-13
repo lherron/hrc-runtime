@@ -30,7 +30,8 @@ predicate: >
   cargo metadata --no-deps --offline and checks the binary-only CLI usage
   separately because Cargo dependencies are declared at package granularity.
   Amendment 2026-12-13 (T-16419 draft 4): hrc-pty, hrc-cli, hrc-store and
-  hrc-native may depend on hrc-platform. hrc-platform has no HRC or
+  hrc-native may depend on hrc-platform. The Windows service keeper
+  hrc-keeper may depend on hrc-platform and hrc-common. hrc-platform has no HRC or
   async-runtime dependency. Only hrc-cli and hrc-native may depend on
   hrc-platform-tokio, whose HRC dependency is hrc-platform. The blocking
   socket types come from cardo-local. The hrc-pty dependency graph stays

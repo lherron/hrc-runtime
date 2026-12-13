@@ -525,6 +525,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrc-keeper"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "hrc-common",
+ "hrc-platform",
+ "serde_json",
+ "uuid",
+ "windows-sys",
+]
+
+[[package]]
 name = "hrc-native"
 version = "0.1.0"
 dependencies = [

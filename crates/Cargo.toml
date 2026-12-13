@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["hrc-platform", "hrc-common", "hrc-domain", "hrc-store", "hrc-native", "hrc-cli", "hrc-pty"]
+members = ["hrc-platform", "hrc-common", "hrc-domain", "hrc-store", "hrc-native", "hrc-cli", "hrc-pty", "hrc-keeper"]
 
 [workspace.package]
 version = "0.1.0"
