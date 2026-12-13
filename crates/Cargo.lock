@@ -147,7 +147,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 [[package]]
 name = "cardo-app"
 version = "0.1.0"
-source = "git+https://github.com/lherron/cardo?rev=befff99#befff992d00af47b43a5e30abe70e6b826af7cbf"
+source = "git+https://github.com/lherron/cardo?rev=6238ed7#6238ed7a4379894ef0f02f631a57873ca11879ce"
 dependencies = [
  "cardo-core",
  "cardo-execution",
@@ -160,47 +160,60 @@ dependencies = [
  "serde_json",
  "sha2",
  "uuid",
+ "windows-sys",
 ]
 
 [[package]]
 name = "cardo-core"
 version = "0.1.0"
-source = "git+https://github.com/lherron/cardo?rev=befff99#befff992d00af47b43a5e30abe70e6b826af7cbf"
+source = "git+https://github.com/lherron/cardo?rev=6238ed7#6238ed7a4379894ef0f02f631a57873ca11879ce"
 dependencies = [
  "im",
+ "libc",
  "regex",
  "serde",
  "serde_json",
+ "windows-sys",
 ]
 
 [[package]]
 name = "cardo-execution"
 version = "0.1.0"
-source = "git+https://github.com/lherron/cardo?rev=befff99#befff992d00af47b43a5e30abe70e6b826af7cbf"
+source = "git+https://github.com/lherron/cardo?rev=6238ed7#6238ed7a4379894ef0f02f631a57873ca11879ce"
 dependencies = [
  "cardo-core",
  "serde_json",
 ]
 
 [[package]]
+name = "cardo-local"
+version = "0.1.0"
+source = "git+https://github.com/lherron/cardo?rev=6238ed7#6238ed7a4379894ef0f02f631a57873ca11879ce"
+dependencies = [
+ "socket2",
+]
+
+[[package]]
 name = "cardo-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lherron/cardo?rev=befff99#befff992d00af47b43a5e30abe70e6b826af7cbf"
+source = "git+https://github.com/lherron/cardo?rev=6238ed7#6238ed7a4379894ef0f02f631a57873ca11879ce"
 dependencies = [
  "cardo-core",
  "cardo-execution",
+ "cardo-local",
  "cardo-store",
  "crossbeam-channel",
  "libc",
  "serde",
  "serde_json",
  "uuid",
+ "windows-sys",
 ]
 
 [[package]]
 name = "cardo-store"
 version = "0.1.0"
-source = "git+https://github.com/lherron/cardo?rev=befff99#befff992d00af47b43a5e30abe70e6b826af7cbf"
+source = "git+https://github.com/lherron/cardo?rev=6238ed7#6238ed7a4379894ef0f02f631a57873ca11879ce"
 dependencies = [
  "crossbeam-channel",
  "rusqlite",
@@ -1352,9 +1365,9 @@ checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
 
 [[package]]
 name = "socket2"
-version = "0.6.5"
+version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
+checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys",
