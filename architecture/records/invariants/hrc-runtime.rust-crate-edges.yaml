@@ -29,6 +29,14 @@ predicate: >
   main.rs may use hrc-cli in hrc-native. The check derives package edges from
   cargo metadata --no-deps --offline and checks the binary-only CLI usage
   separately because Cargo dependencies are declared at package granularity.
+  Amendment 2026-12-13 (T-16419 draft 4): hrc-pty, hrc-cli, hrc-store and
+  hrc-native may depend on hrc-platform. hrc-platform has no HRC or
+  async-runtime dependency. Only hrc-cli and hrc-native may depend on
+  hrc-platform-tokio, whose HRC dependency is hrc-platform. The blocking
+  socket types come from cardo-local. The hrc-pty dependency graph stays
+  free of the async runtime when built together with rusthrc. hrc-common
+  remains a leaf. It owns the reader/writer seat-stream codec, while
+  hrc-platform owns seat-stream connection establishment.
 authority: >
   wrkq:T-11941; T-12067 section 8.1 at 1e5109af, Daedalus approval
   EN-38698, 2026-10-29. Amendment 2026-11-02 follows praesidium-kernel
@@ -37,6 +45,8 @@ authority: >
   EN-52400 and EN-52405; the supervisor protocol and serve.rs are unchanged.
   Amendment 2026-11-15: Daedalus approval of T-13588 spec r2, submitted in
   EN-54676, under Lance's cardo-lattice-v1 r22 HRC embedding disposition.
+  Amendment 2026-12-13: Daedalus approval of T-16419 draft 4 (etag 6),
+  submitted in EN-86291; cardo-local is producer-owned under T-16421.
 design_approval:
   revision: 1e5109af
   evidence: EN-38698 source review; amended checker verified with its forbidden-edge negative control (T-12140)
@@ -52,6 +62,8 @@ source:
   - crates/hrc-native/Cargo.toml
   - wrkq:T-12360
   - wrkq:T-13588
+  - wrkq:T-16419
+  - wrkq:T-16421
 required_tests:
   - python3 scripts/check-rust-crate-edges.py
   - just cargo-check
@@ -62,6 +74,9 @@ last_verified:
 design_review: >
   2026-11-15 T-13588 r2 source and design review only. The approved dependency
   and dispatch changes are not implementation, gate or deployment evidence.
+  2026-12-13 T-16419 draft 4 source and design review compared the approved
+  crate split with the joint hrc-native and hrc-pty build in justfile.
+  Implementation and landing evidence for the new edges remain pending.
 reopen_when: A Rust workspace crate or allowed dependency edge changes.
 supersedes: []
 superseded_by: []

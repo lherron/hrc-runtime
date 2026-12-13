@@ -42,11 +42,25 @@ predicate: >
   server.stopped attribution (its grant, or a pre-contract predecessor's flat
   attribution), null attribution otherwise. Lifecycle refusals are log lines,
   never server facts.
-authority: wrkq:T-08137 rev 4 (Daedalus approval EN-19426, 2026-09-28; Lance stop() reorder ruling C-25789, 2026-09-27); attribution source amended by wrkq:T-09861 rev 4 (Daedalus approval EN-20244, 2026-09-28); production publication boundary amended by wrkq:T-12677 (Daedalus design approval, 2026-11-06)
+  On Windows, the daemon's authorized lifecycle disposition controls the
+  keeper's response to daemon exit. The keeper refuses direct HRC stop and
+  restart. It records the service's stopped state before actuating an
+  authorized stop. That state survives keeper replacement, logon and reboot
+  and only an explicit start clears it. An unsolicited daemon exit while the
+  service is enabled triggers relaunch regardless of exit status. Keeper
+  state governs supervision. The daemon attests teardown with server.stopped.
+authority: >
+  wrkq:T-08137 rev 4 (Daedalus approval EN-19426, 2026-09-28; Lance stop()
+  reorder ruling C-25789, 2026-09-27); attribution source amended by
+  wrkq:T-09861 rev 4 (Daedalus approval EN-20244, 2026-09-28); production
+  publication boundary amended by wrkq:T-12677 (Daedalus design approval,
+  2026-11-06); Windows supervision amended by Daedalus approval of
+  wrkq:T-16419 draft 4 (etag 6, submitted in EN-86291, 2026-12-13).
 source:
   - wrkq:T-08137
   - wrkq:T-09861
   - wrkq:T-12677
+  - wrkq:T-16419
   - crates/hrc-native/src/server/lifecycle/publication.rs
   - crates/hrc-native/src/server/lifecycle/lifecycle/rows.rs
   - crates/hrc-native/src/server/front/release.rs
@@ -79,7 +93,8 @@ required_tests:
   - python3 crates/hrc-native/e2e/lifecycle_actions.py --binary <rusthrc> --artifacts <dir>
   - python3 crates/hrc-native/e2e/lifecycle_peer.py --binary <rusthrc> --artifacts <dir>
   - python3 crates/hrc-cli/e2e/server_lifecycle.py --binary <rusthrc> --artifacts <dir>
+  - T-16419 draft 4 acceptance C on alphawin exercises restart, durable stop across keeper replacement, and relaunch after daemon death
 last_verified: 2026-11-06 T-12677 source-built native daemon acceptance (four release/root cases, two boots each, local facts retained, excluded cursor drained, production-shaped start/stop/start published); source Bun scratch acceptance retained local facts with no lifecycle posts; installed activation forbidden by assignment. Earlier lifecycle grant/stop evidence remains T-09861, 2026-09-28.
-reopen_when: The lifecycle grant shape or its authorization source, the stop() teardown order, the continue-past-failure site set, the stopped attestation boundary, boot classification, the sentinel envelope, the production publication eligibility boundary or canonical owner roots, the timeline projection key or cursor rule, or the lastRestart derivation changes.
+reopen_when: The lifecycle grant shape or its authorization source, the stop() teardown order, the continue-past-failure site set, the stopped attestation boundary, boot classification, the sentinel envelope, the production publication eligibility boundary or canonical owner roots, the timeline projection key or cursor rule, the lastRestart derivation, or the Windows keeper's authority, stop persistence or relaunch semantics change.
 supersedes: []
 superseded_by: []
