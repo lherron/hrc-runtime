@@ -22,9 +22,7 @@ pub(super) fn command(args: &Parsed<'_>) -> Result<()> {
     )
     .map_err(|e| Error::failure(e.to_string()))?;
     let Open::Upgraded {
-        mut reader,
-        stream: _stream,
-        ..
+        mut reader, stream, ..
     } = open
     else {
         let Open::Refused {
@@ -41,6 +39,8 @@ pub(super) fn command(args: &Parsed<'_>) -> Result<()> {
         )));
     };
     let mut stdout = std::io::stdout().lock();
+    hrc_platform::finish_handshake(reader.get_ref(), &stream)
+        .map_err(|e| Error::failure(e.to_string()))?;
     while let Some(frame) = Frame::read(&mut reader).map_err(|e| Error::failure(e.to_string()))? {
         match frame.kind() {
             Kind::Data => {

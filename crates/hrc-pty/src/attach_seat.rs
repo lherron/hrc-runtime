@@ -277,6 +277,9 @@ impl Client {
                 }) => return refused(status, code, message),
                 Err(_) => return Next::Retry("transport".into()),
             };
+        if hrc_platform::finish_handshake(reader.get_ref(), &stream).is_err() {
+            return Next::Retry("transport".into());
+        }
         let Ok(write_half) = stream.try_clone() else {
             return Next::Retry("transport".into());
         };

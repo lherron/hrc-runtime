@@ -20,19 +20,23 @@ pub enum Probe {
 
 pub use cardo_local::{LocalListener, LocalStream};
 
-/// The cloned handles share socket options. Bound only the HTTP handshake.
+/// Bound the HTTP handshake on the actual handles used for I/O. Winsock
+/// clones can retain their own timeout after another handle clears it.
 pub fn handshake<T>(
     path: &std::path::Path,
     timeout: std::time::Duration,
     open: impl FnOnce(LocalStream, LocalStream) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
-    let socket = LocalStream::connect(path)?;
-    socket.set_read_timeout(Some(timeout))?;
-    socket.set_write_timeout(Some(timeout))?;
-    let result = open(socket.try_clone()?, socket.try_clone()?)?;
-    socket.set_read_timeout(None)?;
-    socket.set_write_timeout(None)?;
-    Ok(result)
+    let writer = LocalStream::connect(path)?;
+    let reader = writer.try_clone()?;
+    reader.set_read_timeout(Some(timeout))?;
+    writer.set_write_timeout(Some(timeout))?;
+    open(reader, writer)
+}
+
+pub fn finish_handshake(reader: &LocalStream, writer: &LocalStream) -> std::io::Result<()> {
+    reader.set_read_timeout(None)?;
+    writer.set_write_timeout(None)
 }
 
 /// Unix needs an explicit mode at creation. Windows inherits the profile ACL.
