@@ -8,13 +8,13 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-# All cardo crates share one revision: lattice-v1.33 (P-01209 pins the newest tag by its commit); never use path pins.
-cardo-local = { git = "https://github.com/lherron/cardo", rev = "49ae64c" }
-cardo-local-tokio = { git = "https://github.com/lherron/cardo", rev = "49ae64c" }
-cardo-core = { git = "https://github.com/lherron/cardo", rev = "49ae64c" }
-cardo-runtime = { git = "https://github.com/lherron/cardo", rev = "49ae64c" }
-cardo-store = { git = "https://github.com/lherron/cardo", rev = "49ae64c" }
-cardo-app = { git = "https://github.com/lherron/cardo", rev = "49ae64c" }
+# All cardo crates share one revision: lattice-v1.36 (P-01209 pins the newest tag by its commit); never use path pins.
+cardo-local = { git = "https://github.com/lherron/cardo", rev = "c4c88b1" }
+cardo-local-tokio = { git = "https://github.com/lherron/cardo", rev = "c4c88b1" }
+cardo-core = { git = "https://github.com/lherron/cardo", rev = "c4c88b1" }
+cardo-runtime = { git = "https://github.com/lherron/cardo", rev = "c4c88b1" }
+cardo-store = { git = "https://github.com/lherron/cardo", rev = "c4c88b1" }
+cardo-app = { git = "https://github.com/lherron/cardo", rev = "c4c88b1" }
 serde = { version = "1", features = ["derive"] }
 # Record JSON is fingerprinted in its own key order (collective_history.rs).
 serde_json = { version = "1", features = ["preserve_order", "raw_value", "float_roundtrip"] }
