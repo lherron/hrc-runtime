@@ -18,8 +18,10 @@ use windows_sys::Win32::System::{
     Threading::CREATE_NO_WINDOW,
 };
 
-const USAGE: &str = "hrc-keeper run --name NAME [--root DIR] [--grace-seconds 30] [--stdout PATH] [--stderr PATH] [--door-only] -- ABSOLUTE.exe [ARGS...]
-hrc-keeper status|stop|start|restart --name NAME [--root DIR]";
+mod explorer;
+
+const USAGE: &str = "hrc-keeper run|ensure --name NAME [--root DIR] [--grace-seconds 30] [--stdout PATH] [--stderr PATH] [--door-only] -- ABSOLUTE.exe [ARGS...]
+hrc-keeper status|stop|start|restart|exit --name NAME [--root DIR]";
 
 struct Config {
     name: String,
@@ -34,18 +36,23 @@ struct Config {
 }
 
 pub fn run() -> Result<()> {
-    // Reuse a calling terminal when present. SSH and pipelines can instead
-    // supply redirected handles. A scheduler launch has no parent console.
-    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     let mut args = env::args().skip(1);
     let verb = args.next().context(USAGE)?;
+    if verb != "ensure" && verb != "run" {
+        // Reuse the caller's console for interactive controls, never allocate one.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
     if matches!(verb.as_str(), "--help" | "-h") {
         println!("{USAGE}");
         return Ok(());
     }
-    let serve = verb == "run";
+    let serve = matches!(verb.as_str(), "run" | "ensure");
     ensure!(
-        serve || matches!(verb.as_str(), "start" | "stop" | "restart" | "status"),
+        serve
+            || matches!(
+                verb.as_str(),
+                "start" | "stop" | "restart" | "status" | "exit"
+            ),
         USAGE
     );
     let home = PathBuf::from(hrc_common::home()?);
@@ -54,16 +61,19 @@ pub fn run() -> Result<()> {
     let (mut stdout, mut stderr) = (None, None);
     let mut grace = 30;
     let mut door = false;
+    // The registration scripts pass the scheduled arguments verbatim to
+    // status and unregister so a custom root is resolved by the same parser.
+    let options = serve || matches!(verb.as_str(), "status" | "stop" | "exit");
     while let Some(flag) = args.next() {
         let mut value = || args.next().context(USAGE);
         match flag.as_str() {
             "--name" => name = value()?,
             "--root" => root = value()?.into(),
-            "--stdout" if serve => stdout = Some(PathBuf::from(value()?)),
-            "--stderr" if serve => stderr = Some(PathBuf::from(value()?)),
-            "--grace-seconds" if serve => grace = value()?.parse()?,
-            "--door-only" if serve => door = true,
-            "--" if serve => break,
+            "--stdout" if options => stdout = Some(PathBuf::from(value()?)),
+            "--stderr" if options => stderr = Some(PathBuf::from(value()?)),
+            "--grace-seconds" if options => grace = value()?.parse()?,
+            "--door-only" if options => door = true,
+            "--" if options => break,
             _ => bail!("{USAGE}"),
         }
     }
@@ -128,6 +138,11 @@ pub fn run() -> Result<()> {
         door,
         command,
     };
+    fs::create_dir_all(config.socket.parent().unwrap())?;
+    if verb == "ensure" {
+        return explorer::ensure(&config)
+            .inspect_err(|e| config.event("ensure_failed", json!({"reason":e.to_string()})));
+    }
     supervise(config)
 }
 
@@ -142,7 +157,7 @@ impl Config {
         data["service"] = json!(self.name);
         let row = json!({
             "ts": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            "level": if event == "backoff" { "warn" } else { "info" },
+            "level": if event == "ensure_failed" {"error"} else if event == "backoff" { "warn" } else { "info" },
             "component": "hrc-keeper",
             "event": format!("service.{event}"),
             "data": data,
@@ -193,6 +208,7 @@ struct Keeper {
     stopping: Option<Instant>,
     retry: Instant,
     delay: u64,
+    exiting: bool,
 }
 
 impl Keeper {
@@ -248,6 +264,13 @@ impl Keeper {
         let key = fields.next();
         ensure!(fields.next().is_none(), "invalid request");
         match verb {
+            "exit" => {
+                ensure!(
+                    self.stopped && self.child.is_none(),
+                    "exit requires a recorded stop and no service"
+                );
+                self.exiting = true;
+            }
             "stop" | "restart" => {
                 if self.config.door {
                     ensure!(
@@ -293,6 +316,8 @@ impl Keeper {
         let created = child.map(hrc_platform::child_creation_time).transpose()?;
         Ok(json!({
             "keeperPid": process::id(),
+            "doorOnly": self.config.door,
+            "graceSeconds": self.config.grace.as_secs(),
             "servicePid": child.map(Child::id),
             "serviceCreated": created.map(|v| v.to_string()),
             "stopped": self.stopped,
@@ -314,19 +339,27 @@ fn listen(path: &Path) -> Result<LocalListener> {
     Ok(LocalListener::bind(path)?)
 }
 
-fn supervise(config: Config) -> Result<()> {
-    fs::create_dir_all(config.socket.parent().unwrap())?;
-    fs::create_dir_all(config.marker.parent().unwrap())?;
-    let lock = File::options()
+fn lock_file(path: &Path) -> io::Result<File> {
+    File::options()
         .create(true)
         .read(true)
         .write(true)
         .truncate(false)
-        .open(config.socket.with_extension("lock"))?;
-    hrc_platform::try_lock(&lock).map_err(|e| match e {
-        fs::TryLockError::WouldBlock => anyhow::anyhow!("keeper already running"),
-        fs::TryLockError::Error(e) => anyhow::anyhow!("keeper lock: {e}"),
-    })?;
+        .open(path)
+}
+
+fn acquire(socket: &Path) -> Result<Option<File>> {
+    let lock = lock_file(&socket.with_extension("lock"))?;
+    match hrc_platform::try_lock(&lock) {
+        Ok(()) => Ok(Some(lock)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+fn supervise(config: Config) -> Result<()> {
+    fs::create_dir_all(config.marker.parent().unwrap())?;
+    let _lock = acquire(&config.socket)?.context("keeper already running")?;
     let listener =
         listen(&config.socket).with_context(|| format!("binding {}", config.socket.display()))?;
     let mut keeper = Keeper {
@@ -336,6 +369,7 @@ fn supervise(config: Config) -> Result<()> {
         stopping: None,
         retry: Instant::now(),
         delay: 0,
+        exiting: false,
     };
 
     // A stalled client must not delay crash recovery or grace deadlines.
@@ -375,6 +409,9 @@ fn supervise(config: Config) -> Result<()> {
                     .control(&line)
                     .unwrap_or_else(|e| json!({"error":e.to_string()}));
                 let _ = writeln!(stream, "{reply}");
+                if keeper.exiting {
+                    return Ok(());
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Err(_) => bail!("keeper listener failed"),

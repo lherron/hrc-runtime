@@ -9,8 +9,8 @@ for example `& $keeper status --name hrc | Out-String`. Check
 `$LASTEXITCODE` before consuming the JSON.
 
 ```text
-hrc-keeper.exe run --name NAME [--root DIR] [--grace-seconds N] [--stdout PATH] [--stderr PATH] [--door-only] -- ABSOLUTE.exe [ARGS...]
-hrc-keeper.exe status|stop|start|restart --name NAME [--root DIR]
+hrc-keeper.exe run|ensure --name NAME [--root DIR] [--grace-seconds N] [--stdout PATH] [--stderr PATH] [--door-only] -- ABSOLUTE.exe [ARGS...]
+hrc-keeper.exe status|stop|start|restart|exit --name NAME [--root DIR]
 hrc-keeper.exe --help
 ```
 
@@ -32,7 +32,8 @@ request. Poll status for the resulting process transition.
 
 * `status` returns keeperPid, servicePid, serviceCreated (decimal Windows
   FILETIME string), stdout, stderr, keeperLog and stopped (boolean).
-  Missing child fields and omitted stream paths are null.
+  It also returns doorOnly and graceSeconds. Missing child fields and omitted stream paths are null.
+* `exit` ends the keeper only when stopped is true and the child is gone.
 * `stop` flushes the marker before closing stdin. The keeper stays up.
 * `start` clears a recorded stop and requests immediate launch. Wait for
   any shutdown to finish first.
@@ -50,7 +51,8 @@ JSON line (status on success, an error field on refusal) before exiting.
 
 ## Task Scheduler
 
-Use [register.ps1](register.ps1) and [logon.xml](logon.xml) together.
+Keep [register.ps1](register.ps1), [unregister.ps1](unregister.ps1),
+control.ps1 and logon.xml together in the release’s keeper directory.
 The script registers a new task for the signed-in user, with the service
 name as its task name. Supply absolute executable paths and Windows-quoted
 command strings. The working directory defaults to the keeper's directory.
@@ -61,13 +63,20 @@ command strings. The working directory defaults to the keeper's directory.
   -KeeperOptions '--grace-seconds 30 --stdout "C:\Logs\example.log"'
 ```
 
-Registration arms a time trigger starting at registration and a logon
-trigger. Both repeat every minute indefinitely. IgnoreNew leaves a live
-keeper alone, including one holding a recorded stop. There is no execution
-limit, elevation, battery requirement or idle requirement.
+Registration refuses an existing task. It immediately runs `ensure` and
+waits for a keeper response. An enabled service starts automatically.
+A registration-time trigger and a logon trigger each repeat every minute
+indefinitely with IgnoreNew. There is no execution limit, elevation,
+battery requirement or idle requirement.
 
-For immediate launch use `schtasks /Run /TN example`. Manual launch alone
-does not arm the logon repetition. On alphawin neither manual launch nor a
-one-time trigger with RestartOnFailure set to one minute recovered a killed
-keeper within 155 seconds. The repeating time trigger covers the interval
-before the next real logon.
+The scheduled action must be `ensure`. It exits silently when the keeper
+lock is held. Otherwise it asks the interactive desktop’s Explorer to
+launch `run` so the service can start detached seat supervisors. A direct
+Task Scheduler launch of `run` inherits a job that denies breakaway.
+An interactive sign-in with a running Explorer is required.
+
+Use `.\unregister.ps1 -Name example` to stop an ordinary service and wait
+for it to exit. For HRC, first obtain an authorized stop with
+`prae node stop`. Unregistration asks the stopped keeper to exit and then
+removes the task. A refused exit leaves the registration intact. The
+stop marker remains across registration. Use `start` to clear it.

@@ -26,7 +26,7 @@
   <Actions Context="Owner">
     <Exec>
       <Command>KEEPER_EXE</Command>
-      <Arguments>run --name SERVICE_NAME KEEPER_OPTIONS -- SERVICE_COMMAND</Arguments>
+      <Arguments>ensure --name SERVICE_NAME KEEPER_OPTIONS -- SERVICE_COMMAND</Arguments>
       <WorkingDirectory>WORKING_DIRECTORY</WorkingDirectory>
     </Exec>
   </Actions>

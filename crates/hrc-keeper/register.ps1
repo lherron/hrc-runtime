@@ -7,12 +7,19 @@ param(
     [string]$WorkingDirectory = (Split-Path -Parent $Keeper)
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\control.ps1"
+$scheduler = New-Object -ComObject Schedule.Service
+$scheduler.Connect()
+$folder = $scheduler.GetFolder('\')
 [xml]$task = Get-Content -LiteralPath "$PSScriptRoot\logon.xml" -Raw
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $task.Task.Triggers.LogonTrigger.UserId = $sid
 $task.Task.Principals.Principal.UserId = $sid
 $task.Task.Actions.Exec.Command = $Keeper
-$task.Task.Actions.Exec.Arguments = "run --name $Name $KeeperOptions -- $ServiceCommand"
+$task.Task.Actions.Exec.Arguments = "ensure --name $Name $KeeperOptions -- $ServiceCommand"
 $task.Task.Actions.Exec.WorkingDirectory = $WorkingDirectory
 $task.Task.Triggers.TimeTrigger.StartBoundary = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss')
-Register-ScheduledTask -TaskName $Name -Xml $task.OuterXml
+# TASK_CREATE (2) refuses an existing name atomically. Interactive token (3).
+$registered = $folder.RegisterTask($Name, $task.OuterXml, 2, $sid, $null, 3, $null)
+$null = $registered.Run($null)
+Wait-Keeper $task.Task.Actions.Exec
