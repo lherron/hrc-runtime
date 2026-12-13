@@ -116,7 +116,8 @@ hrc target commit; the aspd *service* is a separate target.
 
 ### Alphawin on Windows 11
 
-Alphawin consumes x86_64 MSVC builds from max3. It has no HRC checkout.
+Alphawin consumes x86_64 MSVC builds from max3. Its HRC checkout is only
+a working directory for seats; nothing builds there.
 It appears in `just fleet-status` but is outside `deploy-fleet` and
 `deploy-chain` until enrollment. Run these recipes from max3.
 
@@ -135,7 +136,18 @@ It appears in `just fleet-status` but is outside `deploy-fleet` and
   ASP roots and absolute `HRC_ASPD_SOCKET` pointing at
   `%USERPROFILE%\\praesidium\\var\\aspd\\run\\aspd.sock`. Expand paths before
   writing the file. Keep the default var/run/hrc and var/state/hrc roots.
-  Configure federation before enrolling. With the interactive user signed
+  Add `ASP_HOME` (an empty `var\\spaces-repo`), `ASP_AGENTS_ROOT`, and an
+  empty `WRKQ_PRINCIPAL_REF=`, because the desktop's user environment names
+  `agent:alphawin`. Configure federation before enrolling.
+* Clone `var\\agents` and `hrc-runtime` with `core.autocrlf=input` and
+  `core.symlinks=false`. An ssh session is elevated and can create
+  symlinks that desktop processes can't copy. Its files belong to
+  Administrators, so finish with `icacls <dir> /setowner "alpha\\lherr" /T`.
+* The wrkq client has no Windows self-update. mable@wrkq runs
+  `just install-windows-client` in wrkq after each release that changes
+  the RPC schema. HRC runs that client from Path.
+* Tailscale's inbound rule already admits the peer port, 18490.
+* With the interactive user signed
   in, run the following from the profile in pwsh.
 
 ```powershell
