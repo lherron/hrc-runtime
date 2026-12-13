@@ -173,6 +173,32 @@ async fn bind_main_socket(
     Ok((owner, listener, signals))
 }
 
+/// The HTTP server's accept loop over the local socket.
+struct Listener(UnixListener);
+impl axum::serve::Listener for Listener {
+    type Io = cardo_local_tokio::LocalStream;
+    type Addr = ();
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            match self.0.accept().await {
+                Ok(stream) => return (stream, ()),
+                Err(e) => {
+                    stderr_json(
+                        "warn",
+                        "server",
+                        "server.accept_failed",
+                        json!({"error":e.to_string()}),
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        }
+    }
+    fn local_addr(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn roots() -> Result<(PathBuf, PathBuf)> {
     let home = hrc_common::home().context("HOME is required")?;
     let runtime = runtime_root()?;
@@ -303,10 +329,8 @@ pub async fn serve(role: Role) -> Result<i32> {
         json!({"pid":std::process::id(),"socketPath":owner.socket,"owner":"rusthrc","role":role,"startupDurationMs":listening.duration_since(boot_started).as_secs_f64()*1000.0}),
     );
     let (shutdown_started, mut shutdown_began) = tokio::sync::oneshot::channel();
-    #[cfg(windows)]
-    let listener = windows::Listener(listener);
     let serving = axum::serve(
-        accounting::ObservedListener(listener),
+        accounting::ObservedListener(Listener(listener)),
         accounting::observe_writes(app),
     )
         .with_graceful_shutdown(async move {

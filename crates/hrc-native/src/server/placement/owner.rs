@@ -268,7 +268,7 @@ pub(in crate::server) use hrc_platform::pid_alive;
 async fn socket_responsive(socket: &Path) -> bool {
     match tokio::time::timeout(
         SOCKET_PROBE_TIMEOUT,
-        hrc_platform_tokio::LocalStream::connect(socket),
+        cardo_local_tokio::LocalStream::connect(socket),
     )
     .await
     {

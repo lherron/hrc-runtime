@@ -32,9 +32,9 @@ predicate: >
   Amendment 2026-12-13 (T-16419 draft 4): hrc-pty, hrc-cli, hrc-store and
   hrc-native may depend on hrc-platform. The Windows service keeper
   hrc-keeper may depend on hrc-platform and hrc-common. hrc-platform has no HRC or
-  async-runtime dependency. Only hrc-cli and hrc-native may depend on
-  hrc-platform-tokio, whose HRC dependency is hrc-platform. The blocking
-  socket types come from cardo-local. The hrc-pty dependency graph stays
+  async-runtime dependency. The blocking socket types come from cardo-local
+  and the async ones from cardo-local-tokio, which only hrc-cli and
+  hrc-native use. The hrc-pty dependency graph stays
   free of the async runtime when built together with rusthrc. hrc-common
   remains a leaf. It owns the reader/writer seat-stream codec, while
   hrc-platform owns seat-stream connection establishment.

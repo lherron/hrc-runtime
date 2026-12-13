@@ -11,12 +11,11 @@ metadata = json.loads(subprocess.check_output([
 ], text=True))
 allowed = {
     "hrc-platform": set(),
-    "hrc-platform-tokio": {"hrc-platform"},
     "hrc-common": set(), "hrc-store": {"hrc-platform", "hrc-common"},
     "hrc-domain": {"hrc-common"},
-    "hrc-cli": {"hrc-platform", "hrc-platform-tokio", "hrc-common", "hrc-store"},
+    "hrc-cli": {"hrc-platform", "hrc-common", "hrc-store"},
     # The library hosts the kernel (T-12067 §8.1 item 1); CLI is binary-only below.
-    "hrc-native": {"hrc-platform", "hrc-platform-tokio", "hrc-common", "hrc-store", "hrc-domain", "hrc-cli"},
+    "hrc-native": {"hrc-platform", "hrc-common", "hrc-store", "hrc-domain", "hrc-cli"},
     "hrc-keeper": {"hrc-platform", "hrc-common"},
     "hrc-pty": {"hrc-platform", "hrc-common"},  # Shared std-only seat-stream codec; no daemon linkage.
 }

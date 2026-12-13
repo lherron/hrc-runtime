@@ -50,7 +50,7 @@ pub(crate) async fn notify(action: &str) -> Result<(), &'static str> {
         return Err("keeper_invalid_action");
     }
     tokio::time::timeout(Duration::from_secs(5), async {
-        let mut stream = hrc_platform_tokio::LocalStream::connect(&keeper.socket)
+        let mut stream = cardo_local_tokio::LocalStream::connect(&keeper.socket)
             .await
             .map_err(|_| "keeper_unreachable")?;
         stream

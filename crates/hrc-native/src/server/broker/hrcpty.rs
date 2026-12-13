@@ -5,7 +5,7 @@
 use super::{Server, Shared, controller, projection::db, rpc::JsonRpc};
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
-use hrc_platform_tokio::LocalStream as UnixStream;
+use cardo_local_tokio::LocalStream as UnixStream;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},

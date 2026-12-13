@@ -147,7 +147,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 [[package]]
 name = "cardo-app"
 version = "0.1.0"
-source = "git+https://github.com/lherron/cardo?rev=6238ed7#6238ed7a4379894ef0f02f631a57873ca11879ce"
+source = "git+https://github.com/lherron/cardo?rev=49ae64c#49ae64c251f2ddd412d79a55f45c97d28431cbe6"
 dependencies = [
  "cardo-core",
  "cardo-execution",
@@ -166,7 +166,7 @@ dependencies = [
 [[package]]
 name = "cardo-core"
 version = "0.1.0"
-source = "git+https://github.com/lherron/cardo?rev=6238ed7#6238ed7a4379894ef0f02f631a57873ca11879ce"
+source = "git+https://github.com/lherron/cardo?rev=49ae64c#49ae64c251f2ddd412d79a55f45c97d28431cbe6"
 dependencies = [
  "im",
  "libc",
@@ -179,24 +179,34 @@ dependencies = [
 [[package]]
 name = "cardo-execution"
 version = "0.1.0"
-source = "git+https://github.com/lherron/cardo?rev=6238ed7#6238ed7a4379894ef0f02f631a57873ca11879ce"
+source = "git+https://github.com/lherron/cardo?rev=49ae64c#49ae64c251f2ddd412d79a55f45c97d28431cbe6"
 dependencies = [
  "cardo-core",
  "serde_json",
+ "windows-sys",
 ]
 
 [[package]]
 name = "cardo-local"
 version = "0.1.0"
-source = "git+https://github.com/lherron/cardo?rev=6238ed7#6238ed7a4379894ef0f02f631a57873ca11879ce"
+source = "git+https://github.com/lherron/cardo?rev=49ae64c#49ae64c251f2ddd412d79a55f45c97d28431cbe6"
 dependencies = [
  "socket2",
 ]
 
 [[package]]
+name = "cardo-local-tokio"
+version = "0.1.0"
+source = "git+https://github.com/lherron/cardo?rev=49ae64c#49ae64c251f2ddd412d79a55f45c97d28431cbe6"
+dependencies = [
+ "cardo-local",
+ "tokio",
+]
+
+[[package]]
 name = "cardo-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lherron/cardo?rev=6238ed7#6238ed7a4379894ef0f02f631a57873ca11879ce"
+source = "git+https://github.com/lherron/cardo?rev=49ae64c#49ae64c251f2ddd412d79a55f45c97d28431cbe6"
 dependencies = [
  "cardo-core",
  "cardo-execution",
@@ -213,7 +223,7 @@ dependencies = [
 [[package]]
 name = "cardo-store"
 version = "0.1.0"
-source = "git+https://github.com/lherron/cardo?rev=6238ed7#6238ed7a4379894ef0f02f631a57873ca11879ce"
+source = "git+https://github.com/lherron/cardo?rev=49ae64c#49ae64c251f2ddd412d79a55f45c97d28431cbe6"
 dependencies = [
  "crossbeam-channel",
  "rusqlite",
@@ -489,10 +499,10 @@ dependencies = [
 name = "hrc-cli"
 version = "0.1.0"
 dependencies = [
+ "cardo-local-tokio",
  "chrono",
  "hrc-common",
  "hrc-platform",
- "hrc-platform-tokio",
  "hrc-store",
  "hyper",
  "hyper-util",
@@ -550,6 +560,7 @@ dependencies = [
  "base64 0.22.1",
  "cardo-app",
  "cardo-core",
+ "cardo-local-tokio",
  "cardo-runtime",
  "chrono",
  "crossbeam-channel",
@@ -560,7 +571,6 @@ dependencies = [
  "hrc-common",
  "hrc-domain",
  "hrc-platform",
- "hrc-platform-tokio",
  "hrc-store",
  "http-body",
  "hyper",
@@ -586,14 +596,6 @@ dependencies = [
  "cardo-local",
  "libc",
  "windows-sys",
-]
-
-[[package]]
-name = "hrc-platform-tokio"
-version = "0.1.0"
-dependencies = [
- "hrc-platform",
- "tokio",
 ]
 
 [[package]]

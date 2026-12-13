@@ -1,4 +1,3 @@
-use hrc_platform_tokio::{LocalListener, LocalStream};
 use std::io;
 use tokio::signal::windows::*;
 
@@ -17,29 +16,4 @@ pub(super) fn shutdown_signal() -> io::Result<impl Future<Output = String>> {
             _=brk.recv()=>"CTRL_BREAK".into(),
         }
     })
-}
-
-pub(super) struct Listener(pub LocalListener);
-impl axum::serve::Listener for Listener {
-    type Io = LocalStream;
-    type Addr = ();
-    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        loop {
-            match self.0.accept().await {
-                Ok(pair) => return pair,
-                Err(e) => {
-                    super::stderr_json(
-                        "warn",
-                        "server",
-                        "server.accept_failed",
-                        serde_json::json!({"error":e.to_string()}),
-                    );
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
-            }
-        }
-    }
-    fn local_addr(&self) -> io::Result<()> {
-        Ok(())
-    }
 }

@@ -30,7 +30,7 @@ impl LocalClient {
 
     pub async fn send(&self, builder: RequestBuilder) -> io::Result<Response> {
         let mut req = builder.build().map_err(io::Error::other)?;
-        let stream = hrc_platform_tokio::LocalStream::connect(&self.path).await?;
+        let stream = cardo_local_tokio::LocalStream::connect(&self.path).await?;
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .map_err(io::Error::other)?;

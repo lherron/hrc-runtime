@@ -9,7 +9,7 @@ name = "rusthrc"
 path = "src/main.rs"
 
 [dependencies]
-hrc-platform-tokio = { path = "../hrc-platform-tokio" }
+cardo-local-tokio.workspace = true
 hrc-platform = { path = "../hrc-platform" }
 hrc-common = { path = "../hrc-common" }
 hrc-cli = { path = "../hrc-cli" }

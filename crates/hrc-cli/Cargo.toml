@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-hrc-platform-tokio = { path = "../hrc-platform-tokio" }
+cardo-local-tokio.workspace = true
 hrc-platform = { path = "../hrc-platform" }
 hrc-common = { path = "../hrc-common" }
 serde.workspace = true
