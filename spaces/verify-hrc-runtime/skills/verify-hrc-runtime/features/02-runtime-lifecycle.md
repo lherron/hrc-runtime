@@ -38,7 +38,7 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
   `deferredCount`, `blockedUnknown[]`): `open`, 0, 0 on 2026-11-02; `open`, 0, 1 on 2026-11-09 and 2026-11-16, the one entry
   `{nativeType: "session-owner", family: "diagnostic", loadBearing: false, count: 3, message: "Unknown Claude
   transcript row type: session-owner"}` (Gotchas). On 2026-11-23, two: `session-owner` (3) and `data-flow-records` (4);
-  on 2026-11-30 `data-flow-records` (2) and `session-owner` (1); on 2026-12-07 only `api-request-route` (3).
+  on 2026-11-30 `data-flow-records` (2) and `session-owner` (1); on 2026-12-07 and 2026-12-14 only `api-request-route` (3).
 - `~/.bun/bin/hrc session resolve --scope <scopeRef> [--json]`: `found`, `created: false`, `generation`, `hostSessionId`;
   `--create` makes one: `--lane lane:probe --create` answered `created: true`, rc 0 on 2026-11-23 (a 500 before
   a7194de1) and stores the continuity as bare `probe`; since 4ff43e87 (T-14440, closed) `session get <hostSessionId>`
@@ -83,11 +83,19 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
   terminate `state: reaped, canContinue: true, canRecap: true`. POST `{hostSessionId, expectedGeneration, requestId,
   mode: "continue"}` answered `outcome: started` at G+1; the same body again gave the same runtime, and the same
   `requestId` with another generation is 409 `idempotency_key_conflict`. `mode: "recap"` admits only
-  `agent:seat-restart` (403 anonymous) (2026-12-07, `drive-model-revival.txt`).
+  `agent:seat-restart` (403 anonymous) (2026-12-07, again 2026-12-14, `drive-model-revival.txt`). Since 0a4ba4e0, when
+  ASP refuses the profile's model under the predecessor's harness, the birth is retried once with the predecessor's
+  model, provider and effort, and a compile rejection settles the revival `refused` with ASP's reason in the message
+  (source-only: it needs a profile that changed provider).
 - Tool policy (0cbf0d35, a9ab06b1; HTTP only, `+tools=` is `UNKNOWN_PROVISION_KEY`): `POST /v1/turns` with
   `runtimeIntent.provision.tools: "none"` on a seat born without it is 409 `provision_tools_mismatch`
   (`deliveryEvidence: not_written`, no new run), and literal input with `tools` is 400 (2026-12-07,
   `drive-tools-policy.txt`).
+- A Codex seat (`tabularasasol@hrc-runtime:<slug>`, codex-hrcpty, `jsonrpc-stdio` under an hrcpty supervisor) starts
+  with no viewer process since 3b2f33ab. The first `hrc seat screen` brings the TUI up (`Resuming session…`, then the
+  rendered turn); the seat runs turns, terminates and resumes without it (`CODEX`, `CTWO`, resume `CODEX,CTWO`,
+  2026-12-14, `drive-codex.txt`). A stream that finds no screen closes `no_screen`, not `runtime_ended` (a626b698;
+  source-only).
 - `runtime capture` and `peek` are not activity since ebed43b1: `last_activity_at` did not move after either, and a
   `send` moved it (2026-12-07).
 - `~/.bun/bin/hrc restart <scope> [--force] [--json]` (`POST /v1/sessions/restart`). **Since 7910b776 (T-14514) the
@@ -190,6 +198,9 @@ hv run <task> -- ~/.bun/bin/hrc start 'tabularasa@hrc-runtime:hvmodel+model=sonn
 
 ## Gotchas
 
+- **`peek` and `runtime capture` fail on a Codex seat nobody has viewed.** Both answer `[internal_error] … no_child:
+  nothing spawned yet`, rc 1, though the seat is `ready`; run `timeout 5 hrc seat screen <scope>` first and they print
+  the screen. Each new generation starts over (2026-12-14, `drive-codex.txt`; product gap T-16536).
 - **A long root fails each birth on native, not the boot.** The broker's sockets must fit 104 bytes; native checks
   at birth ("broker socket path too long", an internal error; `<runtime>/btmux/<12>-<32>.sock` is root+57 bytes)
   (source-only, 2026-11-16: `crates/hrc-native/src/server/broker/broker.rs#launch`). Historical Bun behavior (outside the native scratch surface):
@@ -208,7 +219,7 @@ hv run <task> -- ~/.bun/bin/hrc start 'tabularasa@hrc-runtime:hvmodel+model=sonn
   from `hrc_events`.
 - **`runtime.terminated` says `transport: "sdk"` for an hrcpty runtime** (`audit_transport`,
   `crates/hrc-native/src/server/turns/control.rs#audit_transport`, maps anything not `headless` to `sdk`) (2026-11-02;
-  product task T-12306; still `sdk` on 2026-11-30). Don't grade the transport from that event.
+  product task T-12306; still `sdk` on 2026-12-14). Don't grade the transport from that event.
 - **A restart or terminate right after `send` can race the busy check.** After `send`, `runtime list` stays `ready` ~1 s
   before `busy`. `send`, `sleep 3`, `restart` restarted (generation 4) instead of refusing; polling saw `ready` at
   t+1 and `busy` at t+2, and the restart then refused `runtime_busy`, rc 1 (2026-11-02). Gate on `status ==
@@ -241,10 +252,10 @@ whose transcript recalls `OK, SENT`; a seat gated on `busy` is refused `runtime_
 seat's `hrc restart` is refused `not_authorized`, rc 1. (Operator only: `restart` births generation+1 that answers
 `NONE`, and refuses a busy seat `runtime_busy`.)
 
-Driven 2026-12-07 (T-15929 upkeep) on a native scratch (release-20261204170326682-98906, bedf5888): generations 1–2 (`OK`, `SENT`, `TWO`, resume
+Driven 2026-12-14 (T-16515 upkeep) on a native scratch (release-20261214031518169-66792, 2c2a4223): generations 1–2 (`OK`, `SENT`, `TWO`, resume
 `OK, SENT, TWO`), terminate `runtime_busy` rc 1 at t+2, `--force` (stayed `terminated` for 16 s), the idempotent
 terminate, restart `not_authorized` (busy and idle), the one-start model, revival, the tool-policy refusals, screen
-reads without activity, handoff and seat-work verbs; evidence
-`~/praesidium/var/wrkq-artifacts/T-15929/{02-runtime-lifecycle,evidence/t-15929}`. Not driven: the restart success, busy
+reads without activity, handoff and seat-work verbs, a Codex seat; evidence
+`~/praesidium/var/wrkq-artifacts/T-16515/{02-runtime-lifecycle,evidence/t-16515}`. Not driven: the restart success, busy
 and `provision` legs and revival `recap` (operator or module only), payload stubs and the superseded-predecessor drop
-(last driven 2026-11-30, T-14885), Codex continuation rules (72a1b3a1, db0574af: need a Codex seat).
+(last driven 2026-11-30, T-14885), the Codex continuation rules 72a1b3a1 and db0574af beyond a plain resume.

@@ -30,7 +30,7 @@ spawn the argv and wait); daemon `crates/hrc-native/src/server/projection/surfac
   `GET /v1/attach?scopeRef=<scopeRef>[&laneRef][&mode]`: on the scratch it returned the same hrcpty descriptor,
   and both selectors together are 400 "scopeRef and runtimeId are mutually exclusive" (2026-11-16); a peer-homed
   scope (`mode=read-only` adds `--read-only` only there: a local seat's argv came back without the flag, read-write,
-  on 2026-12-07, product gap T-15946; `mode=x` is 400) answers `{transport: "hrc-stream", node, argv: [hrc-pty, attach, --seat, <scope>, --lane, <lane>]}`
+  on 2026-12-07 and 2026-12-14, product gap T-15946; `mode=x` is 400) answers `{transport: "hrc-stream", node, argv: [hrc-pty, attach, --seat, <scope>, --lane, <lane>]}`
   (source-only: `crates/hrc-native/src/server/projection/surfaces.rs#seat_descriptor`). `GET /v1/presentation/runtimes` rows carry attach discovery
   `{transport: hrcpty, node, streams: [pty, screen], modes: [read-only, take-control]}` (2026-11-16).
 - `~/.bun/bin/hrc attach <scope> --dry-run [--json]`: the static local plan, `{dryRun, scope, sessionRef, runtimeLookup,
@@ -61,7 +61,9 @@ spawn the argv and wait); daemon `crates/hrc-native/src/server/projection/surfac
   `{"state":"connected","node":"max3","runtimeId":…}` and the supervisor logged `client.attached {readOnly: true}`
   then `client.detached` at the `timeout 4` kill, rc 124; `--seat` with `--socket` refuses "attach takes --seat or
   --socket, not both", rc 64 (2026-11-16, `T-13633/08-attach/drive-extra.txt`).
-- `hrc seat screen <scope>` reads the same stream as JSON screen snapshots and never attaches (feature 2).
+- `hrc seat screen <scope>` reads the same stream as JSON screen snapshots (feature 2). It never attaches, except that
+  the first read of a Codex seat with no viewer holds the writer slot for up to 3 s to bring one up: the supervisor log
+  then shows `client.attached {readOnly: false}` with no human there (3f1cec8b; 2026-12-14, `drive-extra.txt`).
 
 ## How to get to it
 
@@ -124,9 +126,9 @@ descriptor whose `argv` is `hrc-pty attach --socket <run>/bipc/…/hrcpty.sock` 
 keys, twice concurrently; `--dry-run` on a runtimeId is rc 2; a no-TTY scope attach times out (124) and leaves
 no client.
 
-Driven 2026-12-07 (T-15929 upkeep) on a native scratch (release-20261204170326682-98906, bedf5888), tabularasa `claude-hrcpty` runtime `rt-c4016424`
+Driven 2026-12-14 (T-16515 upkeep) on a native scratch (release-20261214031518169-66792, 2c2a4223), tabularasa `claude-hrcpty` runtime `rt-9be53fc4`
 (resumed generation 2): descriptor ×2 concurrent, `--dry-run` scope and runtimeId refusal rc 2, ghostmux tab
 attach/detach (`client.attached`/`client.detached`, exit 0, runtime `ready`), no-TTY rc 124, no client left, the
 read-only `--seat` client, the local `mode=read-only` gap; evidence
-`~/praesidium/var/wrkq-artifacts/T-15929/{08-attach,evidence/t-15929}`. Not driven: the supervisor's `humanIdleMs` status
-(ops socket, unmapped). No commit touched this feature's attach code since the last pass.
+`~/praesidium/var/wrkq-artifacts/T-16515/{08-attach,evidence/t-16515}`. Not driven: the supervisor's `humanIdleMs` status
+(ops socket, unmapped).

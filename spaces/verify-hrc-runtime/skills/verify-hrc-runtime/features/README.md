@@ -24,7 +24,7 @@ are named in their features but are operator steps, never driven by this skill.
 Also not mapped, from the live surface on 2026-10-05 (T-10350), rechecked 2026-10-26 (T-11864), 2026-11-02
 (T-12291, native CLI), 2026-11-09 (T-12756), 2026-11-16 (T-13633), 2026-11-23 (T-14430), 2026-11-30 (T-14885; no change either
 time) and 2026-12-07 (T-15929; one new verb, `admin participants release`, mapped in
-feature 7; per-verb flags moved too, e.g. `runtime terminate --force`; `index/` in those tasks' artifacts; gone
+feature 7) and 2026-12-14 (T-16515; no change; per-verb flags had moved on 12-07, e.g. `runtime terminate --force`; `index/` in those tasks' artifacts; gone
 since T-12756: `hrc index status|rebuild`, `hrc admin runtime`, `hrc capture release|recover`, `hrc runtime send`, all
 `unknown command`; new: `seat screen`, `runtime prune-window`, now mapped in features 2 and 7):
 

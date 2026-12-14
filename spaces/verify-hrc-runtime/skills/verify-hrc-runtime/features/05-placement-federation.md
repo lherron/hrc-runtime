@@ -29,7 +29,9 @@ Docs:
   476 dormant on 2026-11-16; 6419 and 482 on 2026-11-23. Since T-14846 (2026-11-29) the Linux node `delta` is a
   third peer: `max3 (declared, federated, 3 peer(s))`, `+ federation-peer:svc|hrcdev|delta`, `peers [svc, hrcdev,
   delta]`, 9760 bindings, 482 dormant (2026-11-30, T-14885). delta runs its own release lineage under systemd
-  (feature 6). With a target
+  (feature 6). Since 2026-12-13 (T-16419) the Windows 11 desktop `alphawin` is a fourth peer on the same port, 18490:
+  `max3 (declared, federated, 4 peer(s))`, all five nodes `answered` on 2026-12-14. It may be switched off; then expect
+  `~ federation-peer:alphawin (unreachable …)`, strict rc 1 and incomplete facets (source-only). With a target
   doctor adds `target-lookup`, `target-health`, `dm-capability`, `runtime`; an unparsable one is
   `x target-resolve`, rc 1. Peer runtimes and a second health view live in `~/.bun/bin/hrc runtime list --all-nodes
   --json` `.nodes[] | {nodeId, state, latencyMs, detail}`: max3, svc and hrcdev `answered` twice on 2026-11-09;
@@ -44,23 +46,28 @@ Docs:
   configExists, peerCount, peers.
 - `~/.bun/bin/hrc target bindings [--json]`: the raw sweep behind doctor's skew/policy rows, keys `federationConfigured`,
   `gateMode`, `localNodeId`, `scan` (2026-11-02, T-12291); each `scan.unreadable[]` entry now has `live`
-  (466 unreadable, 0 live on 2026-11-09; 482 on 2026-11-30; 499, 0 live on 2026-12-07), so the human `policy-unreadable:` count exceeds doctor's live warns. Single-flight, 20 s budget, a cut scan answers
+  (466 unreadable, 0 live on 2026-11-09; 482 on 2026-11-30; 505, 0 live on 2026-12-14), so the human `policy-unreadable:` count exceeds doctor's live warns. Single-flight, 20 s budget, a cut scan answers
   `scan.truncated {budgetMs, notAssessed, inFlightScopeRef}`, a slow one logs `federation.bindings.scan_slow`
   to `rusthrc-owner.log` (source-only, 2026-11-02: `crates/hrc-native/src/server/placement/federation/locate.rs#scan_bindings`; 13388 and 14323 ms at 08:35Z; 8092 and 5790 ms on 2026-11-09; no `scan_` line in the 2026-11-16 log, nor in the current and six rotated logs on 2026-11-23). The slow threshold
   is 5 s (`locate.rs#scan_bindings`), and at ~9760 bindings a healthy, untruncated scan crosses it: `scan_slow
-  {scanned 9761, durMs 5296, budgetMs 20000}` on 2026-11-30, 5500 and 6221 ms at 10777 on 2026-12-07. A `scan_slow` line is now routine; only
-  `scan_truncated` (20 s budget, `scan.truncated` set) is a fault. Since 8e49d031 a store snapshot that fails to
+  {scanned 9761, durMs 5296, budgetMs 20000}` on 2026-11-30, 5500 and 6221 ms at 10777 on 2026-12-07, 9931 ms at 11358
+  on 2026-12-14 with load 14. A `scan_slow` line is routine; `scan_truncated` (20 s budget, `scan.truncated` set)
+  means the host was too busy to finish (Gotchas, T-16537). Since 8e49d031 a store snapshot that fails to
   open yields zero rows, which doctor prints as "no placement bindings on this node", the single-node text
   (source-only, 2026-11-30: `locate.rs`; no read-only way to force it).
 - Scope-homed reads are forwarded (T-10418): `/v1/events/tail` for `mable@hrc-runtime:minisvc` answered
   `x-hrc-home-node: svc`, this task's scope no header (2026-11-02, T-12291, `04-http-api`). The native session
-  index asks every peer since 408331d9: live `GET /v1/sessions/facets` gave `byNodeId {delta 1, hrcdev 217, max3
-  16411, svc 429}`, `complete: true` and a `peerStatus` per node; the scratch gave `{max3: 3}`, and `page?nodes=bogus`
-  is 400 (2026-12-07, `drive-extra.txt`). Each peer has 1.5 s, and a failed one is skipped for 30 s (db6e2226;
+  index asks every peer since 408331d9: live `GET /v1/sessions/facets` gave `byNodeId {alphawin 2, delta 1, hrcdev 217,
+  max3 16996, svc 430}`, `complete: true` and a `peerStatus` per node; the scratch gave `{max3: 1}`, and
+  `page?nodes=bogus` is 400 (2026-12-14, `drive.txt`). Each peer has 1.5 s, and a failed one is skipped for 30 s (db6e2226;
   source-only here, it needs a dead peer: `T-15236/isolated-installed.txt`). Scoped session lists go to the home
   node too (feature 4).
 - `~/.bun/bin/hrc admin registrations gc` is gone (4c7c3653, T-11542): `/v1/registrations/gc` is 404 on native,
   `route.not_served` (2026-11-02, T-12291, `04-http-api`); the CLI was `unknown command`, rc 2 (2026-10-26).
+- A directory holding `project-agents.toml` or `asp-targets.toml` marks a project (eb15f48c; HRC checks only that the
+  file exists). A bare agent name takes its project from the nearest marker: `target locate clod --json` in a non-git
+  directory read `agent:clod:project:<dir>:task:primary` with either file and `agent:clod` with neither (2026-12-14,
+  `drive-marker.txt`). Markers don't change the "project root unknown" count, which comes from the wrkq registry.
 - Not driven: `~/.bun/bin/hrc federation retire <scope> --reason <text>` (native CLI over `POST /v1/federation/retire`;
   since 922b2b85 it also archives the old home's sessions and writes one `session.retired` each) and the offline
   registry rebuild `rusthrc federation rebuild-registry <new.sqlite> <node-state.sqlite>...` (native since f3daa7bc;
@@ -92,6 +99,12 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
 
 ## Gotchas
 
+- **A cut bindings scan is usually host load, and the scope it names is innocent.** The scan resolves one binding at a
+  time in scope order and stops at 20 s; `policy for X was still resolving` is whichever scope was next. At load 50–65
+  three scans of three were cut (9358, 7709 and 10204 of 11358 assessed, a different count each time, no single
+  resolve over 80 ms); at load 14 the same scan finished in 9.9 s with no skew (2026-12-14, `drive-scan.txt`). A cut
+  scan leaves late-alphabet scopes unassessed and the dormant count partial. Check `uptime`, rerun when it is quiet,
+  and call it a fault only if it is cut then too (product gap T-16537).
 - **A remote-homed scope reads `observed.runtimeCount: 0` here and that is correct.** `mable@…:minisvc` is
   bound to svc; `observed` is this node only. Peers' runtimes are on `~/.bun/bin/hrc runtime list --all-nodes`, not in
   `locate`. Don't read 0 as "not running".
@@ -101,7 +114,7 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
   while live listens on `:18490` (`00-guard`). Prove binding on live.
 - Your own task scope binds on first birth while the profile declares no home: `clod@hrc-runtime:T-12291`
   read declared none, authority max3 `source: ledger`, designation `max3 (default_home_node(sender), epoch 1)`,
-  1 runtime observed (2026-11-02, T-12291). That's not skew.
+  1 runtime observed (2026-11-02, T-12291; on 2026-12-14 the T-16515 seat read `designation: none`). That's not skew.
 - **A birth from an unbound sender is designated to the sender's node (c5a809e9, T-13508).** `target locate` names
   the follow: this pass's task seat read `designation: max3 (default_home_node(sender), epoch 1)`, `follows
   agent:foundry:project:hrc-runtime:task:primary via EN-60183` (2026-11-23; via EN-66497 on 2026-11-30). Peers report runtimes over the
@@ -109,7 +122,8 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
   errors 0 on 2026-11-23; 23, 0 on 2026-11-30), and since 65d0d507 peers batch-read runtimes over peer `POST
   /v1/runtimes/read` (31927 calls, 0 errors in 7 days, 2026-11-30; feature 4). svc, which hosts the registry, logs `designate_birth.observed|unobserved`, and the
   enforcing gate maps `claude-hrcpty`, `codex-hrcpty`, `antigravity-hrcpty` and headless `antigravity` (7eed6488) to adapters (T-13961); 0
-  `federation.summon_gate.refusal` lines on max3 that day (source-only beyond those reads).
+  `federation.summon_gate.refusal` lines on max3 that day (source-only beyond those reads; 2 in the logs kept on
+  2026-12-14, both for unregistered Foundry scratch projects).
 - **The 466 unreadable placement policies are registry data, not a native regression**, and since a46bdc4f they
   are all dormant, so doctor shows one `+` row, no warns (2026-11-09). Causes on 2026-11-02: 461 "project root
   unknown" (`~/.local/bin/wrkq projects` lists `strategy` with `root: null`), 2 safoundry root not canonical, 2
@@ -128,11 +142,11 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
 `target locate` shows your task scope bound in the ledger to max3 with a live runtime observed, a remote scope
 bound to its home node with nothing observed here (its reads answering `x-hrc-home-node`), and
 `--fail-on-skew` exits 0 where doctor's `placement-skew` reports no disagreement; `target bindings`
-`scan.scanned` agrees with doctor's binding count (10777 = 10777 on 2026-12-07; births between the two reads can put them a few apart); doctor shows one `federation-peer:` row per peer; `runtime list
---all-nodes` shows every peer `answered` on a rerun; the scratch shows derived, single-node, no bindings, no TCP listener.
+`scan.scanned` agrees with doctor's binding count when neither scan was cut (11358 = 11358 on 2026-12-14; births between the two reads can put them a few apart); doctor shows one `federation-peer:` row per peer; `runtime list
+--all-nodes` shows every peer `answered` on a rerun (alphawin only while it is on); the scratch shows derived, single-node, no bindings, no TCP listener.
 
-Driven 2026-12-07 (T-15929 upkeep, live read-only on daemon ccfebf45 + native scratch, release-20261204170326682-98906, bedf5888):
-`~/praesidium/var/wrkq-artifacts/T-15929/05-placement-federation` (`--fail-on-skew` rc 0 on minisvc; bindings 10777 =
-doctor's; 3 peers, all four nodes `answered`; this seat's designation follows foundry via EN-79375; session facets
-across four nodes; scratch single-node, no TCP listener). Not driven: `federation retire` and `rebuild-registry` writes
+Driven 2026-12-14 (T-16515 upkeep, live read-only + native scratch, both release-20261214031518169-66792, 2c2a4223):
+`~/praesidium/var/wrkq-artifacts/T-16515/05-placement-federation` (`--fail-on-skew` rc 0 on minisvc; three cut scans,
+then bindings 11358 = doctor's; 4 peers, all five nodes `answered`; session facets across five nodes; project markers;
+scratch single-node, no TCP listener). Not driven: `federation retire` and `rebuild-registry` writes
 (operator), the peer listener (32 routes by source count; needs a peer bearer token).

@@ -3,7 +3,7 @@
 The daemon's HTTP surface on its unix socket, served by `rusthrc server serve`. Every native `hrc` verb rides it
 (serve.log `client: rusthrc/0.1.0`), alongside the harness broker
 (`harness-broker/0.1.0`); ACP and the viewer are its other clients; the hosted kernel enters the dispatcher
-in-process. 108 method+path routes at ccfebf45 (source count, 2026-12-07: 103 at 66bcf5e0 plus POST
+in-process. 108 method+path routes at 2c2a4223 (source count, unchanged since ccfebf45 on 2026-12-07: 103 at 66bcf5e0 plus POST
 `/v1/participants/release`, GET and POST `/v1/sessions/revival`, POST `/v1/sessions/member-continuities/read` and
 `/v1/sessions/annotation-presence/read`; the 103 were 98 at 439a7d34 plus POST `/v1/runtimes/read`,
 `/v1/sessions/read` (65d0d507) and the module doors `/v1/runtimes/retire`, `/v1/seats/restart`,
@@ -93,8 +93,17 @@ observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`d
   (cbe103a7, 2026-12-07).
 - `inputPresentation=v1` on `/v1/events/tail` and bounded-stream (ccfebf45) needs exact `scopeRef`, `laneRef`,
   `hostSessionId` and `generation` (400 without); the scratch answered `inputPresentation {version: v1, coverage:
-  complete}` and per-row kinds `startup`, `startup_echo`, `admission`, `executed` (2026-12-07). **Keep it off live
-  until T-15945 is fixed:** it scans the ledger by event type (5.4 s cold).
+  complete}` and per-row kinds `startup`, `startup_echo`, `admission`, `executed` and, for a steer taken into a running
+  turn, `absorbed` on the `broker.submission.milestone` row (2026-12-14, `drive-absorbed-annotation.txt`). Only Claude
+  seats are decorated. Since b7a50b3f and 8a091943 a steer absorbed into a turn Claude started itself, and a later
+  native turn carrying the launch run's id, read `complete` instead of `partial` (source-only: both need a prompt
+  typed in the pane). It is safe on live since b22b74d6 pinned its ledger reads to the per-invocation index (T-15945:
+  no slow statement for them after max3 took that build on 2026-12-13; ACP's mobile timeline sends it).
+- `lastActivityAt` on `GET /v1/sessions/page` (and its order) ignores an annotation delete since 2c2a4223: a `put`
+  moved it, the `delete` 2 s later did not (2026-12-14, `drive-absorbed-annotation.txt`).
+- A tail or bounded-stream read with both `hostSessionId` and `generation` uses the generation index (3f9e0e6a); pass
+  both with `scopeRef` when you want one generation, since a scope-only read that filters rows out can walk the
+  seat's history (source-only).
 - More batch reads (2026-12-07, `drive-new-routes.txt`): `POST /v1/sessions/member-continuities/read {tasks?,
   roleChildrenOf?, workstreamIds?, nodes?, limit?, cursor?}` → `{items, complete, peerStatus}` (`{}` is 400 "provide 1
   to 200 member selector entries"; an unknown top-level field is ignored), and `POST
@@ -201,8 +210,8 @@ each; serve.log shows `owner rusthrc`; on live a remote-homed scope's tail carri
 control does not; the batch reads answer their 400s and `omitState`/`nextCursor` shapes; the module doors refuse an
 anonymous caller 403; a broker-events follow ends `daemon_stopping` at scratch down.
 
-Driven 2026-12-07 (T-15929 upkeep) on a native scratch (release-20261204170326682-98906, bedf5888), scratch `t-15929` (132 events at the read; pages
-130-132, 127-129 down to [1,2,3] `truncated: false`; seven `turn.completed`, one per completed run; `latestGeneration`;
+Driven 2026-12-14 (T-16515 upkeep) on a native scratch (release-20261214031518169-66792, 2c2a4223), scratch `t-16515` (114 events at the read; pages
+112-114, 109-111 down to [1,2,3] `truncated: false`; seven `turn.completed`, one per completed run; `latestGeneration`;
 steer admission, the new reads and refusals, module-door 403s, slow/cancel log lines, `daemon_stopping` at down) and
 live read-only for the routed tail and session list (`x-hrc-home-node: svc`; the tail's local control has none):
-`~/praesidium/var/wrkq-artifacts/T-15929/{04-http-api,05-placement-federation,evidence/t-15929}`.
+`~/praesidium/var/wrkq-artifacts/T-16515/{04-http-api,05-placement-federation,evidence/t-16515}`.

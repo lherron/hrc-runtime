@@ -11,9 +11,9 @@ daemon `crates/hrc-native/src/main.rs` (`server serve` dispatch), `server.rs` (`
 
 - `~/.bun/bin/hrc server status` (human) and `--json`: pid, socket responsiveness, lock, tmux, `daemon {pid, pidAlive,
   pidFileExists}`, `.schema {readable, storeVersion, releaseVersion, pending, schemaAhead}`
-  (`0144_steer_admissions` on 2026-12-07; since 0138 came 0139–0141, session-index rules, `0142_session_revivals`
-  (febf81fc), `0143_runtime_execution` (cf1b1400) and 0144 (a38c9092); `0131_runtime_live_indexes` is the baseline,
-  and a scratch's `store.created` names `baseline 0131` plus `forward [0132 … 0144]`, thirteen ids), `release` (`mode`, `releaseId`, `hrcBuild.sourceCommit`, `aspContracts`,
+  (`0146_session_index_ignores_annotation_deletes` on 2026-12-14; 0144 was `steer_admissions`, 0145
+  `member_continuity_selectors` (4e251299); `0131_runtime_live_indexes` is the baseline,
+  and a scratch's `store.created` names `baseline 0131` plus `forward [0132 … 0146]`, fifteen ids), `release` (`mode`, `releaseId`, `hrcBuild.sourceCommit`, `aspContracts`,
   `runningEqualsInstalled`), `binaryPath`, `node` (`nodeId`, `nodeIdProvenance` declared|derived, `mode`,
   `configPath`, `configExists`, `peerCount`, `peers`) and `api.aspd`. Live: `atomic`, and `binaryPath` (=
   `current_exe`) is the signed fixed exe `~/praesidium/var/hrc-owner/bin/rusthrc` that the plist now runs
@@ -30,13 +30,14 @@ daemon `crates/hrc-native/src/main.rs` (`server serve` dispatch), `server.rs` (`
   rows, then the `x` row, 2026-11-16). The daemon builds the rows at
   `GET /v1/doctor` (`[{name,status,detail}]`, 200 on a scratch, 2026-11-16). A socket file whose `GET /v1/doctor`
   fails gives one `hrc-daemon` fail row (source-only, 2026-11-16: `crates/hrc-cli/src/local/doctor.rs#command`); no socket file gives no
-  rows (Gotchas). `placement-skew` warns when the bindings scan hit its budget (feature 5). `--json` is
+  rows (Gotchas). `placement-skew` warns when the bindings scan hit its 20 s budget, which a loaded host does (feature 5). `--json` is
   `[{name, status, detail}]`, grouped `placement-policy` rows add `count` and `bindings[]`. Exit 0 with warns, 1
   with `--strict` and a warn.
 - `.lastRestart {at, requestedBy, reason}` in `server status --json` names the last granted restart, read from the
-  `server.stopped` row. On 2026-12-07 live read `requestedBy: null` (human: "by external") although Mable primary
-  asked for it: the last 5 restarts wrote no `server.stopped` (product gap T-15943). Who asked is in the
-  `server.shutting_down` row's `grant`; the query is in `T-15929/01-server-health/drive-extra.txt`.
+  `server.stopped` row: on 2026-12-14 Mable primary and "deploy max3 to 2c2a4223…", and all 15 stops since
+  2026-12-07T09Z wrote that row. Five on 2026-12-04 did not, and read `requestedBy: null` ("by external"); the cause
+  is unknown and T-15943 is open. An ungranted stop (SIGTERM, `stdin_closed`) also has no author. The fallback is the
+  `server.shutting_down` row's `grant` (query in `T-16515/01-server-health/drive.txt`).
 - `~/.bun/bin/hrc info`: the agent runbook, including every `server status --json` path.
 - `~/.bun/bin/hrc server subscribers [--json]`: follow-stream accounting (`active`, `recentlyClosed`; per subscriber
   `route`, `selector`, `enqueuedCount`, `pendingCount`, `receiptState`).
@@ -50,7 +51,11 @@ daemon `crates/hrc-native/src/main.rs` (`server serve` dispatch), `server.rs` (`
   stderr `server.exit` line "--listen-socket rel is unsupported: rusthrc always listens on <run>/hrc.sock; a private
   listener is Bun's role"; `serve --front` (and `--bun-socket`) refuse "--front is retired: rusthrc no longer
   forwards to Bun", rc 1 (2026-11-16, `T-13633/01-server-health/drive-extra.txt`). Both are safe to run against a
-  scratch copy's roots under `env -i`. The binary also carries offline verbs that run before CLI dispatch:
+  scratch copy's roots under `env -i`. `serve --shutdown-on-stdin-close` (c939fd87; hidden from `--help`, passed only by
+  the Windows keeper) stops gracefully at stdin EOF: private roots and `</dev/null` gave `server.listening`, the
+  `server.stop.step` lines, rc 0 and `server.stopped {reason: stdin_closed, grant: null, ungranted: true}`
+  (2026-12-14, `T-16515/01-server-health/drive-extra.txt`). With only one of `HRC_KEEPER_SOCKET`/`HRC_KEEPER_GRANT` set
+  every `hrc` command prints `Error: keeper_invalid_configuration`, rc 1. The binary also carries offline verbs that run before CLI dispatch:
   `rusthrc store migrate|state|backup` (feature 6) and `rusthrc federation rebuild-registry` (feature 5).
 - `~/.bun/bin/hrc server restart|stop --reason`: operator only (Mable primary). Named here, never driven.
 - The daemon log: live `~/praesidium/var/logs/hrc-runtime/rusthrc-owner.log`, JSON lines `{ts, server:"rusthrc",
@@ -62,7 +67,7 @@ daemon `crates/hrc-native/src/main.rs` (`server serve` dispatch), `server.rs` (`
   `http.request … servedBy: "native"` per request name the daemon that answered. The live log rotates to
   `rusthrc-owner.log.<UTC stamp>.<pid>.gz` beside it (7 on 2026-11-16 and on 2026-11-30, the oldest then two days old); read the rotated files for anything older
   than the current file's first line. On 2026-12-07 the seven reached back under two days and held no boot line
-  (boot was 12-04); read older boots from `hrc_events` (`scope_ref='server:hrc'`, `server.*`). `hrc-server.log` (Bun owner, frozen 2026-10-26)
+  (boot was 12-04), on 2026-12-14 about a day and a half; read older boots from `hrc_events` (`scope_ref='server:hrc'`, `server.*`). `hrc-server.log` (Bun owner, frozen 2026-10-26)
   and `~/praesidium/var/logs/hrc-server.err.log` are decoys.
 - Capabilities are on `GET /v1/status` `.capabilities`, not in `server status --json`: `legacyLocalBridges` `[]`,
   every `bridgeDelivery` flag `false`, plus `serverLifecycle`, `selfRestart`, `sessionRestart`,
@@ -102,7 +107,7 @@ default), then `hv run <task> -- ~/.bun/bin/hrc server status --json` and `hv ru
 ~/.bun/bin/hrc server status --json | jq '{mode: .release.mode, rel: .release.runningEqualsInstalled, src: .release.hrcBuild.sourceCommit, top: .runningEqualsInstalled, bin: .binaryPath, aspd: .api.aspd.reachable, schema: .schema.storeVersion}'
 ~/.bun/bin/hrc doctor 2>&1 | grep -v '~ placement-policy'; ~/.bun/bin/hrc doctor 2>&1 | grep -c '~ placement-policy'   # 0 warns, one + row (2026-11-09)
 ~/.bun/bin/hrc doctor --json | jq -c '.[] | select(.name|test("placement-policy|federation-peer")) | {name,status,count}'
-~/.bun/bin/hrc doctor --strict >/dev/null; echo "strict rc=$?"   # 1 only while a live binding warns
+~/.bun/bin/hrc doctor --strict >/dev/null; echo "strict rc=$?"   # 1 while a live binding warns or the scan was cut (feature 5)
 curl -s -w ' http=%{http_code}' --unix-socket /tmp/hv/<task>/run/hrc.sock http://hrc/v1/doctor | head -c 300
 hv run <task> -- ~/.bun/bin/hrc server status --json | jq -c '{release: .release|{mode,releaseId}, node, binaryPath}'   # unmanaged, null, derived
 hv run <task> -- ~/.bun/bin/hrc doctor                           # four + rows: single-node, no bindings
@@ -139,19 +144,20 @@ curl -s --unix-socket ~/praesidium/var/run/hrc/hrc.sock http://hrc/v1/status | j
   (T-11372) doctor warns once per cause, only for bindings with a live runtime, and folds the rest into one
   `+ placement-policy (482 dormant binding(s) (no live runtime) have an unreadable declared policy (project root
   unknown for 185 project(s), 5 other); …)` row: 0 `~` rows and `--strict` rc 0 on 2026-11-23, 2026-11-30
-  (482 of 9760 bindings) and 2026-12-07 (499 of 10777; 476 dormant on 2026-11-16, 466 on
+  (482 of 9760 bindings), 2026-12-07 (499 of 10777) and 2026-12-14 (505 of 11358; 476 dormant on 2026-11-16, 466 on
   2026-11-09; 466 warns and strict rc 1 on 2026-11-02). The causes are still "project root unknown for <project>" (root null in
   `~/.local/bin/wrkq projects`) and a few `ENOENT … .Trash/…` retired worktrees.
 - **`federation-peer:` rows are back on native** (a46bdc4f): live doctor printed `+ federation-peer:svc` and
   `+ federation-peer:hrcdev (healthy, answered … in 1ms)` (2026-11-09, again 2026-11-16), and since T-14846 added the
-  Linux node also `+ federation-peer:delta` (3 peers, 2026-11-30, T-14885); each probe also logs
+  Linux node also `+ federation-peer:delta` (2026-11-30, T-14885), and since T-16419 the Windows node
+  `+ federation-peer:alphawin` (4 peers, 2026-12-14); each probe also logs
   `federation.peer.probe` in `rusthrc-owner.log`. The scratch (single-node) has none.
 - **A missing socket is not a fail row.** With no `hrc.sock` file `~/.bun/bin/hrc doctor` prints nothing on stdout, stderr
   "HRC daemon socket not found at …", rc 1; `server status --json` prints a document with `status:
   "not-running"`, `running: false`, no `.api` key, rc 1 (2026-11-02). `hv scratch up` waits on `.api.socketPath`.
 - **Live `server subscribers` lists many idle follows** (28–30 active, `enqueued=0`, `awaiting-first-ack`, on the
   Bun daemon through 2026-10-26, `T-10350`, `T-11864`; 30 active, 0 recently closed on native 2026-11-09; 31 and
-  4 on 2026-11-16; 29 and 32 on 2026-11-30; 30 and 32 on 2026-12-07);
+  4 on 2026-11-16; 29 and 32 on 2026-11-30; 31 and 32 on 2026-12-14);
   steady state, not a leak.
 
 ## Proven when
@@ -159,12 +165,13 @@ curl -s --unix-socket ~/praesidium/var/run/hrc/hrc.sock http://hrc/v1/status | j
 Live `server status --json` names an `atomic` release whose `hrcBuild.sourceCommit` you can name,
 `.release.runningEqualsInstalled` is `true` and `binaryPath` is under `hrc-owner` (the fixed exe since the plist
 switch, feature 6); `doctor` exits 0 with `hrc-daemon`, `node-identity` (declared, federated), `federation-config`,
-one `federation-peer:` per peer and `placement-skew` ok; the scratch reports `unmanaged`, `releaseId null`, a derived
+one `federation-peer:` per peer and `placement-skew` ok (a cut scan on a loaded host: rerun when it is quiet, feature
+5); the scratch reports `unmanaged`, `releaseId null`, a derived
 single-node identity and four `+` doctor rows, its serve log says `store.created` before `server.listening
 {owner:"rusthrc", role:"native"}` (no guard: native boot creates the store and binds), and `--listen-socket rel` and
 `--front` refuse rc 1 before any store access.
 
-Driven 2026-12-07 (T-15929 upkeep) live read-only (daemon ccfebf45) and on a native scratch (release-20261204170326682-98906, bedf5888), evidence
-`~/praesidium/var/wrkq-artifacts/T-15929/{01-server-health,live,evidence/t-15929}` (schema 0144, `forward` 0132–0144; 3
-peers; 10777 bindings, 499 dormant; 10 startup phases; `store.lock_accounting`, `sqlite.wal_checkpoint`; the scratch
-stopped cleanly with two follows open, so it does not reproduce T-15943).
+Driven 2026-12-14 (T-16515 upkeep) live read-only and on a native scratch (both release-20261214031518169-66792, 2c2a4223), evidence
+`~/praesidium/var/wrkq-artifacts/T-16515/{01-server-health,live,evidence/t-16515}` (schema 0146, `forward` 0132–0146; 4
+peers; 11358 bindings, 505 dormant; `placement-skew` cut at load 50–65, `ok` with strict rc 0 at load 12; 10 startup
+phases; `store.lock_accounting`, `sqlite.wal_checkpoint`; the stdin-close stop and the keeper refusal).

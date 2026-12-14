@@ -122,10 +122,14 @@ hv run <task> -- ~/.bun/bin/hrc monitor session-report --runtime $R --json
   sorted after live gen 2 `6564…`, and `$T $T --until-all idle` armed only the live runtime, exit 10 (12 before the
   fix); `--until-any runtime-dead` timed out, 20. A run where the live hsid sorts last proves nothing. Task and
   scope-prefix selectors still take every generation: `'scope:agent:tabularasa:project:hrc-runtime:*' --until-all
-  idle` exited 12 `runtime_death_obstruction` with the live seats idle (product gap T-15944). Read the
+  idle` exited 12 `runtime_death_obstruction` with the live seats idle (product gap T-15944; again 2026-12-14). Read the
   `monitor.armed` members before you trust a prefix wait's exit code.
 - **`monitor wait --json` splits its output.** `monitor.armed` and the prose go to stderr, `monitor.completed` to
   stdout; pipe stdout alone to `jq` (2026-12-07).
+- **A steer into a foreground Bash call moves that call to the background.** Claude Code 2.1.346 answered a steer sent
+  12 s into `sleep 45` at once ("It was moved to the background when your message arrived"), the seat went `ready`,
+  and a `<task-notification>` prompt started another turn when the command ended (2026-12-14,
+  `T-16515/07-maintenance/drive-extra.txt`). To hold a seat busy on a tool call, don't steer it.
 - `turn.tool_call` rows can carry `displayCommand` (2a97470b; 55 of the newest 200 live rows, none of the three Claude
   rows checked, 2026-12-07). `/v1/turns` attachments reach only a runtime's birth (f48f8ae5, source-only).
 - **HRC mints the submissionId (91cd6b3d, T-13704).** A send's or turn's run carries `hrc-<uuid>` in
@@ -175,8 +179,8 @@ the turns; `search` finds the prompt; `wait --until idle` exits 10;
 `turn --attach` with nothing in flight exits 6; an invalid condition exits 2; `--until-all turn-finished` on a set
 exits 2 and `$T $T --until-all idle` on a resumed scope exits 10 with only the live runtime armed.
 
-Driven 2026-12-07 (T-15929 upkeep) on a native scratch (release-20261204170326682-98906, bedf5888), scratch `t-15929`: warm turns `TWO` and `THREE`, a
+Driven 2026-12-14 (T-16515 upkeep) on a native scratch (release-20261214031518169-66792, 2c2a4223), scratch `t-16515`: warm turns `TWO` and `THREE`, a
 cold-scope turn `COLD` (two `render_frame` lines), a `turn-finished` wait armed before its turn (exit 0, `after-arm`),
-the T-11869 discriminator, the prefix wait, the wait refusals, search, `turnTiming` with the steer control:
-`~/praesidium/var/wrkq-artifacts/T-15929/{03-turns-monitor,evidence/t-15929}`. Not driven this pass: the failed-turn and
+the set wait beside a dead generation, the prefix wait, the wait refusals, search, `turnTiming` with the steer control:
+`~/praesidium/var/wrkq-artifacts/T-16515/{03-turns-monitor,evidence/t-16515}`. Not driven this pass: the failed-turn and
 start-refused transcripts (last read live 2026-11-30, T-14885).
