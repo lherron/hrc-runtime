@@ -386,9 +386,9 @@ deploy-alphawin ref="@max3" aspd="@max3" restart="wait":
     #!/usr/bin/env bash
     exec just _deploy-node alphawin alphawin "$1" "$2" "$3" no-publish
 
-# order=migration: hrcdev, svc, max3, delta, with schema comparison after each.
+# order=migration: hrcdev, svc, max3, delta, alphawin, with schema comparison after each.
 
-# Wait for post-push verify, then deploy the HRC SHA to svc, max3, hrcdev, and Delta.
+# Wait for post-push verify, then deploy the HRC SHA to svc, max3, hrcdev, Delta, and alphawin.
 [positional-arguments]
 deploy-chain sha aspd="current" order="code":
     @bash scripts/deploy-chain.sh "$1" "$2" "$3"
@@ -397,7 +397,7 @@ deploy-chain sha aspd="current" order="code":
 # each node resolve `@max3` for itself would race a concurrent max3 install and
 # could leave nodes on different builds while reporting success.
 
-# Bring svc, hrcdev, and Delta to the HRC and aspd builds max3 is running
+# Bring svc, hrcdev, and Delta to the HRC and aspd builds max3 is running, and alphawin to its HRC build
 deploy-fleet restart="wait":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -411,6 +411,8 @@ deploy-fleet restart="wait":
     just _deploy-node "mini" "svc" "$hrc_sha" "$aspd_sha" "{{ restart }}" "no-publish"
     just _deploy-node "hrcdev" "hrcdev" "$hrc_sha" "$aspd_sha" "{{ restart }}" "no-publish"
     just _deploy-node "delta" "delta" "$hrc_sha" "$aspd_sha" "{{ restart }}" "no-publish"
+    # Last, because the desktop may be off. agent-spaces deploys its aspd.
+    just _deploy-node "alphawin" "alphawin" "$hrc_sha" current "{{ restart }}" "no-publish"
     just fleet-status
 
 # T-12224: a rusthrc owner plist that still execs the release link

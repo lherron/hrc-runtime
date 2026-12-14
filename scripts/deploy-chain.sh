@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Order "code" (default) deploys svc, max3, hrcdev, delta. Order "migration",
-# for a release that carries a store migration, deploys hrcdev, svc, max3, delta
+# Order "code" (default) deploys svc, max3, hrcdev, delta, alphawin. Order
+# "migration", for a release that carries a store migration, deploys hrcdev, svc,
+# max3, delta, alphawin
 # and runs schema-compare.py against each node's store before moving to the next.
 # This runs under macOS /bin/bash 3.2: no ${x^^}, no associative arrays.
 set -euo pipefail
@@ -80,6 +81,10 @@ compare_schema() {
   fi
   if [[ "$node" == max3 ]]; then
     python3 "$schema_compare" "$HOME/praesidium/var/state/hrc/state.sqlite" --rusthrc "$HOME/praesidium/var/hrc-owner/bin/rusthrc"
+  elif [[ "$node" == alphawin ]]; then
+    # pwsh over ssh, starting in the profile folder.
+    scp -q -o BatchMode=yes "$schema_compare" "$target:schema-compare-$short.py" || return 2
+    ssh -n -o BatchMode=yes "$target" "python schema-compare-$short.py $store --rusthrc \$HOME/praesidium/var/hrc-owner/hrc-runtime-current/bin/rusthrc.exe; \$rc=\$LASTEXITCODE; Remove-Item schema-compare-$short.py; exit \$rc"
   else
     scp -q -o BatchMode=yes "$schema_compare" "$target:/tmp/schema-compare-$short.py" || return 2
     ssh -n -o BatchMode=yes "$target" "python3 /tmp/schema-compare-$short.py $store --rusthrc $bin; rc=\$?; rm -f /tmp/schema-compare-$short.py; exit \$rc"
@@ -110,10 +115,11 @@ deploy_node() {
 }
 
 if [[ "$order" == migration ]]; then
-  nodes=(hrcdev svc max3 delta)
+  nodes=(hrcdev svc max3 delta alphawin)
 else
-  nodes=(svc max3 hrcdev delta)
+  nodes=(svc max3 hrcdev delta alphawin)
 fi
+# alphawin goes last: it is a desktop that may be off, and must not hold up the rest.
 # No load wait before hrcdev: the post-reboot ramp rule was retired (T-12832).
 for node in "${nodes[@]}"; do deploy_node "$node"; done
 say "CHAIN_EXIT=done"
