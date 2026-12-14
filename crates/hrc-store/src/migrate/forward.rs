@@ -387,3 +387,42 @@ pub(super) fn m0145_member_continuity_selectors(db: &Connection) -> anyhow::Resu
     )?;
     Ok(())
 }
+
+/// Pruning answered cards must not promote a stopped seat. Puts and actions
+/// still count so that consumers can discover new or changed questions.
+/// Find delete stamps by kind before reading any generation's history.
+pub(super) fn m0146_session_index_ignores_annotation_deletes(
+    db: &Connection,
+) -> anyhow::Result<()> {
+    db.execute_batch(
+        "DROP TRIGGER session_index_hrc_event_insert;
+CREATE TRIGGER session_index_hrc_event_insert
+      AFTER INSERT ON hrc_events
+      WHEN NEW.event_kind NOT IN ('runtime.detached', 'participant.address_released')
+        AND CASE WHEN NEW.event_kind = 'session.annotation.changed'
+                 THEN json_extract(NEW.payload_json, '$.op') IS NOT 'delete' ELSE 1 END
+      BEGIN
+        UPDATE session_index
+        SET last_activity_at = max(last_activity_at, NEW.ts)
+        WHERE host_session_id = NEW.host_session_id AND generation = NEW.generation;
+      END;
+        UPDATE session_index
+        SET last_activity_at = COALESCE(
+          (
+            SELECT MAX(e.ts) FROM hrc_events e INDEXED BY idx_hrc_events_host_session_generation_seq
+            WHERE e.host_session_id = session_index.host_session_id
+              AND e.generation = session_index.generation
+              AND e.event_kind NOT IN ('runtime.detached', 'participant.address_released')
+              AND CASE WHEN e.event_kind = 'session.annotation.changed'
+                       THEN json_extract(e.payload_json, '$.op') IS NOT 'delete' ELSE 1 END
+          ),
+          session_index.created_at
+        )
+        WHERE (host_session_id, generation, last_activity_at) IN (
+          SELECT host_session_id, generation, ts FROM hrc_events INDEXED BY idx_hrc_events_kind_seq
+          WHERE event_kind = 'session.annotation.changed'
+            AND json_extract(payload_json, '$.op') = 'delete'
+        );",
+    )?;
+    Ok(())
+}

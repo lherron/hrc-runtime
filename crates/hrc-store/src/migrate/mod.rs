@@ -102,6 +102,11 @@ pub const FORWARD: &[Forward] = &[
         rebuild: false,
         apply: forward::m0145_member_continuity_selectors,
     },
+    Forward {
+        id: "0146_session_index_ignores_annotation_deletes",
+        rebuild: false,
+        apply: forward::m0146_session_index_ignores_annotation_deletes,
+    },
 ];
 
 /// Who moved the store, recorded in the `store.migrated` row of an upgrade.
