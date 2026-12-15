@@ -368,10 +368,15 @@ pub fn find_target_session(server: &Server, raw: &str) -> Result<Option<Value>, 
         };
         session
     };
-    let identity = server.read()?.identity(
+    // Federation retirement archives a scope's sessions but deletes its
+    // continuities, so the old home holds history and no target.
+    let Some(identity) = server.read()?.optional_identity(
         scope,
         hrc_store::storage_lane(session["laneRef"].as_str().unwrap_or("main")),
-    )?;
+    )?
+    else {
+        return Ok(None);
+    };
     session["identity"] = identity;
     Ok(Some(session))
 }

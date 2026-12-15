@@ -47,6 +47,10 @@ def prepare(release, dbpath, scope, host, env):
 
 def settle(dbpath,name):
     if name is not None:return
+    # Boot reconciliation detaches the brokerless fixture runtime; make it live
+    # again now that the daemon is up.
+    with sqlite3.connect(dbpath) as db:
+        db.execute("UPDATE runtimes SET status='ready' WHERE runtime_id='retirement-live'")
     with sqlite3.connect(REGISTRY) as db:
         db.execute('DELETE FROM binding_registry')
         db.execute('DELETE FROM binding_retirement_audit')
@@ -59,8 +63,10 @@ def cases(scope,host):
         ('unknown',scope+'-unknown','test'),('foreign',scope+'-foreign','test'),('live',scope+'-live','test'),
         ('retire',scope,' first reason '),('retry',scope,'different reason'),('registry-conflict',scope+'-conflict','conflict'),('fencer-failure',scope+'-fence-error','fault'),
     ]]
-    # The kernel drops a retired seat by re-reading it here and getting 404.
-    return retire[:5]+[('get-after-retire','GET',f'/v1/sessions/get?scopeRef={scope}&laneRef=main&localOnly=true',None)]+retire[5:]
+    # The kernel drops a retired seat by re-reading it here and getting 404;
+    # mail delivery reads the target by session ref and must get 404 too.
+    return retire[:5]+[('get-after-retire','GET',f'/v1/sessions/get?scopeRef={scope}&laneRef=main&localOnly=true',None),
+                       ('target-after-retire','GET',f'/v1/targets/by-session-ref?sessionRef={scope}/lane:main',None)]+retire[5:]
 
 
 def observe(dbpath):
@@ -104,6 +110,8 @@ def compare(results):
     assert [sc for sc,_ in rows['retire']['retired']].count(SCOPE)==len([1 for sc,_ in rows['retire']['statuses'] if sc==SCOPE])
     assert rows['retry']['retired']==rows['retire']['retired']
     assert rows['get-after-retire']['response']['status']==404,rows['get-after-retire']['response']
+    assert rows['target-after-retire']['response']['status']==404,rows['target-after-retire']['response']
+    assert rows['target-after-retire']['response']['body']['error']['code']=='unknown_session',rows['target-after-retire']['response']
     # A fencer failure rolls the archive back with the fence.
     assert [s for sc,s in rows['fencer-failure']['statuses'] if sc==SCOPE+'-fence-error']==['active']
     assert SCOPE+'-fence-error' not in [sc for sc,_ in rows['fencer-failure']['retired']]
