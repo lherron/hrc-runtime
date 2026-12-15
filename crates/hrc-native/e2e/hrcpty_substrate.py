@@ -274,13 +274,18 @@ class FakeAspd:
                      'profile': {'profileId': 'profile_stub_' + tag, 'profileHash': digest('profile' + tag),
                                  'compatibilityHash': digest('compat' + tag), 'startRequestHash': start_hash(start)},
                      'dispatchRequest': {'startRequest': start}}
+        # The selection names what launches, so a directive decides it, as in ASP.
+        directives = (req.get('selectionContext') or {}).get('summonDirectives') or {}
+        selection = {'harness': harness, 'modelProvider': provider, 'model': directives.get('model') or 'stub',
+                     'presentation': True,
+                     'provenance': dict.fromkeys(('harness', 'modelProvider', 'model', 'presentation'), 'compile-request')}
+        if directives.get('reasoning_effort'):
+            selection['reasoningEffort'] = directives['reasoning_effort']
+            selection['provenance']['reasoningEffort'] = 'compile-request'
         plan = {'schemaVersion': 'agent-runtime-plan/v2', 'compiler': {'name': 'fake-aspd', 'version': '0'},
                 'compileId': 'compile_' + uuid.uuid4().hex, 'createdAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                 'agent': {'id': req['agent']['id']}, 'identity': ident, 'placement': req['placement'],
-                'selection': {'harness': harness, 'modelProvider': provider, 'model': 'stub',
-                              'presentation': True,
-                              'provenance': {'harness': 'compile-request', 'modelProvider': 'compile-request',
-                                             'model': 'compile-request', 'presentation': 'compile-request'}},
+                'selection': selection,
                 'execution': execution, 'diagnostics': []}
         plan['planHash'] = digest(canonical(plan))
         return {'schemaVersion': 'aspc-compile-harness-invocation-response/v2', 'ok': True, 'plan': plan,

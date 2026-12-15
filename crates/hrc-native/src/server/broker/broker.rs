@@ -229,18 +229,14 @@ async fn prepare_dispatch(
     let run = (!prompt.is_empty()).then_some(run_id);
     let identity = compile::allocate(session, run);
     let scope = string(session, "scopeRef")?;
-    // The persisted intent is the promptless one (record.intent). Bun stamps
-    // placement correlation at turn admission (normalizeDispatchIntent), so a
-    // promptless start (a relaunch, the attached door) keeps the intent it was
-    // given; the compile request is normalized either way.
-    let mut intent = intent;
     // T-12419: a carried conversation keeps the harness that produced it.
     let pin = continuation
         .as_ref()
         .and_then(|_| compile::conversation_pin(&intent, session));
-    if let Some(pin) = &pin {
-        compile::record_pin(&mut intent, pin);
-    }
+    // The persisted intent is the promptless one (record.intent). Bun stamps
+    // placement correlation at turn admission (normalizeDispatchIntent), so a
+    // promptless start (a relaunch, the attached door) keeps the intent it was
+    // given; the compile request is normalized either way.
     let given = intent.clone();
     let intent = compile::normalize_placement(intent, session, run);
     let daemon = WriterInputs::from_process(&server.runtime);
@@ -288,17 +284,15 @@ async fn prepare_dispatch(
             &prepared.response["plan"]["selection"],
             &spec["continuation"],
         )?;
-        compile::record_selection(&mut stored, &prepared.response["plan"]["selection"]);
     }
     compile::require_tools(
         requested_tools.as_deref(),
         spec["harness"]["toolPolicy"].as_str(),
         string(&identity, "runtimeId")?,
     )?;
-    if pin.is_some() {
-        // The stored provision names what ran, so the next pin carries it.
-        compile::record_selection(&mut stored, &prepared.response["plan"]["selection"]);
-    }
+    // The stored provision names what ran, so the next pin carries it. A fresh
+    // birth inherits its predecessor's provision, which a profile edit outdates.
+    compile::record_selection(&mut stored, &prepared.response["plan"]["selection"]);
     // ASP's process spec is the final launch cwd. Refuse before even committing
     // the preparation: launch, leases, start graph and watch all follow it.
     compile::require_cwd(string(&spec["process"], "cwd")?, &host, scope)?;

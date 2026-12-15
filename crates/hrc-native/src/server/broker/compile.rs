@@ -119,17 +119,6 @@ pub fn profile_model_refused(error: &ApiError) -> bool {
         })
 }
 
-/// Record a conversation pin in the applied provision, so the stored intent
-/// names the harness that ran.
-pub fn record_pin(intent: &mut Value, pin: &Value) {
-    if !intent["provision"].is_object() {
-        intent["provision"] = json!({});
-    }
-    for (key, value) in pin.as_object().into_iter().flatten() {
-        intent["provision"][key] = value.clone();
-    }
-}
-
 /// Direct the compile with a conversation pin, under any explicit caller
 /// directive.
 pub fn direct_pin(intent: &mut Value, pin: &Value) {
@@ -160,23 +149,21 @@ pub fn unusable_pin(error: &ApiError) -> bool {
 /// Replace the stored selection with the selection that actually ran, so a
 /// later pin carries what ran rather than an older provision.
 pub fn record_selection(intent: &mut Value, selection: &Value) {
-    if let Some(provision) = intent["provision"].as_object_mut() {
-        for key in PINNED.iter().chain(&PINNED_MODEL) {
-            provision.remove(*key);
-        }
+    if !intent["provision"].is_object() {
+        intent["provision"] = json!({});
     }
-    let mut pin = json!({});
+    let provision = intent["provision"].as_object_mut().unwrap();
     for (key, selected) in [
         ("harness", "harness"),
         ("model_provider", "modelProvider"),
         ("model", "model"),
         ("reasoning_effort", "reasoningEffort"),
     ] {
-        if let Some(value) = selection.get(selected) {
-            pin[key] = value.clone();
+        provision.remove(key);
+        if let Some(value) = selection.get(selected).filter(|v| v.is_string()) {
+            provision.insert(key.into(), value.clone());
         }
     }
-    record_pin(intent, &pin);
 }
 
 /// Project the model controls handed to the broker for this launch.
