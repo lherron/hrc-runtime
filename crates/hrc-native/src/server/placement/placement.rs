@@ -455,6 +455,9 @@ async fn list_worktrees(root: &Path) -> Result<Vec<Worktree>, String> {
         .arg("-C")
         .arg(root)
         .args(["worktree", "list", "--porcelain"])
+        // The daemon's stdin-close watcher keeps a read pending on its stdin
+        // pipe; on Windows a child that inherits that pipe hangs at startup.
+        .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     for (key, _) in env::vars().filter(|(k, _)| k.starts_with("GIT_")) {
         command.env_remove(key);
