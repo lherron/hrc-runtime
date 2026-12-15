@@ -542,6 +542,11 @@ impl Claim {
                 json!({"scopeRef":self.scope.scope_ref,"retryable":true}),
             ));
         }
+        // The gate checks checkout paths. Localize its hint after hashing the received claim.
+        if matches!(route, Route::Home) {
+            self.intent =
+                super::resume::localize(server, &self.scope.scope_ref, self.intent).await?;
+        }
         let home = self.home(server, &self.scope.scope_ref).await?;
         let local = server.federation.node_id().to_owned();
         if home != local {
@@ -590,11 +595,6 @@ impl Claim {
                     Some(json!({"scopeRef":member,"homeNodeId":member_home,"retryable":false})),
                 ));
             }
-        }
-        // Keep the received claim hash even when the home resolves different paths.
-        if matches!(route, Route::Home) {
-            self.intent =
-                super::resume::localize(server, &self.scope.scope_ref, self.intent).await?;
         }
         Ok(Json(self.start(server, successor).await?).into_response())
     }
