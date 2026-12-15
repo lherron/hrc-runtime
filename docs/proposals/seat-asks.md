@@ -45,7 +45,7 @@ row:  {
   problem?:    string,                          // one or two plain sentences: what is happening and what is held up (T-12675)
   why?:        string,                          // one sentence: the reason for the recommendation
   task?:       "T-…",                           // the task the question belongs to; readers group by it
-  other?:      true,                            // a free-text answer is allowed
+  other?:      true,                            // accepted and ignored: Lance can answer every question in free text (c2 card contract §4)
   dependsOn?:  "<sessionRef>#<rowId>",          // this row waits on another seat's row; never delivered on its own
   review?:     {by: principal, verdict: "agree"|"disagree", why: string, recommend?: string, at: iso},
   sent?:       {by: principal, runId?: string, at: iso, text: string}   # runId absent when HRC accepted the delivery without a run (controller-independence, T-12239 D7)
@@ -110,6 +110,8 @@ Seat-initiated delete of the record (D-F1: the record persists, empty, until HRC
 - D6 timing of the typed node.
 
 ## 10. Revision log
+
+- r1.7 (2026-12-15, T-16714, Lance ruling): `other` stays valid in a record and readers ignore it. Every question takes a free-text answer except a thread's Ready to complete row (c2 card contract rev 5.17, §4). No HRC change.
 
 - r1.6 (2026-11-25, editorial, docs review T-14574): §4 `prae` form replaced by the live `prae ext get|put|act` forms on `seat.ext` (no `seat.asks` type is declared; fence `--expect {updatedAt}`, row id in `--attributes`); §5 kernel reader names `seat.ext` in the praesidium document per the T-12360 amendment in `architecture/contracts/seat-asks.yaml`. §3 row grammar and every HRC-side decision unchanged; no contract change.
 
