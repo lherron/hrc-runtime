@@ -19,7 +19,7 @@ use axum::{
 use hrc_store::timestamp;
 use serde_json::{Map, Value, json};
 
-pub const ROUTE_KEYS: [&str; 32] = [
+pub const ROUTE_KEYS: [&str; 33] = [
     "GET /v1/federation/health",
     "POST /v1/runtimes/read",
     "GET /v1/sessions/work",
@@ -48,6 +48,7 @@ pub const ROUTE_KEYS: [&str; 32] = [
     "POST /v1/federation/establish",
     "POST /v1/federation/server-lifecycle",
     "POST /v1/federation/interrupt",
+    "POST /v1/federation/steer",
     "POST /v1/federation/history/replicate",
     "POST /v1/federation/history/query",
     "POST /v1/federation/history/checkpoint",
@@ -259,7 +260,7 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
                 "startedAt": server.started_at,
                 "observedAt": timestamp(),
                 // Only what this daemon serves; the rest is absent, not false.
-                "capabilities": {"locate":true,"health":true,"runtimeProjection":true,"federatedSessionRead":true,"exactStart":true,"streams":["pty","screen"]},
+                "capabilities": {"locate":true,"health":true,"runtimeProjection":true,"federatedSessionRead":true,"exactStart":true,"fencedSteer":true,"streams":["pty","screen"]},
             });
             let caps = health["capabilities"].as_object_mut().unwrap();
             // Bun's capability order: runtimeProjection, collectiveHistory, ...,
@@ -462,6 +463,18 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
             )
             .await)
         }
+        ("POST", super::steer::PATH) => {
+            let body = record(&body)?;
+            if body
+                .keys()
+                .any(|k| !super::steer::FIELDS.contains(&k.as_str()))
+            {
+                return Err(Invalid);
+            }
+            Ok(super::steer::receive(server, Value::Object(body))
+                .await
+                .unwrap_or_else(IntoResponse::into_response))
+        }
         ("POST", "/v1/federation/roster-start" | "/v1/federation/exact-start") => {
             let body = record(&body)?;
             let fields: &[&str] = if path.ends_with("roster-start") {
@@ -629,7 +642,7 @@ mod tests {
 
     #[test]
     fn allowlist_names_the_session_writes_once() {
-        assert_eq!(ROUTE_KEYS.len(), 32);
+        assert_eq!(ROUTE_KEYS.len(), 33);
         assert_eq!(
             ROUTE_KEYS.iter().collect::<HashSet<_>>().len(),
             ROUTE_KEYS.len()

@@ -69,7 +69,15 @@ pub async fn seat_gate(
     scope: &str,
     lane: &str,
 ) -> tokio::sync::OwnedMutexGuard<()> {
-    let key = format!("{scope}\0{}", hrc_store::storage_lane(lane));
+    keyed_gate(
+        server,
+        format!("{scope}\0{}", hrc_store::storage_lane(lane)),
+    )
+    .await
+}
+
+/// One holder per key, in arrival order.
+pub async fn keyed_gate(server: &Shared, key: String) -> tokio::sync::OwnedMutexGuard<()> {
     let gate = {
         let mut gates = server.seat_gates.lock().unwrap();
         // Forget gates nobody holds or awaits, so the map tracks live starts.

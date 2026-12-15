@@ -312,6 +312,11 @@ async fn local_page(server: &Server, query: &Query, local: &str) -> Result<Page,
         *row = hrc_store::ordered(row.take(), ITEM_ORDER);
     }
     federation::session_home::annotate(server, &mut items).await;
+    for row in &mut items {
+        if row["effectiveStatus"] == "active" && row["home"]["state"] == "local" {
+            row["capabilities"] = federation::steer::capabilities();
+        }
+    }
     Ok(Page {
         items,
         more,

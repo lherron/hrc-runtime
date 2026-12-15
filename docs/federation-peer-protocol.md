@@ -21,6 +21,7 @@ availability is discovered from health capabilities and route presence.
 | `POST` | `/v1/federation/establish` | Ask the selected home to perform an ordinary implicit establishment. |
 | `POST` | `/v1/federation/roster-start` | Start through the authenticated home-node roster surface. |
 | `POST` | `/v1/federation/exact-start` | Provision one exact scope on its authoritative home. |
+| `POST` | `/v1/federation/steer` | Deliver a fenced, keyed steer to a seat homed on the receiver (T-16601). Advertised by `capabilities.fencedSteer`. |
 | `GET` | `/v1/sessions/page` | Read a bounded node-local session page. |
 | `GET` | `/v1/sessions/facets` | Read node-local session facets. |
 | `POST` | `/v1/sessions/member-continuities/read` | Read one node’s bounded member continuity page for an authenticated requesting owner. |
@@ -130,6 +131,38 @@ The entry node groups foreign scopes by home. An authenticated home reads
 only its own ledger. A home lacking the batch route uses exact scoped reads
 with bounded concurrency. An issue for one scope does not invalidate
 successful reads for other scopes on that home.
+
+## Fenced steer
+
+`POST /v1/submissions/steer` with `fences` runs on the seat's home node. The
+fence carries both `expectedHostSessionId` and `expectedGeneration`, and
+`idempotencyKey` is required. `followLatest` and `freshContext` are refused.
+An unfenced steer is never forwarded.
+
+When another node is the home, the origin checks that peer's health and its
+`fencedSteer` capability, then makes one `POST /v1/federation/steer` and returns
+the home's status and body unchanged. It waits 30 s. The body takes exactly
+`target`, `body`, `origin`, `fences`, `idempotencyKey`, `wait` and `waitFor`, so
+`responseFormat` is refused for a remote seat. The receiver never forwards
+again: a seat homed elsewhere is `409 stale_context` with `homeNodeId`.
+
+The home looks the key up under the expected host session before it compares the
+fence, so a repeat returns the first receipt even after the seat has rolled.
+Delivery runs on its own task and does not stop when the caller hangs up.
+
+| Answer | Meaning |
+| --- | --- |
+| `detail.deliveryEvidence: "not_written"` | This attempt's text never reached the harness. It says nothing about an earlier attempt. |
+| `detail.keyLookup: "miss"` | Added to `not_written` once the home looked the key up: it has no earlier attempt under that key for that host session. |
+| `409 peer_upgrade_required` | The home does not serve fenced steers. Nothing was sent. |
+| `503 steer_outcome_unknown` | The home may have received the text and its answer was lost. Repeat with the same key. |
+| `detail.reason: "steer_delivery_indeterminate"` | A repeat found an earlier attempt whose outcome HRC cannot establish, including one cut off by a restart. Further repeats answer the same and never send. |
+
+An error proved `not_written` frees the key in the same write that records it,
+so the same key can be retried and delivers once. Every other result keeps it.
+
+Active session rows in `/v1/sessions/page` and `/v1/sessions/get` carry
+`capabilities: {"fencedSteer": true}` when the answering node is the seat's home.
 
 ## Placement contract
 

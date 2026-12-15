@@ -7,10 +7,17 @@ use serde_json::{Value, json};
 use std::sync::Mutex;
 use tokio::sync::oneshot;
 
+/// `detail.reason` of every repeat whose earlier delivery stays unresolved.
+/// ACP matches this name.
+pub(super) const INDETERMINATE: &str = "steer_delivery_indeterminate";
+
 pub(in crate::server) struct Pending {
     pub submission_id: String,
     request: Value,
     sender: Mutex<Option<oneshot::Sender<Value>>>,
+    /// A fenced steer's hold on its (host session, key), from before the key
+    /// lookup until its own admission is committed and a repeat can find it.
+    key_gate: Mutex<Option<tokio::sync::OwnedMutexGuard<()>>>,
 }
 
 impl Pending {
@@ -19,7 +26,17 @@ impl Pending {
             submission_id: format!("hrc-{}", uuid::Uuid::new_v4()),
             request,
             sender: Mutex::new(Some(sender)),
+            key_gate: Mutex::new(None),
         }
+    }
+
+    pub async fn hold_key(&self, server: &Shared, host: &str, key: &str) {
+        let gate = crate::server::broker::keyed_gate(server, format!("steer\0{host}\0{key}")).await;
+        *self.key_gate.lock().unwrap() = Some(gate);
+    }
+
+    pub fn release_key(&self) {
+        self.key_gate.lock().unwrap().take();
     }
 
     pub fn receipt(&self, session: &Value, run: &str, runtime: &str, report: &Value) -> Value {
@@ -53,14 +70,21 @@ impl Pending {
         }
     }
 
+    /// The admission is committed.
     pub fn publish(&self, receipt: Value) {
+        self.release_key();
         if let Some(sender) = self.sender.lock().unwrap().take() {
             let _ = sender.send(receipt);
         }
     }
 }
 
-pub(super) fn finish(server: &Shared, run: &str, result: &Result<Admit, ApiError>) {
+/// Record the delivery result. A fenced steer proved `not_written` gives its
+/// key back in the same write, so a retry delivers once; every other result
+/// keeps the key, because the text may have landed.
+pub(super) fn finish(server: &Shared, run: &str, fenced: bool, result: &Result<Admit, ApiError>) {
+    let release_key = fenced
+        && matches!(result, Err(error) if matches!(admission::failed(error), admission::Outcome::Refused(_)));
     let result = match result {
         Ok(Admit::Receipt(body, false, door)) => {
             let mut result = json!({"body":body,"doorReport":door});
@@ -91,10 +115,19 @@ pub(super) fn finish(server: &Shared, run: &str, result: &Result<Admit, ApiError
         }
     };
     let written = server.write(|db| {
-        db.sqlite.execute(
+        let tx = db.sqlite.transaction()?;
+        let updated = tx.execute(
             "UPDATE steer_admissions SET route_result_json=? WHERE run_id=?",
             params![result.to_string(), run],
-        )
+        )?;
+        if release_key && updated > 0 {
+            tx.execute(
+                "UPDATE runs SET dispatch_idempotency_key=NULL WHERE run_id=?",
+                [run],
+            )?;
+        }
+        tx.commit()?;
+        Ok::<_, rusqlite::Error>(updated)
     });
     match written {
         Ok(0) => {}
@@ -138,6 +171,16 @@ pub(super) fn keyed_run(
         )
         .optional()
         .map_err(anyhow::Error::from)?)
+}
+
+/// Whether HRC committed this run's admission. It always does so before it
+/// offers the text to a broker, so `false` proves this attempt wrote nothing.
+pub(super) fn admitted(server: &Shared, run: &str) -> Result<bool, ApiError> {
+    Ok(crate::server::projection::db::exists(
+        &server.read()?.sqlite,
+        "SELECT 1 FROM steer_admissions WHERE run_id=?",
+        [run],
+    )?)
 }
 
 pub(super) struct Stored {
@@ -184,7 +227,16 @@ pub(super) async fn replay(
             admission::unavailable("steer receipt is no longer retained", json!({"runId":run}))
         })?;
         if let Some(mut result) = stored.route_result {
-            if let Some(error) = result.get("error") {
+            if let Some(error) = result.get_mut("error") {
+                // Repeating again cannot learn more, so a caller may stop on
+                // this one reason. The first answer kept its own.
+                if error["detail"]["deliveryEvidence"] != admission::NOT_WRITTEN {
+                    if !error["detail"].is_object() {
+                        error["detail"] = json!({});
+                    }
+                    error["detail"]["reason"] = INDETERMINATE.into();
+                }
+                let error = error.clone();
                 let status = result["status"]
                     .as_u64()
                     .and_then(|n| StatusCode::from_u16(n as u16).ok())
@@ -192,7 +244,7 @@ pub(super) async fn replay(
                 if status == StatusCode::INTERNAL_SERVER_ERROR {
                     return Err(admission::unavailable(
                         "steer delivery result could not be recorded",
-                        json!({"runId":run}),
+                        json!({"runId":run,"reason":INDETERMINATE}),
                     ));
                 }
                 return Ok((status, Json(json!({"error":error}))).into_response());
@@ -211,7 +263,7 @@ pub(super) async fn replay(
         {
             return Err(admission::unavailable(
                 "HRC admitted the steer but its delivery result is unresolved",
-                json!({"runId":run,"submissionId":stored.receipt["submissionId"],"reason":"steer_delivery_indeterminate"}),
+                json!({"runId":run,"submissionId":stored.receipt["submissionId"],"reason":INDETERMINATE}),
             ));
         }
     }

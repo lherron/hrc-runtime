@@ -7,7 +7,6 @@ use crate::server::{
     projection::{db, events},
 };
 use axum::http::StatusCode;
-use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::{future::Future, pin::Pin};
@@ -62,6 +61,25 @@ pub struct Request<'a> {
     /// The submission origin; the preempt door's authority is asked of it.
     pub origin: Option<&'a Value>,
 }
+impl Request<'_> {
+    /// (expected host session, key) of a fenced steer; the parser requires both.
+    fn steer_key(&self) -> Option<(&str, &str)> {
+        if self.intent != "steer" {
+            return None;
+        }
+        self.fences?["expectedHostSessionId"]
+            .as_str()
+            .zip(self.idempotency_key)
+    }
+}
+
+/// What a fenced steer's key lookup found, once it has run.
+#[derive(Clone, Copy, PartialEq)]
+enum KeyLookup {
+    Pending,
+    Miss,
+    Hit,
+}
 
 #[derive(Clone, Debug)]
 pub struct Observation {
@@ -96,6 +114,7 @@ pub struct Trace {
     pub session: Value,
     pub run_id: Option<String>,
     pub effective_door: String,
+    key_lookup: KeyLookup,
     // Retained through delivery, response projection and admission record.
     lease: Option<crate::server::lifecycle::AdmissionLease>,
 }
@@ -118,6 +137,31 @@ pub fn not_written(mut error: ApiError) -> ApiError {
     let detail = error.detail.get_or_insert_with(|| json!({}));
     if detail.is_object() {
         detail["deliveryEvidence"] = NOT_WRITTEN.into();
+    }
+    error
+}
+
+/// Say what a fenced steer's error proves (T-16601). With no admission
+/// committed for this run the text was never offered to a broker. `keyLookup`
+/// then tells the caller no earlier attempt under the key is on record here.
+pub fn fenced_refusal(
+    server: &Shared,
+    req: &Request<'_>,
+    trace: &Trace,
+    mut error: ApiError,
+) -> ApiError {
+    if req.steer_key().is_none() || trace.key_lookup == KeyLookup::Hit {
+        return error;
+    }
+    let run = req.run_id.as_deref().unwrap_or("");
+    if matches!(super::early_steer::admitted(server, run), Ok(false)) {
+        error = not_written(error);
+    }
+    if trace.key_lookup == KeyLookup::Miss
+        && let Some(detail) = error.detail.as_mut()
+        && detail["deliveryEvidence"] == NOT_WRITTEN
+    {
+        detail["keyLookup"] = "miss".into();
     }
     error
 }
@@ -320,6 +364,7 @@ pub async fn admit(server: &Shared, req: &Request<'_>) -> (Result<Admitted, ApiE
         session: req.target.view(),
         run_id: req.run_id.clone(),
         effective_door: req.intent.to_owned(),
+        key_lookup: KeyLookup::Pending,
         lease: None,
     };
     let result = steps(server, req, &mut trace).await;
@@ -333,6 +378,20 @@ fn resolve_fences_and_idempotency(
     trace: &mut Trace,
     session: &mut Value,
 ) -> Result<Option<Admitted>, ApiError> {
+    let replay = |trace: &mut Trace, run_id: String| {
+        trace.push("replayed");
+        trace.run_id = Some(run_id.clone());
+        super::replay_body(server, &run_id).map(|body| Some(Admitted::Replayed(body)))
+    };
+    // A fenced steer's receipt outlives the generation it was sent to, so its
+    // key is looked up under the expected host session before the fence.
+    if let Some((host, key)) = req.steer_key() {
+        if let Some(run_id) = super::early_steer::keyed_run(server, host, key)? {
+            trace.key_lookup = KeyLookup::Hit;
+            return replay(trace, run_id);
+        }
+        trace.key_lookup = KeyLookup::Miss;
+    }
     // fence
     let lazy = matches!(&req.target, Target::Lazy { .. });
     let mut fence_outcome = "skipped:not-carried";
@@ -366,23 +425,9 @@ fn resolve_fences_and_idempotency(
         }
     }
     if let Some(key) = req.idempotency_key.filter(|_| !lazy) {
-        let existing: Option<String> = {
-            let db = server.read()?;
-            db.sqlite
-                .query_row(
-                    "SELECT run_id FROM runs WHERE host_session_id=? AND dispatch_idempotency_key=? LIMIT 1",
-                    rusqlite::params![session["hostSessionId"].as_str(), key],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(anyhow::Error::from)?
-        };
-        if let Some(run_id) = existing {
-            trace.push("replayed");
-            trace.run_id = Some(run_id.clone());
-            return Ok(Some(Admitted::Replayed(super::replay_body(
-                server, &run_id,
-            )?)));
+        let host = session["hostSessionId"].as_str().unwrap_or("");
+        if let Some(run_id) = super::early_steer::keyed_run(server, host, key)? {
+            return replay(trace, run_id);
         }
         fence_outcome = "passed";
     }

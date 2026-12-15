@@ -540,7 +540,7 @@ fn input_failure(
 ) -> ApiError {
     let message = error.message.clone();
     let timeout = error.code.ends_with("_timeout");
-    let binding_missing = error.code == "broker_runtime_not_active";
+    let binding_missing = error.code == controller::submit::NOT_ACTIVE;
     let result: anyhow::Result<bool> = server.write(|db| {
         let now = hrc_store::timestamp();
         let inv_state = db::invocation(&db.sqlite, invocation)?.map(|i| i.invocation_state);
@@ -616,10 +616,10 @@ fn input_failure(
         )
     };
     let mut detail = json!({"runtimeId":rt.runtime_id,"runId":run_id,"invocationId":invocation,"route":route,"cause":message,"error":message,"recommendation":recommendation});
-    // Nothing reached the broker (no binding) or it answered the call with a
-    // JSON-RPC error: the input was not written. A timeout proves nothing.
-    if !timeout && (binding_missing || error.detail["name"] == "BrokerRpcError") {
-        detail["reason"] = error.code.into();
+    if !timeout {
+        detail["reason"] = error.code.as_str().into();
+    }
+    if error.not_written() {
         detail["deliveryEvidence"] = super::admission::NOT_WRITTEN.into();
     }
     unavailable(headline, detail)

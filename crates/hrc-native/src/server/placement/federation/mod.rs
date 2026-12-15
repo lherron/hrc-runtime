@@ -21,6 +21,7 @@ pub use retirement::retire;
 pub mod session_home;
 #[cfg(test)]
 mod session_home_tests;
+pub mod steer;
 pub mod summon;
 
 pub use locate::{bindings, designations, locate};

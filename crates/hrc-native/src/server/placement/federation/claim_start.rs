@@ -7,6 +7,7 @@ use axum::{
     http::{HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
+use hrc_common::federation::FederationPeer;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -21,7 +22,7 @@ fn unavailable(home: &str, label: &str, cause: String) -> ApiError {
     )
 }
 
-fn upgrade_required(home: &str, label: &str) -> ApiError {
+pub(super) fn upgrade_required(home: &str, label: &str) -> ApiError {
     ApiError::domain(
         StatusCode::CONFLICT,
         "stale_context",
@@ -67,45 +68,14 @@ pub async fn send(
             Some(json!({"homeNodeId":home,"retryable":true})),
         ));
     };
-    let url = |p: &str| {
-        reqwest::Url::parse(&peer.endpoint)
-            .and_then(|u| u.join(p))
-            .map_err(|e| unavailable(home, label, e.to_string()))
-    };
-    let client = server.federation.http_client();
-    let health = client
-        .get(url("/v1/federation/health")?)
-        .bearer_auth(&peer.token)
-        .headers(request_headers())
-        .timeout(TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| unavailable(home, label, super::transport_text(&e)))?;
-    if health.status() == StatusCode::NOT_FOUND {
+    let capabilities = require_capability(server, &peer, label, capability).await?;
+    if request["conflictPolicy"] == "confirm" && capabilities["rosterConfirmation"] != true {
         return Err(upgrade_required(home, label));
     }
-    let ok = health.status().is_success();
-    let status = health.status().as_u16();
-    let body: Value = health
-        .json()
-        .await
-        .map_err(|e| unavailable(home, label, e.to_string()))?;
-    if !ok {
-        return Err(ApiError::domain(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "runtime_unavailable",
-            format!("remote {label} peer health was refused"),
-            Some(json!({"homeNodeId":home,"retryable":true,"status":status})),
-        ));
-    }
-    if body["capabilities"][capability] != true
-        || (request["conflictPolicy"] == "confirm"
-            && body["capabilities"]["rosterConfirmation"] != true)
-    {
-        return Err(upgrade_required(home, label));
-    }
-    let response = client
-        .post(url(path)?)
+    let response = server
+        .federation
+        .http_client()
+        .post(url(&peer, label, path)?)
         .bearer_auth(&peer.token)
         .headers(request_headers())
         .header("content-type", "application/json")
@@ -117,8 +87,7 @@ pub async fn send(
     if response.status() == StatusCode::NOT_FOUND {
         return Err(upgrade_required(home, label));
     }
-    let status =
-        StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let status = response.status();
     let body: Value = response
         .json()
         .await
@@ -130,8 +99,65 @@ pub async fn send(
             format!("peer {label} refused with malformed response (HTTP {status})"),
         ));
     }
+    Ok(relay(status, &body))
+}
+
+pub(super) fn url(
+    peer: &FederationPeer,
+    label: &str,
+    path: &str,
+) -> Result<reqwest::Url, ApiError> {
+    reqwest::Url::parse(&peer.endpoint)
+        .and_then(|u| u.join(path))
+        .map_err(|e| unavailable(&peer.node_id, label, e.to_string()))
+}
+
+/// The home's own status and body, unchanged.
+pub(super) fn relay(status: StatusCode, body: &Value) -> Response {
     let mut out = (status, body.to_string()).into_response();
     out.headers_mut()
         .insert("content-type", HeaderValue::from_static("application/json"));
-    Ok(out)
+    out
+}
+
+/// The peer answers its health check and advertises `capability`. Returns
+/// everything it advertises. Nothing has been asked of the peer on an error.
+pub(super) async fn require_capability(
+    server: &Shared,
+    peer: &FederationPeer,
+    label: &str,
+    capability: &str,
+) -> Result<Value, ApiError> {
+    let home = peer.node_id.as_str();
+    let health = server
+        .federation
+        .http_client()
+        .get(url(peer, label, "/v1/federation/health")?)
+        .bearer_auth(&peer.token)
+        .headers(request_headers())
+        .timeout(TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| unavailable(home, label, super::transport_text(&e)))?;
+    if health.status() == StatusCode::NOT_FOUND {
+        return Err(upgrade_required(home, label));
+    }
+    let ok = health.status().is_success();
+    let status = health.status().as_u16();
+    let mut body: Value = health
+        .json()
+        .await
+        .map_err(|e| unavailable(home, label, e.to_string()))?;
+    if !ok {
+        return Err(ApiError::domain(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "runtime_unavailable",
+            format!("remote {label} peer health was refused"),
+            Some(json!({"homeNodeId":home,"retryable":true,"status":status})),
+        ));
+    }
+    if body["capabilities"][capability] != true {
+        return Err(upgrade_required(home, label));
+    }
+    Ok(body["capabilities"].take())
 }

@@ -140,6 +140,9 @@ pub async fn handle(
         }
         result["identity"] = session["identity"].clone();
         result["generation"] = json!({"hostSessionId":session["hostSessionId"],"generation":session["generation"],"status":session["status"],"createdAt":session["createdAt"],"lastAppliedIntent":session.get("lastAppliedIntentJson").cloned().unwrap_or(json!({})),"continuation":session.get("continuation").cloned().unwrap_or(json!({}))});
+        if facts["effectiveStatus"] == "active" && result["home"]["state"] == "local" {
+            result["capabilities"] = super::federation::steer::capabilities();
+        }
         result["facts"] = facts;
         result["metadata"] = stored["metadata"].clone();
         result["metadataSources"] = stored["metadataSources"].clone();

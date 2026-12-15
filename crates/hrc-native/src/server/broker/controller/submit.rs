@@ -10,6 +10,8 @@ use std::time::Duration;
 
 const ACTIVE_RPC_TIMEOUT: Duration = Duration::from_secs(20);
 
+pub const NOT_ACTIVE: &str = "broker_runtime_not_active";
+
 #[derive(Debug, Clone)]
 pub struct BrokerError {
     pub code: String,
@@ -19,10 +21,18 @@ pub struct BrokerError {
 impl BrokerError {
     pub fn not_active(runtime: &str) -> Self {
         Self {
-            code: "broker_runtime_not_active".into(),
+            code: NOT_ACTIVE.into(),
             message: format!("no active broker client for runtime {runtime}"),
             detail: json!({}),
         }
+    }
+    /// Whether this failure proves the submission never reached the broker:
+    /// there was no binding to write it to, or the broker answered it with a
+    /// JSON-RPC error. A connection that closed, a timeout, and anything that
+    /// followed an unanswered attempt prove nothing (T-16601).
+    pub fn not_written(&self) -> bool {
+        self.detail[UNANSWERED] != true
+            && (self.code == NOT_ACTIVE || self.detail.get("brokerRpcCode").is_some())
     }
 }
 
@@ -32,6 +42,13 @@ pub const SUBMISSION_TIMEOUT: &str = "submission_timeout";
 /// The run completed from its own events while HRC retried a lost reply
 /// (T-13704): the caller answers with the run's committed outcome.
 pub const SUBMISSION_SETTLED: &str = "submission_settled";
+/// Set on an error that followed an attempt of the same submission the broker
+/// never answered. That attempt may have landed, whatever came after it.
+const UNANSWERED: &str = "earlierAttemptUnanswered";
+fn unanswered(mut error: BrokerError) -> BrokerError {
+    error.detail[UNANSWERED] = true.into();
+    error
+}
 /// Attempts of one submission whose reply is lost while the broker answers.
 pub const SUBMISSION_ATTEMPTS: u32 = 3;
 
@@ -361,6 +378,7 @@ pub async fn submit(server: &Shared, s: Submit<'_>) -> Result<Value, BrokerError
 /// retry the run is re-read: one that completed from its own events (its
 /// terminal projected by the minted id, or the watchdog fired) ends the
 /// retries with [`SUBMISSION_SETTLED`]. The last timeout is returned as is.
+/// Any later error is marked [`UNANSWERED`]: the earlier attempt may have landed.
 async fn with_retries(
     server: &Shared,
     s: &Submit<'_>,
@@ -375,7 +393,7 @@ async fn with_retries(
         if let Some(first) = &bound
             && active(server, s.runtime_id).map(|(i, _)| i).as_ref() != Some(first)
         {
-            return Err(BrokerError::not_active(s.runtime_id));
+            return Err(unanswered(BrokerError::not_active(s.runtime_id)));
         }
         let result = with_active_within(
             server,
@@ -402,7 +420,7 @@ async fn with_retries(
                         json!({"runtimeId":s.runtime_id,"runId":s.run_id,"method":method,"submissionId":s.submission_id,"attempt":attempt,"error":e.message}),
                     );
                 }
-                return Err(e);
+                return Err(if attempt > 1 { unanswered(e) } else { e });
             }
         };
         if attempt >= SUBMISSION_ATTEMPTS {

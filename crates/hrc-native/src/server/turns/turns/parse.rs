@@ -384,6 +384,40 @@ pub fn unsupported_format2() -> ApiError {
     )
 }
 
+/// A fenced steer names the exact host session and generation it was typed to
+/// and the key its receipt is kept under (T-16601).
+fn steer_fences(v: &Value, idempotency_key: Option<&str>) -> Result<Option<Value>, ApiError> {
+    let Some(input) = v.get("fences") else {
+        return Ok(None);
+    };
+    let fences = fence(input)?;
+    if fences.get("expectedHostSessionId").is_none() || fences.get("expectedGeneration").is_none() {
+        return Err(bad(
+            "a fenced steer requires expectedHostSessionId and expectedGeneration",
+            "fences",
+        ));
+    }
+    if fences.get("followLatest").is_some() {
+        return Err(bad(
+            "followLatest is not supported on a steer",
+            "fences.followLatest",
+        ));
+    }
+    if v.get("freshContext").is_some() {
+        return Err(bad(
+            "freshContext cannot be combined with fences",
+            "freshContext",
+        ));
+    }
+    if idempotency_key.is_none() {
+        return Err(bad(
+            "a fenced steer requires idempotencyKey",
+            "idempotencyKey",
+        ));
+    }
+    Ok(Some(fences))
+}
+
 /// The steer/enqueue/invoke/preempt submission body (parseSubmissionRequest).
 pub struct Submission {
     pub target: String,
@@ -394,6 +428,8 @@ pub struct Submission {
     pub wait: bool,
     pub wait_for_admission: bool,
     pub idempotency_key: Option<String>,
+    /// Steer only; always complete (see `steer_fences`).
+    pub fences: Option<Value>,
     pub turn_policy: Option<String>,
     pub runtime_intent: Option<Value>,
     pub established: Option<String>,
@@ -412,7 +448,7 @@ pub fn submission(v: &Value, door: &str) -> Result<Submission, ApiError> {
         "executionFormat",
     ];
     if door == "steer" {
-        allowed.push("waitFor");
+        allowed.extend(["waitFor", "fences"]);
     } else {
         allowed.push("ttlMs");
     }
@@ -469,6 +505,10 @@ pub fn submission(v: &Value, door: &str) -> Result<Submission, ApiError> {
         origin["envelopeId"] = e.into();
     }
     let idempotency_key = optional_nonempty(v, "idempotencyKey")?;
+    let fences = match door {
+        "steer" => steer_fences(v, idempotency_key.as_deref())?,
+        _ => None,
+    };
     let (mut turn_policy, mut runtime_intent, mut established, mut ttl_ms) =
         (None, None, None, None);
     if door != "steer" {
@@ -521,6 +561,7 @@ pub fn submission(v: &Value, door: &str) -> Result<Submission, ApiError> {
         wait,
         wait_for_admission,
         idempotency_key,
+        fences,
         turn_policy,
         runtime_intent,
         established,

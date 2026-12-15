@@ -499,6 +499,7 @@ async fn admitted(
     startup_timing::mark("admissionDecisionMs");
     let plan = match result {
         Err(error) => {
+            let error = admission::fenced_refusal(server, &req, &trace, error);
             admission::record(server, &req, &mut trace, Outcome::Refused(&error));
             return Err(error);
         }
@@ -525,6 +526,7 @@ async fn admitted(
     {
         Ok(body) => body,
         Err(error) => {
+            let error = admission::fenced_refusal(server, &req, &trace, error);
             admission::record(server, &req, &mut trace, admission::failed(&error));
             return Err(error);
         }
@@ -690,15 +692,37 @@ pub(super) fn submission_target(
 
 /// POST /v1/submissions/{steer,enqueue,invoke,preempt}
 pub async fn submission(server: &Shared, door: &str, body: Value) -> Result<Response, ApiError> {
-    let req = parse::submission(&body, door)?;
-    if req.wait_for_admission {
+    let req = parse::submission(&body, door).map_err(|error| {
+        if door == "steer" && body.get("fences").is_some() {
+            admission::not_written(error)
+        } else {
+            error
+        }
+    })?;
+    if let Some(forwarded) = crate::server::federation::steer::route(server, &req).await? {
+        return Ok(forwarded);
+    }
+    submission_here(server, door, req, body).await
+}
+
+/// A submission for a seat this node answers for. A steer whose receipt must
+/// outlive its caller runs on its own task: a dropped connection cancels
+/// neither the delivery nor the record of it.
+pub(in crate::server) async fn submission_here(
+    server: &Shared,
+    door: &str,
+    req: parse::Submission,
+    body: Value,
+) -> Result<Response, ApiError> {
+    if req.wait_for_admission || req.fences.is_some() {
         let server = server.clone();
+        let answer_at_admission = req.wait_for_admission;
         let (reply, receipt) = tokio::sync::oneshot::channel();
         let worker = tokio::spawn(async move {
             let pending = early_steer::Pending::new(body, reply);
             run_submission(&server, "steer", req, Some(&pending)).await
         });
-        if let Ok(receipt) = receipt.await {
+        if answer_at_admission && let Ok(receipt) = receipt.await {
             return Ok((StatusCode::ACCEPTED, Json(receipt)).into_response());
         }
         return worker.await.map_err(anyhow::Error::from)?;
@@ -712,13 +736,37 @@ async fn run_submission(
     req: parse::Submission,
     early: Option<&early_steer::Pending>,
 ) -> Result<Response, ApiError> {
-    let session = submission_target(server, &req.target, door != "steer")?.ok_or_else(|| {
-        admission::unavailable(
-            "submission target is unavailable",
-            json!({"target":req.target,"door":door}),
-        )
-    })?;
-    let host = session["hostSessionId"].as_str().unwrap_or("").to_owned();
+    let fenced = req.fences.is_some();
+    let session = submission_target(server, &req.target, door != "steer")
+        .and_then(|found| {
+            found.ok_or_else(|| {
+                admission::unavailable(
+                    "submission target is unavailable",
+                    json!({"target":req.target,"door":door}),
+                )
+            })
+        })
+        .map_err(|error| {
+            if fenced {
+                admission::not_written(error)
+            } else {
+                error
+            }
+        })?;
+    // A fenced steer's key lives under the host session it was sent to.
+    let host = req
+        .fences
+        .as_ref()
+        .and_then(|f| f["expectedHostSessionId"].as_str())
+        .or(session["hostSessionId"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    if fenced
+        && let Some(early) = early
+        && let Some(key) = req.idempotency_key.as_deref()
+    {
+        early.hold_key(server, &host, key).await;
+    }
     let run_id = format!("run-{}", Uuid::new_v4());
     let principal = req.origin["principalRef"].as_str().unwrap_or("");
     let operator = admission::is_operator(principal);
@@ -751,7 +799,7 @@ async fn run_submission(
         door: "submission",
         intent: door,
         target: Target::Session(session),
-        fences: None,
+        fences: req.fences.as_ref(),
         idempotency_key: req.idempotency_key.as_deref(),
         established: req.established.as_deref(),
         fresh_context: req.fresh_context,
@@ -768,8 +816,9 @@ async fn run_submission(
     } else {
         "accepted"
     };
-    if early.is_some() {
-        early_steer::finish(server, &run_id, &routed);
+    if let Some(early) = early {
+        early_steer::finish(server, &run_id, fenced, &routed);
+        early.release_key();
     }
     let (receipt, replayed, mut report) = match routed {
         Ok(Admit::Receipt(receipt, replayed, report)) => (receipt, replayed, report),
@@ -786,9 +835,17 @@ async fn run_submission(
                 && let Some(key) = req.idempotency_key.as_deref()
                 && let Some(other) = early_steer::keyed_run(server, &host, key)?
                 && other != run_id
-                && let Some(stored) = early_steer::stored(server, &other)?
             {
-                return early_steer::replay(server, &other, stage, stored).await;
+                if let Some(stored) = early_steer::stored(server, &other)? {
+                    return early_steer::replay(server, &other, stage, stored).await;
+                }
+                if fenced {
+                    // Another door holds the key; its outcome is not ours to state.
+                    return Err(admission::unavailable(
+                        "another submission already holds this idempotency key",
+                        json!({"runId":other,"reason":early_steer::INDETERMINATE}),
+                    ));
+                }
             }
             return Err(error);
         }
