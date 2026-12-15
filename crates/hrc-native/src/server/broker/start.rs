@@ -101,7 +101,31 @@ pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> 
             ));
         }
     };
-    let claim = Claim::parse(&body, policy)?;
+    claim_start(server, &body, policy, Route::Origin).await
+}
+
+pub(super) async fn exact_for_peer(server: &Shared, body: Value) -> Result<Response, ApiError> {
+    if body["conflictPolicy"] != "reject" {
+        return Err(ApiError::bad(
+            "exact-start requires conflictPolicy reject",
+            None,
+        ));
+    }
+    claim_start(server, &body, "reject", Route::Home).await
+}
+
+enum Route {
+    Origin,
+    Home,
+}
+
+async fn claim_start(
+    server: &Shared,
+    body: &Value,
+    policy: &'static str,
+    route: Route,
+) -> Result<Response, ApiError> {
+    let claim = Claim::parse(body, policy)?;
     // hrc-runtime.submission-admission-pipeline: caller text bound for a
     // harness holds the admission lease from door entry, before replay, claim
     // or any claim effect, through the birth's routing. A promptless claim
@@ -110,7 +134,7 @@ pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> 
         true => Some(crate::server::lifecycle::admission_lease(server)?),
         false => None,
     };
-    claim.start_routed(server, None).await
+    claim.start_routed(server, route, None).await
 }
 
 pub async fn force_claim(
@@ -119,7 +143,9 @@ pub async fn force_claim(
     successor: &attached::SuccessorStart,
 ) -> Result<Response, ApiError> {
     let claim = Claim::parse(&body, "reject")?;
-    claim.start_routed(server, Some(successor)).await
+    claim
+        .start_routed(server, Route::Origin, Some(successor))
+        .await
 }
 
 /// claim-and-start `coldBirth` (T-14472): the invoke door's object and
@@ -471,6 +497,9 @@ impl Claim {
         if let Some(task) = &confirmed_task_id {
             forwarded["confirmedTaskId"] = task.clone().into();
         }
+        if !suffix && let Some(cold) = body.get("coldBirth") {
+            forwarded["coldBirth"] = cold.clone();
+        }
         Ok(Self {
             policy,
             confirmed_task_id,
@@ -493,8 +522,9 @@ impl Claim {
     /// explicit-local (or legacy omitted) suffix start claims here without
     /// consulting placement; every implicit start resolves its home first.
     async fn start_routed(
-        &self,
+        mut self,
         server: &Shared,
+        route: Route,
         successor: Option<&attached::SuccessorStart>,
     ) -> Result<Response, ApiError> {
         if self.policy != "reject" && self.summon_intent != Some("implicit") {
@@ -515,11 +545,15 @@ impl Claim {
         let home = self.home(server, &self.scope.scope_ref).await?;
         let local = server.federation.node_id().to_owned();
         if home != local {
-            if successor.is_some() {
+            if matches!(route, Route::Home) || successor.is_some() {
                 return Err(ApiError::domain(
                     StatusCode::CONFLICT,
                     "stale_context",
-                    "the exact Force scope is owned by another node",
+                    if successor.is_some() {
+                        "the exact Force scope is owned by another node"
+                    } else {
+                        "the exact scope is owned by another node"
+                    },
                     Some(
                         json!({"scopeRef":self.scope.scope_ref,"homeNodeId":home,"retryable":false}),
                     ),
@@ -556,6 +590,11 @@ impl Claim {
                     Some(json!({"scopeRef":member,"homeNodeId":member_home,"retryable":false})),
                 ));
             }
+        }
+        // Keep the received claim hash even when the home resolves different paths.
+        if matches!(route, Route::Home) {
+            self.intent =
+                super::resume::localize(server, &self.scope.scope_ref, self.intent).await?;
         }
         Ok(Json(self.start(server, successor).await?).into_response())
     }

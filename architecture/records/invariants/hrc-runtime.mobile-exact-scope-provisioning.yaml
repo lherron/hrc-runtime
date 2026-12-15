@@ -90,16 +90,13 @@ predicate: >
   refuses the unknown materialization field before mutation, while old callers
   retain started responses. Retryable peer failure is synchronous
   runtime_unavailable and does not use the message outbox.
-  Known gap, not enforced since the Rust cutover of 2026-10-26: the receiver
-  half of the exactStart peer verb (independent preflight before mutation,
-  runtime-intent localization, and home-side ownership of the claim and
-  durable idempotency record). Today a remote-home exactStart between Rust nodes is
-  a safe refusal before any mutation: the Rust peer listener advertises no
-  exactStart capability and answers POST /v1/federation/exact-start with 404
-  peer_upgrade_required, and the origin's claim_start refuses with 409
-  stale_context reason peer_upgrade_required (retryable false) without sending
-  the start. wrkq:T-11933 (native peer listener: home-side roster-start,
-  exact-start and establish) restores the receiver.
+  A peer advertising exactStart serves POST /v1/federation/exact-start.
+  The home independently preflights authority and refuses a different home
+  with nonretryable stale_context without forwarding again. It hashes the
+  received claim before resolving placement locally and owns claim and replay.
+  The origin forwards coldBirth verbatim outside the hash. The home validates
+  it and holds admission from before replay and claim through launch.
+  The origin refuses peers lacking exactStart before sending the start.
 authority: Lance / wrkq:T-07398 / wrkq:T-07655 / wrkq:T-08407; T-13508 r1 sender-runtime designation amendment approved by Daedalus in reply to EN-56871, 2026-11-17; T-14472 r4 launch-carried initial text approved by Daedalus in reply to EN-60529, 2026-11-23; T-15406 etag 7 explicit selection on live reuse
 source:
   - wrkq:T-15406
@@ -124,6 +121,7 @@ source:
   - crates/hrc-native/src/server/placement/federation/peer_listener.rs
   - wrkq:T-11933
 required_tests:
+  - wrkq:T-11933 mobile exact starts on alphawin, hrcdev and max3 with home placement, launch-carried prompt, replay and occupancy
   - T-13508 real registry and peer listener outcomes for one ready sender node, multiple nodes, terminal runtimes, unreachable sender node, and binding precedence
   - T-13508 old-CHECK registry migration retains live and superseded rows and accepts observed_runtime_node(sender)
   - T-13508 five installed fleet participant dispatches with fresh targets prove max3 designation and binding plus svc non-birth evidence

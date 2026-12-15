@@ -259,7 +259,7 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
                 "startedAt": server.started_at,
                 "observedAt": timestamp(),
                 // Only what this daemon serves; the rest is absent, not false.
-                "capabilities": {"locate":true,"health":true,"runtimeProjection":true,"federatedSessionRead":true,"streams":["pty","screen"]},
+                "capabilities": {"locate":true,"health":true,"runtimeProjection":true,"federatedSessionRead":true,"exactStart":true,"streams":["pty","screen"]},
             });
             let caps = health["capabilities"].as_object_mut().unwrap();
             // Bun's capability order: runtimeProjection, collectiveHistory, ...,
@@ -481,12 +481,20 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
                     "idempotencyKey",
                     "restartStyle",
                     "summonIntent",
+                    "coldBirth",
                 ]
             };
             if body.keys().any(|k| !fields.contains(&k.as_str())) {
                 return Err(Invalid);
             }
-            Ok(upgrade())
+            if path.ends_with("roster-start") {
+                return Ok(upgrade());
+            }
+            Ok(
+                crate::server::start::exact_for_peer(server, Value::Object(body))
+                    .await
+                    .unwrap_or_else(IntoResponse::into_response),
+            )
         }
         (
             "POST",

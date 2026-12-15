@@ -110,14 +110,11 @@ pub(super) fn omit_selection(mut intent: Value) -> Value {
 
 /// normalizeLocalProjectSuccessorIntent over resolveNodeLocalPlacement:
 /// inherited placement is stale evidence, re-resolved at the spawn boundary.
-async fn localize(
+pub(super) async fn localize(
     server: &Shared,
     scope: &str,
-    intent: Option<Value>,
-) -> Result<Option<Value>, ApiError> {
-    let Some(mut intent) = intent else {
-        return Ok(None);
-    };
+    mut intent: Value,
+) -> Result<Value, ApiError> {
     let parts = hrc_store::derive_identity(scope);
     let cwd = std::env::current_dir()
         .unwrap_or_default()
@@ -236,7 +233,7 @@ async fn localize(
         });
     placement["dryRun"] = false.into();
     intent["placement"] = placement;
-    Ok(Some(intent))
+    Ok(intent)
 }
 
 /// createSessionSuccessorFromContinuation, plus its session.created row.
@@ -430,9 +427,9 @@ pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> 
             .cloned()
             .map(omit_selection)
     });
-    let capability = match project {
-        Some(_) => localize(server, &scope, inherited).await?,
-        None => inherited,
+    let capability = match (project, inherited) {
+        (Some(_), Some(intent)) => Some(localize(server, &scope, intent).await?),
+        (_, inherited) => inherited,
     };
     let required = prior["continuation"].clone();
     let summon = SummonRequest {
