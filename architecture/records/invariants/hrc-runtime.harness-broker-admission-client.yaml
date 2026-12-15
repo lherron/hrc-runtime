@@ -43,7 +43,19 @@ predicate: >
   second delivery, including while the first is pending or after daemon loss.
   Warm opt-in delivery uses the HRC submission ID at the broker. A typed
   broker refusal of that ID as an unknown field settles the opt-in submission
-  as unsupported. Default and terminal calls retain their legacy fallback.
+  as unsupported. Unfenced default and terminal calls retain their legacy
+  fallback. Fenced steer requires both the expected host session and generation
+  and an idempotency key. It forbids following latest and fresh context.
+  Every fenced steer admitted for delivery uses the durable receipt and detached
+  worker even at the default broker-reply or terminal response stage. The home
+  looks up the key under the expected host session before comparing the current
+  fence. A matching replay creates no new delivery and an unresolved delivery
+  after daemon loss retains its key. Warm fenced steer requires the HRC-minted
+  submission ID at the broker. A fenced attempt releases the key only in the
+  same durable write that records an error proved not_written under
+  hrc-runtime.submission-admission-pipeline. Replay is bounded by retention at
+  the original home. Ordered retirement followed by fresh establishment elsewhere
+  and explicit pruning while delivery is unresolved are outside the replay contract.
   A cold receipt resolves to its producer disposition through the exact
   committed launch identity. The native disposition query may answer
   HRC-authored submission.lost with
@@ -124,6 +136,7 @@ predicate: >
   Each hold/preempt request remains an immediate isolated admission decision.
 authority: Lance principal rulings 2026-09-01 through 2026-09-05, including wrkq:T-07920 cold-birth ruling, wrkq:T-07926 mail-hint direction, and the 2026-09-05 ruling in spec wrkq:T-08092 that supersedes wrkq:T-07914 / Daedalus approvals wrkq:T-07843 rev 7, wrkq:T-07926 rev 2, wrkq:T-07962 rev 3, wrkq:T-08012 corrected design rev 3, wrkq:T-08098 companion design, and wrkq:T-08207 revisions 10 and 11 (2026-09-26); wrkq:T-08207 revision 12 response confirmation, Daedalus approval 2026-09-26 / T-08562 Daedalus approval EN-13574 adds a launch-provenance preservation test without changing the predicate, 2026-09-17
 source:
+  - wrkq:T-16601
   - wrkq:T-15450
   - wrkq:T-13691
   - crates/hrc-native/src/server/projection/evidence.rs
@@ -146,8 +159,10 @@ source:
   - crates/hrc-native/src/server/turns/turns/mod.rs
   - crates/hrc-native/src/server/turns/turns/parse.rs
   - crates/hrc-native/src/server/turns/turns/admission.rs
+  - crates/hrc-native/src/server/turns/turns/early_steer.rs
   - crates/hrc-native/src/server/broker/compile.rs
 required_tests:
+  - T-16601 installed idle and busy fenced steer, same-key replay during the same generation and after a roll, and lost broker reply without reinjection
   - T-15450 deterministic post-admission broker delay and installed busy-seat qualification distinguish HRC receipt, broker reply, harness handoff, and turn completion while preserving keyed replay and the default boundary
   - T-08562 launch-primed cold summons, cold invoke and cold enqueue on an aspd-prepared claude-code-tmux birth keep the T-07920, T-08004, T-08012 and T-08531 launch-turn, receipt and rendezvous facts
   - the public HRC submission surface exposes exactly one method per admission class and all broker traffic routes through one of the four
@@ -191,10 +206,15 @@ reopen_when:
   - execution-format selector ingress/default, agent-loop promptless F2 session behavior, ACP format-1 compatibility, selector mismatch fence, or F1-sealed birth-door law changes
   - the frozen execution-format response echo or agent-loop confirmation-before-repeat rule changes
   - HRC changes the per-format submission disposition terminal boundary, permits a failed invocation to receive later input, or permits a format-2 correlation loss to reinject a body
+  - fenced steer receipt, retry key lifetime or post-failure release evidence changes
 supersedes:
   - wrkq:T-07914
 superseded_by: []
 design_review: >
+  2026-12-14 Daedalus approved T-16601 spec etag 5 in reply to EN-88806.
+  Fenced steer adopts durable admission across response stages and preserves
+  replay through an ordinary generation roll on the same home. Implementation
+  and installed acceptance are pending.
   Daedalus approved T-15450 etag 8 in reply to EN-73784. The HRC-owned steer
   receipt and its recovery semantics amend the HTTP admission contract.
   Implementation and installed acceptance evidence are pending.

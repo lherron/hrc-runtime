@@ -57,7 +57,7 @@ predicate: >
   credential authority. Read-only session lookup uses client sessionRef scope
   and lane on a local miss and checks the returned hostSessionId against the
   requested generation's host identity. It does not depend on runtime presence.
-  This remote lookup is confined to timeline and history; input and interrupt
+  This remote lookup is confined to timeline and history. Input and interrupt
   retain their local-only session lookup regardless of caller sourceKind. The
   separate explicit-node POST /v1/interrupt forwarding door is governed by
   producer contract hrc-runtime.federated-input-interrupt and gains no authority
@@ -67,11 +67,23 @@ predicate: >
   scope and lane. ACP exposes home_unreachable as a retryable timeline error
   and preserves ledger_replaced handling. Updated iOS gates timeline and history
   on their declared capabilities and sends sessionRef for remote reads; older
-  clients remain safely refusing. Mobile remote input, literal input,
-  interrupt, answerPrompt and diagnostics remain disabled. Federation observation carries
-  lifecycle facts only; agent-message delivery remains on the shared wrkq ledger.
+  clients remain safely refusing. Mobile remote literal input, interrupt,
+  answerPrompt and diagnostics remain disabled. Federation observation carries
+  lifecycle facts only. Agent-message delivery remains on the shared wrkq ledger.
+  Remote mobile text uses the separate HRC fenced steer door. HRC resolves
+  scope home and forwards at most one POST to the authenticated peer advertising
+  fencedSteer. The receiving home owns admission, delivery, and replay under
+  hrc-runtime.harness-broker-admission-client. The origin preserves a valid home
+  response. If the POST may have reached home and its reply is lost or malformed,
+  the origin reports steer_outcome_unknown. Delivery evidence refers to one
+  request attempt. A pre-lookup refusal omits keyLookup. A home refusal after an
+  absent key carries keyLookup miss, scoped to the expected host session in that
+  home's retained records. This miss can reconcile an earlier unknown attempt
+  within the same home and retention boundary. A missing peer capability reports
+  peer_upgrade_required. Unfenced steers retain their local-only routing.
 authority: T-12432 r1 kernel HRC ingest driven by events APPROVE EN-44916, 2026-11-03; Daedalus approval of wrkq:T-10418 Spec rev 3, task etag 5, 2026-10-06; explicit-node interrupt separation clarified by T-12177 rev 2 APPROVE EN-39461, 2026-10-31; bounded per-peer observation adopted by praesidium-kernel r1.6 section 2.3 and T-12257; T-12362 local-only annotations-read design APPROVE on EN-41761 and sessions/get extension APPROVE on EN-41778, 2026-11-02
 source:
+  - wrkq:T-16601
   - wrkq:T-15141
   - wrkq:T-12432
   - crates/hrc-native/src/server/projection/streams.rs
@@ -84,6 +96,7 @@ source:
   - architecture/records/invariants/hrc-runtime.bounded-lifecycle-event-observation.yaml
   - architecture/records/invariants/hrc-runtime.session-identity-metadata.yaml
   - architecture/records/invariants/hrc-runtime.mobile-session-index.yaml
+  - architecture/records/invariants/hrc-runtime.harness-broker-admission-client.yaml
   - docs/federation-peer-protocol.md
   - docs/federation-registry-retirement.md
   - crates/hrc-native/src/server/placement/federation/mod.rs
@@ -96,6 +109,7 @@ source:
   - crates/hrc-native/src/server/placement/federation/annotations_local_tests.rs
   - crates/hrc-native/src/server/placement/federation/session_home_tests.rs
 required_tests:
+  - T-16601 installed alphawin fenced steer, stale fence with home key miss, home unreachable without a key lookup, and legacy unfenced refusal
   - T-12362 annotations and sessions/get on a retired unbound scope default and false refuse session_home_pending; unix localOnly=true returns the existing local handler response; authenticated peer true refuses local_only_forbidden; ordinary peer reads remain local
   - crates/hrc-native/e2e/peer_events_page.py authenticated page, 200-row cap, bearer refusal, local-only cursor and fence checks
   - just architecture-records
@@ -108,6 +122,9 @@ required_tests:
 last_verified: 2026-10-06 Spec rev 3 reviewed against source and active records; implementation, build, installation and live acceptance pending
 reopen_when: Home authority routing, retirement or unknown-authority treatment, peer route admission, forwarding filters, home provenance, capability meaning, remote lookup completeness, observation versus control isolation, or consumer cursor behavior changes.
 design_review: >
+  2026-12-14 Daedalus approved T-16601 spec etag 5 in reply to EN-88806.
+  Fenced steer is a distinct home-owned write surface. Timeline and history
+  lookup remain observation. Implementation and installed acceptance are pending.
   2026-11-03 T-12432 r1 APPROVE on EN-44916 admits authenticated unscoped
   peer bounded-stream as receiving-node observation, retaining scoped routing
   and tail/runs scope admission. Source review covered peer authentication,

@@ -26,9 +26,13 @@ predicate: >
   terminality requires the existing matching positive rejection or proved
   withdrawal boundary; rotation failure, route throw, timeout, missing launch
   identity, response-projection failure and caller cancellation remain
-  possible_write. The pipeline preserves the route's run, input, uncertainty
-  and protection state and permits later committed landing evidence. Existing
-  per-format execution and collaboration terminality remain authoritative.
+  possible_write. On a broker submission failure, not_written requires either
+  no active binding before the first attempt or a JSON-RPC error answer from
+  the broker to that first attempt. Transport closure is ambiguous. Once a
+  broker attempt went unanswered, a later refusal or missing binding leaves
+  the submission possible_write. The pipeline preserves the route's run, input,
+  uncertainty and protection state and permits later committed landing evidence.
+  Existing per-format execution and collaboration terminality remain authoritative.
   The nonempty broker literal flush uses enqueue; buffering without Enter and
   empty Enter on an empty buffer remain non-submitting operations. Active-run
   contributions and raw bridge keystrokes retain their existing fences and
@@ -44,6 +48,7 @@ predicate: >
   door-by-driver conformance covers all submission doors.
 authority: mable@foundry R1 under Lance's delegation, 2026-10-04; Daedalus approval of wrkq:T-10232 etag 6, 2026-10-04
 source:
+  - wrkq:T-16601
   - wrkq:T-14923
   - wrkq:T-10226
   - wrkq:T-10232
@@ -54,9 +59,12 @@ source:
   - crates/hrc-native/src/server/turns/turns/admission.rs
   - crates/hrc-native/src/server/turns/turns/mod.rs
   - crates/hrc-native/src/server/turns/turns/route.rs
+  - crates/hrc-native/src/server/broker/controller/submit.rs
+  - crates/hrc-native/src/server/broker/rpc.rs
   - crates/hrc-native/src/server/broker/recovery.rs
   - crates/hrc-native/src/server/turns/input.rs
 required_tests:
+  - T-16601 gate 6 lost broker reply before-and-after fault shim verifies failure evidence and a single delivery despite same-key retry
   - T-10232 exhaustive HTTP door-by-driver conformance with typed production-interface boundary fakes and explicit inapplicable cells
   - T-10232 E0 refusal cells preserve session invocation broker and pane for freshContext plus format mismatch or unauthorized preempt
   - T-10232 same-key changed-format refusal and matching replay without a new run
@@ -73,6 +81,9 @@ reopen_when: Admission order, door inventory or exclusions, authority or format 
 supersedes: []
 superseded_by: []
 design_review: >
+  2026-12-14 Daedalus approved T-16601 spec etag 5 in reply to EN-88806.
+  The broker evidence boundary applies to every submission door. Implementation
+  and installed acceptance are pending.
   2026-11-30 Daedalus approved T-14923 etag 5 in reply to EN-67003, retiring
   the declared HRC-owned host-succession exception.
   2026-11-12 Daedalus APPROVE of T-13434 rev 3 in reply to EN-52514.
