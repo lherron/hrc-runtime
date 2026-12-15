@@ -72,8 +72,8 @@ predicate: >
   rosterStart capability and answers POST /v1/federation/roster-start with 404
   peer_upgrade_required, and the origin's claim_start refuses with 409
   stale_context reason peer_upgrade_required (retryable false) without sending
-  the start. wrkq:T-11933 (native peer listener: home-side roster-start,
-  exact-start and establish) restores the receiver.
+  the start. wrkq:T-11933 restored only the exactStart receiver; rosterStart
+  stays unserved.
 authority: Lance / wrkq:T-13458 / wrkq:T-07398 / wrkq:T-08407 / wrkq:T-08564 revision 4 architecture approval, 2026-09-17; T-14472 r4 launch-carried initial text approved by Daedalus in reply to EN-60529, 2026-11-23
 source:
   - wrkq:T-14472
