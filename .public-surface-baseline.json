@@ -2927,6 +2927,22 @@
     },
     {
       "package": "hrc-core",
+      "symbol": "HrcSteerFence",
+      "kind": "type",
+      "file": "packages/hrc-core/src/http-contracts-dispatch.ts",
+      "hash": "hrc-core|HrcSteerFence|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-core",
+      "symbol": "HrcSteerRefusalDetail",
+      "kind": "type",
+      "file": "packages/hrc-core/src/http-contracts-dispatch.ts",
+      "hash": "hrc-core|HrcSteerRefusalDetail|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-core",
       "symbol": "HrcSteerResponse",
       "kind": "type",
       "file": "packages/hrc-core/src/http-contracts-dispatch.ts",
@@ -6267,6 +6283,14 @@
       "kind": "type",
       "file": "packages/hrc-core/src/session-annotations.ts",
       "hash": "hrc-sdk|SessionAnnotationWriteOptions|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-sdk",
+      "symbol": "SessionCapabilities",
+      "kind": "type",
+      "file": "packages/hrc-sdk/src/types.ts",
+      "hash": "hrc-sdk|SessionCapabilities|type",
       "count": 1
     },
     {

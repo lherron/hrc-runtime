@@ -173,6 +173,14 @@ export const HrcErrorCode = {
   SESSION_HOME_PENDING: 'session_home_pending',
   SESSION_HOME_UNKNOWN: 'session_home_unknown',
   SESSION_HOME_MALFORMED: 'session_home_malformed',
+  /** The seat's home node runs an HRC that does not serve this forwarded request (T-16601). */
+  PEER_UPGRADE_REQUIRED: 'peer_upgrade_required',
+  /**
+   * T-16601 — a fenced steer reached the point where the seat's home may have
+   * received it, and no valid answer came back. The text may have landed.
+   * Repeat the same request under the same idempotencyKey to learn the outcome.
+   */
+  STEER_OUTCOME_UNKNOWN: 'steer_outcome_unknown',
 } as const
 
 export type HrcErrorCode = (typeof HrcErrorCode)[keyof typeof HrcErrorCode]
@@ -269,6 +277,8 @@ const HRC_ERROR_STATUS_BY_CODE: Record<HrcErrorCode, HrcHttpStatus> = {
   [HrcErrorCode.SESSION_HOME_PENDING]: 503,
   [HrcErrorCode.SESSION_HOME_UNKNOWN]: 503,
   [HrcErrorCode.SESSION_HOME_MALFORMED]: 502,
+  [HrcErrorCode.PEER_UPGRADE_REQUIRED]: 409,
+  [HrcErrorCode.STEER_OUTCOME_UNKNOWN]: 503,
 }
 
 export function httpStatusForErrorCode(code: HrcErrorCode): HrcHttpStatus {

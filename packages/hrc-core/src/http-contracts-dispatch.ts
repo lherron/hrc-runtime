@@ -549,15 +549,47 @@ type HrcSessionBoundSubmissionRequest = HrcSubmissionRequestBase & {
   establishedBrokerInvocationId?: string | undefined
 }
 
+/** The exact seat generation a fenced steer was addressed to. Both are required. */
+export type HrcSteerFence = {
+  expectedHostSessionId: string
+  expectedGeneration: number
+}
+
+/**
+ * Detail keys on a refused fenced steer (T-16601).
+ *
+ * `deliveryEvidence: 'not_written'` describes this one attempt: its text
+ * provably never reached the harness. Without it the text may have landed.
+ * `keyLookup: 'miss'` says the seat's home holds no earlier attempt under this
+ * idempotency key for the expected host session; a refusal made before the
+ * home looked the key up omits it.
+ */
+export type HrcSteerRefusalDetail = {
+  deliveryEvidence?: 'not_written' | undefined
+  keyLookup?: 'miss' | undefined
+  homeNodeId?: string | undefined
+}
+
 /**
  * Steer = send now: the body joins the running turn, or starts one when none is
  * running. Default waits for broker acceptance. `wait: true` waits for the
  * turn to finish. `waitFor: 'admitted'` returns after durable HRC admission.
+ *
+ * With `fences` and `idempotencyKey` the steer runs on the seat's home node
+ * (T-16601) when that node advertises `fencedSteer`. Repeating the same key
+ * and fence returns the first receipt and never delivers the text again.
+ * `responseFormat` is served only for a seat homed on the answering node.
  */
-export type SteerSubmissionRequest = HrcSubmissionRequestBase & {
-  /** Optional for format1; required by the runless format2 admission path. */
-  idempotencyKey?: string | undefined
-} & (
+export type SteerSubmissionRequest = HrcSubmissionRequestBase &
+  (
+    | {
+        fences?: undefined
+        /** Optional for format1; required by the runless format2 admission path. */
+        idempotencyKey?: string | undefined
+      }
+    | { fences: HrcSteerFence; idempotencyKey: string; freshContext?: undefined }
+  ) &
+  (
     | { wait?: boolean | undefined; waitFor?: undefined }
     | { wait?: false | undefined; waitFor: 'admitted' }
   )

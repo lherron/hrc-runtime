@@ -512,6 +512,7 @@ export type SessionTitleRecord = import('hrc-core').SessionTitleRecord
 export type SessionPageFilters = import('hrc-core').SessionPageFilters
 export type SessionPageRequest = import('hrc-core').SessionPageRequest
 export type SessionFacetsRequest = import('hrc-core').SessionFacetsRequest
+export type SessionCapabilities = import('hrc-core').SessionCapabilities
 export type SessionPageItem = import('hrc-core').SessionPageItem
 export type SessionPeerStatus = import('hrc-core').SessionPeerStatus
 export type SessionPageResponse = import('hrc-core').SessionPageResponse

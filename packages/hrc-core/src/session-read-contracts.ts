@@ -45,7 +45,14 @@ export type SessionPageRequest = SessionPageFilters & {
 
 export type SessionFacetsRequest = SessionPageFilters
 
+/** What the seat's home node serves for it. Absent on inactive rows and older nodes. */
+export type SessionCapabilities = {
+  /** Accepts a fenced, keyed steer from any node (T-16601). */
+  fencedSteer?: true | undefined
+}
+
 export type SessionPageItem = {
+  capabilities?: SessionCapabilities | undefined
   /** Always present on native local reads; older peers may omit both. */
   disposition?: 'parked' | null | undefined
   dispositionAt?: string | null | undefined

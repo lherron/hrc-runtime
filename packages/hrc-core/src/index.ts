@@ -421,6 +421,8 @@ export type {
   PreemptAdmission,
   PreemptAdmissionResponse,
   PreemptSubmissionRequest,
+  HrcSteerFence,
+  HrcSteerRefusalDetail,
   SteerSubmissionRequest,
   CaptureRecoverRequest,
   CaptureRecoverResponse,

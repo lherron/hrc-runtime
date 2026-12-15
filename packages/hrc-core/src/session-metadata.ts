@@ -1,4 +1,5 @@
 import type { parseScopeRef } from 'agent-scope'
+import type { SessionCapabilities } from './session-read-contracts.js'
 
 type ScopeKind = ReturnType<typeof parseScopeRef>['kind']
 
@@ -217,6 +218,7 @@ export function formatSessionIdentityHandle(identity: SessionIdentity): string {
 }
 
 export type SessionGetResponse = SessionMetadataResponse & {
+  capabilities?: SessionCapabilities | undefined
   /** Always present on native local reads; older peers may omit both. */
   disposition?: 'parked' | null | undefined
   dispositionAt?: string | null | undefined

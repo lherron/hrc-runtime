@@ -90,6 +90,7 @@ export type {
   ReadMemberContinuitiesResponse,
   SessionFacetsRequest,
   SessionFacetsResponse,
+  SessionCapabilities,
   SessionPageFilters,
   SessionPageItem,
   SessionPageRequest,
