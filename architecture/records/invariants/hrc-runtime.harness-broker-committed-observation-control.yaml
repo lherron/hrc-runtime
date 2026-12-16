@@ -46,9 +46,10 @@ predicate: >
   not guaranteed for the compacted prefix; retained mirrored rows still apply
   their existing append conflict checks. The existing bounded retention writer
   contract governs discovery and deletion with the complete owner, state, age,
-  and cursor predicate rechecked under writer authority. An explicit authorized
-  include-ledgers runtime cascade deletes and counts dispositions by invocation
-  owner before deleting those invocations in the same transaction. This metadata
+  and cursor predicate rechecked under writer authority. Standing compaction
+  runs independently of the lake mark. The mark-gated runtime cascade deletes
+  and counts dispositions by invocation owner before deleting those invocations
+  in the same transaction. This metadata
   policy neither expires retained-evidence outcome holds nor changes observation
   ledger retention. An
   execution naming a native turn resolves ownership from immutable broker event
@@ -105,7 +106,7 @@ predicate: >
   New steer acknowledgements do not complete auxiliary runs. Delayed definitive
   ownership settles earlier absorption for that exact turn. Definitive teardown
   explicitly disposes absorbed auxiliaries whose owner remains unresolved.
-  Neither ordinary nor ledger-inclusive runtime prune may remove the evidence
+  The mark-gated runtime prune must preserve the evidence
   while a definitive absorbed dependency lacks an owner association or explicit
   unresolved-owner teardown disposition; terminal status alone is insufficient.
   An old owner's terminal closes only that owner and clears activeRunId only
@@ -197,8 +198,11 @@ predicate: >
   while there is an external lifecycle owner, active run, unsettled absorbed
   auxiliary, live tracked process, live legacy tmux session, or private broker
   lease, and probe uncertainty refuses rather than proving absence. An exhausted
-  retry budget pauses recovery without releasing evidence. This does not change
-  the keep-forever HRC projection law in
+  retry budget pauses recovery without releasing evidence. Explicit disposition
+  records an operator_disposed outcome and releases its associated hold through
+  the same predicate. Runtime history deletion remains with the mark-gated
+  prune and sweep. The former age-based and explicit include-ledgers prune
+  forms are retired. Ledger retention follows
   hrc-runtime.ledger-tool-result-storage. Control attempts remain typed durable
   intent over the existing specialized stores, and RPC acceptance never proves
   provider effect; effects return as later committed observations. The wrkq
@@ -220,6 +224,7 @@ predicate: >
   hrc-runtime.participant-session-lifecycle.
 authority: wrkq:T-16741 specification etag 4, Daedalus approval answering EN-89777, 2026-12-16; wrkq:T-13219 specification etag 2, Daedalus approval EN-50466 of unavailable-runtime operator termination with independent outcome holds, 2026-11-10; wrkq:T-11700 broker disposition retention design approval (EN-34727; Mable rule acceptance EN-34723), 2026-10-23; wrkq:T-10632 spec revision 2 age-bound directory holds and expired-revivable death-evidence admission (Daedalus approval), 2026-10-09; wrkq:T-08566 H1 directory-hold reconciliation revision 3 (Daedalus approval), 2026-09-17; wrkq:T-08566 stages 2-3 retained-evidence consumer and verifier revision 5 (Daedalus approval), 2026-09-16; wrkq:T-08566 stage-1 launch-wrapper ingest retirement (Daedalus approval EN-13178), 2026-09-17; Lance HCS T-07827 / Daedalus approvals wrkq:T-07853, companion design wrkq:T-08098, wrkq:T-08201 revision 5 (C-19938), and wrkq:T-08207 revisions 10 and 11 (2026-09-26)
 source:
+  - wrkq:T-16753
   - wrkq:T-16741
   - wrkq:T-15450
   - wrkq:T-13691
@@ -289,6 +294,11 @@ last_verified:
   date: 2026-09-06
   evidence: T-08098 observed-mode mapper gates verify durable own foreign and unknown attribution, no nearest-input borrowing, no foreign terminalization, later own completion, and sequence-stable idempotent replay. Earlier authority is Daedalus source-grounded approval of revised T-07853 after resolution of Pi authority, retention ownership, and permission-timeout authority flaws. T-08201 revision 5 was source-reviewed and approved in C-19938 on 2026-09-07; its implementation and installed gates remain pending, and this date is not refreshed by design approval.
 design_review: >
+  2026-12-16 Daedalus approved T-16753 etag 6 answering EN-89934.
+  Standing disposition compaction keeps its existing owner, age and cursor
+  predicates. The mark-gated cascade supersedes the explicit ledger-inclusive
+  and age-based deletion forms, and disposition releases a hold by recording
+  an outcome. Implementation and installed evidence are pending.
   2026-12-16 Daedalus approved T-16741 etag 4 answering EN-89777.
   Source review verified the live echo and stop/drain exclusions.
   The task artifact records private-daemon recovery against copied

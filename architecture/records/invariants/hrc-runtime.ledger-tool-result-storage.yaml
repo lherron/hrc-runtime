@@ -4,15 +4,19 @@ status: active
 owner_project: hrc-runtime
 scope: broker and lifecycle ledger retention, tool-result storage and federation
 predicate: >
-  Outside an explicit include-ledgers runtime cascade and the mark-gated runtime
-  prune, broker_invocation_events and hrc_events rows and their tool-result bytes
-  remain keep-forever. The mark-gated prune deletes a terminal runtime's cascade,
-  ledger rows included, only when the node has a configured window, the runtime's
+  The mark-gated runtime prune and its orphan sweep are the sole authority
+  to purge runtimes, runs, invocations, their event ledgers and turn history.
+  Rows in broker_invocation_events and hrc_events and their tool-result bytes
+  otherwise remain keep-forever. The mark-gated prune deletes a terminal runtime's
+  cascade, ledger rows included, only when the node has a configured window, the runtime's
   updated_at is older than that window and earlier than the lake mark's
   reconciled_at, the mark's incarnation and both anchor rows (primary key and
   creation timestamp) match this database, the runtime's highest hrc_seq and
   broker event id are strictly below the anchor keys, and the native prune guards
-  pass; otherwise it deletes nothing. hrc_events rows with no runtime are never
+  pass. The orphan sweep applies the same mark and requires its prunable rows
+  to predate reconciled_at and its event-ledger keys to be below the anchors.
+  Both paths preserve the ended-turn rows defined by
+  hrc-runtime.transcript-search-projection. hrc_events rows with no runtime are never
   pruned. A ledger row's ts or time is never rewritten after insert. HRC removes
   duplicate envelope payloads and stores every tool result whose serialized value
   exceeds 32768 UTF-8 bytes once in tool_result_blobs inside state.sqlite, in the
@@ -26,8 +30,9 @@ predicate: >
   The current authority is the SQLite blob table, without a filesystem carrier,
   content hash, feature flag, or any standing ledger TTL other than the
   mark-gated window.
-authority: Lance ruling, 2026-08-26; daedalus@hrc-runtime:T-07598 rev 4 approval, 2026-08-26; Lance rulings 2026-11-09 (14-day hot window, lake mark replaces the pre-prune snapshot); hrc-analytics prune contract draft 5 approved by Daedalus 2026-11-09 (EN-48815)
+authority: wrkq:T-16753 specification etag 6 and hrc-analytics prune contract draft 6 at 256d06f, Daedalus approval answering EN-89934, 2026-12-16; Lance ruling, 2026-08-26; daedalus@hrc-runtime:T-07598 rev 4 approval, 2026-08-26; Lance rulings 2026-11-09 (14-day hot window, lake mark replaces the pre-prune snapshot); hrc-analytics prune contract draft 5 approved by Daedalus 2026-11-09 (EN-48815)
 source:
+  - wrkq:T-16753
   - wrkq:T-07598
   - hrcchat#21220
   - wrkq:T-12855
@@ -38,6 +43,11 @@ required_tests:
   - T-07598 store transaction, threshold-parity, dedupe, hydration, and missing-blob gates
   - T-07598 bounded raw-row federation, multipart retry, identity-isolation, and hrcdev round-trip gates
 last_verified: 2026-08-26 design approval; implementation gates pending
+design_review: >
+  2026-12-16 approval of T-16753 etag 6 verified the distinction between
+  mark-gated history purge and independent nightly metadata retention.
+  The two former runtime prune forms are retired by the approved design.
+  Implementation and installed evidence are pending.
 reopen_when: Ledger retention, spill threshold, carrier authority, hydration visibility, blob identity, federation ordering or retry semantics, or deletion authority changes.
 supersedes: []
 superseded_by: []
