@@ -81,8 +81,10 @@ last_verified: >
   2026-12-16 T-16753 at 6f673aaf. kept_turns.py runs contract gates 6, 7 and 9
   on a copy of max3's ledger, 37 checks. The refill then loaded 111,078 turns
   on max3, 3,054 on svc and 1,011 on hrcdev, and each stored row was compared
-  with its line in the lake's file. The lake's own count, contract gate 8,
-  follows the next nightly reconcile.
+  with its line in the lake's file. Contract gate 8 passes on lake release
+  b-20261216T174915Z (gate8.py in the T-16751 artifact directory): no turn
+  under two keys, no key with two turns, no turn under the limit still marked
+  deleted, and 600 of 600 checked recovered messages once in their turn.
   2026-12-16 T-16741 private-daemon evidence in recovered_prompts.py and
   result.txt verifies recovery from copied incident events, placement in
   a terminated segment, open-turn indexing on terminal, and replay through
