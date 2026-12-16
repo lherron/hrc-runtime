@@ -92,7 +92,7 @@ source:
   - crates/hrc-native/src/server/placement/federation/claim_start.rs
   - crates/hrc-native/src/server/placement/federation/peer_listener.rs
   - wrkq:T-11933
-  - docs/federation-peer-protocol.md
+  - docs/architecture-overview.md
 required_tests:
   - python3 crates/hrc-native/e2e/runtimes_start.py --deferred-message-only (T-12316 deferred claim binding and pinned-turn replay)
   - wrkq:T-14472 r4 isolated real-harness gates for launch-carried initial text, replay, non-opt-in compatibility, and subsequent steer

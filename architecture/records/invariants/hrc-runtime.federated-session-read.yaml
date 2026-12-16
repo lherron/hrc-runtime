@@ -97,7 +97,7 @@ source:
   - architecture/records/invariants/hrc-runtime.session-identity-metadata.yaml
   - architecture/records/invariants/hrc-runtime.mobile-session-index.yaml
   - architecture/records/invariants/hrc-runtime.harness-broker-admission-client.yaml
-  - docs/federation-peer-protocol.md
+  - docs/architecture-overview.md
   - docs/federation-registry-retirement.md
   - crates/hrc-native/src/server/placement/federation/mod.rs
   - crates/hrc-native/src/server/placement/federation/routing.rs

@@ -8,7 +8,7 @@ peers. Native since 2026-10-26. Code: CLI `crates/hrc-cli/src/commands.rs` (`tar
 (`locate.rs` for locate and the bindings scan, `projection.rs` for `--all-nodes`, `routing.rs`,
 `peer_listener.rs`, `registry_listener.rs`, `retirement.rs`); config `crates/hrc-common/src/federation.rs`.
 Docs:
-`docs/federation-peer-protocol.md`, `docs/federation-registry-retirement.md`,
+`docs/architecture-overview.md` ("Between nodes"), `docs/federation-registry-retirement.md`,
 `docs/federation-binding-registry-rebuild.md`.
 
 ## Sub-features

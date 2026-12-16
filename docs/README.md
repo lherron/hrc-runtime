@@ -39,7 +39,6 @@ machine-checked records and how to regenerate their summaries.
 | --- | --- | --- | --- |
 | [Host participant lifecycle](../architecture/contracts/host-participant-lifecycle.md) | spec | `crates/hrc-native/src/server/broker/participants/**`, `crates/hrc-store/src/participants.rs`, `crates/hrc-native/src/server/placement/runtime_views.rs` | `crates/hrc-native/e2e/participant_*.py`, `crates/hrc-native/e2e/participants.py` |
 | [Session and turn project events](../architecture/contracts/session-project-events.md) | spec | `crates/hrc-native/src/server/lifecycle/publication.rs` | `crates/hrc-native/e2e/n3_publication.py` |
-| [Federation peer HTTP](federation-peer-protocol.md) | spec | `crates/hrc-native/src/server/placement/federation/**` | `crates/hrc-native/e2e/n4_federation.py`, `crates/hrc-native/e2e/peer_events_page.py` |
 | [Lifecycle event tail](lifecycle-event-tail.md) | spec | `crates/hrc-native/src/server/projection/lifecycle_events.rs`, `crates/hrc-store/src/events.rs` | `crates/hrc-native/e2e/n3_events.py`, `crates/hrc-native/e2e/events_kind_filter.py` |
 | [Monitor contract](monitor-spec.md) | spec | `crates/hrc-cli/src/monitor/**`, `crates/hrc-store/src/monitor_read.rs` | `crates/hrc-cli/e2e/monitor_idle.py`, `crates/hrc-cli/e2e/differential.py` |
 | [Federated input and interrupt](../architecture/contracts/federated-input-interrupt.yaml) | record | | |
@@ -52,7 +51,6 @@ machine-checked records and how to regenerate their summaries.
 | [Runtime created](../architecture/contracts/runtime-created.yaml) | record | | |
 | [Runtime settled](../architecture/contracts/runtime-settled.yaml) | record | | |
 | [Seat annotations](../architecture/contracts/seat-annotations.yaml) | record | | |
-| [Member continuity discovery](federation-peer-protocol.md#exact-member-continuity-discovery) | spec | `crates/hrc-native/src/server/projection/member_continuities.rs`, `packages/hrc-sdk/src/client-runtime.ts` | T-15354 private owner and SDK driver |
 | [Seat asks](../architecture/contracts/seat-asks.yaml) | record | | |
 | [Seat streams](../architecture/contracts/seat-streams.yaml) | record | | |
 | [Self-brokered seat launch (retired)](../architecture/contracts/self-brokered-seat-launch.md) | record | | |
