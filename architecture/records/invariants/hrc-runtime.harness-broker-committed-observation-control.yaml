@@ -4,8 +4,15 @@ status: active
 owner_project: hrc-runtime
 scope: HRC projection, retention acknowledgement, and closed-loop control over harness-broker facts
 predicate: >
-  HRC observes and projects only committed normalized harness-broker envelopes,
-  and BrokerEventMapper remains their sole interpreter. For each broker sequence,
+  HRC observes and projects broker facts only from committed normalized
+  harness-broker envelopes, and BrokerEventMapper remains their sole interpreter. A local
+  operator may append a user prompt the broker never reported through
+  POST /v1/recovered-prompts. The door writes one retained-origin
+  turn.user_prompt row in hrc_events. Its payload.recovered object identifies
+  the session-file row, invocation and anchor sequence. Recovery leaves the
+  broker mirror and projection cursor intact. Live prompt echo detection excludes
+  recovered rows, and recovery grants no turn, run, delivery, activity or
+  settlement authority. For each broker sequence,
   one SQLite transaction idempotently mirrors the normalized envelope, projects
   runtime run buffer continuation surface and permission state, appends canonical
   hrc_events, and advances a contiguous projection cursor or records a typed
@@ -211,8 +218,9 @@ predicate: >
   /v1/internal/desktop/register, T-08567) answers 404; Desktop threads join
   through the generic participant door governed by
   hrc-runtime.participant-session-lifecycle.
-authority: wrkq:T-13219 specification etag 2, Daedalus approval EN-50466 of unavailable-runtime operator termination with independent outcome holds, 2026-11-10; wrkq:T-11700 broker disposition retention design approval (EN-34727; Mable rule acceptance EN-34723), 2026-10-23; wrkq:T-10632 spec revision 2 age-bound directory holds and expired-revivable death-evidence admission (Daedalus approval), 2026-10-09; wrkq:T-08566 H1 directory-hold reconciliation revision 3 (Daedalus approval), 2026-09-17; wrkq:T-08566 stages 2-3 retained-evidence consumer and verifier revision 5 (Daedalus approval), 2026-09-16; wrkq:T-08566 stage-1 launch-wrapper ingest retirement (Daedalus approval EN-13178), 2026-09-17; Lance HCS T-07827 / Daedalus approvals wrkq:T-07853, companion design wrkq:T-08098, wrkq:T-08201 revision 5 (C-19938), and wrkq:T-08207 revisions 10 and 11 (2026-09-26)
+authority: wrkq:T-16741 specification etag 4, Daedalus approval answering EN-89777, 2026-12-16; wrkq:T-13219 specification etag 2, Daedalus approval EN-50466 of unavailable-runtime operator termination with independent outcome holds, 2026-11-10; wrkq:T-11700 broker disposition retention design approval (EN-34727; Mable rule acceptance EN-34723), 2026-10-23; wrkq:T-10632 spec revision 2 age-bound directory holds and expired-revivable death-evidence admission (Daedalus approval), 2026-10-09; wrkq:T-08566 H1 directory-hold reconciliation revision 3 (Daedalus approval), 2026-09-17; wrkq:T-08566 stages 2-3 retained-evidence consumer and verifier revision 5 (Daedalus approval), 2026-09-16; wrkq:T-08566 stage-1 launch-wrapper ingest retirement (Daedalus approval EN-13178), 2026-09-17; Lance HCS T-07827 / Daedalus approvals wrkq:T-07853, companion design wrkq:T-08098, wrkq:T-08201 revision 5 (C-19938), and wrkq:T-08207 revisions 10 and 11 (2026-09-26)
 source:
+  - wrkq:T-16741
   - wrkq:T-15450
   - wrkq:T-13691
   - crates/hrc-native/src/server/broker/lease.rs
@@ -281,6 +289,11 @@ last_verified:
   date: 2026-09-06
   evidence: T-08098 observed-mode mapper gates verify durable own foreign and unknown attribution, no nearest-input borrowing, no foreign terminalization, later own completion, and sequence-stable idempotent replay. Earlier authority is Daedalus source-grounded approval of revised T-07853 after resolution of Pi authority, retention ownership, and permission-timeout authority flaws. T-08201 revision 5 was source-reviewed and approved in C-19938 on 2026-09-07; its implementation and installed gates remain pending, and this date is not refreshed by design approval.
 design_review: >
+  2026-12-16 Daedalus approved T-16741 etag 4 answering EN-89777.
+  Source review verified the live echo and stop/drain exclusions.
+  The task artifact records private-daemon recovery against copied
+  incident events. Installed live echo and node recovery evidence
+  remain pending.
   Daedalus approved T-15450 etag 8 in reply to EN-73784. It adds HRC delivery
   uncertainty and exact historical receipt association without advancing
   broker settlement authority. Implementation evidence is pending.
@@ -299,6 +312,7 @@ design_review: >
   cleanup, or service-health result is established; implementation gates remain
   the requester's work. Existing last_verified evidence is unchanged.
 reopen_when:
+  - local recovered-prompt authority, provenance, or separation from broker projection and live control changes
   - HRC-authored broker-loss settlement changes its ownership, PID evidence, reconciliation, or run-completion boundary
   - HRC worker-loss uncertainty, broker evidence precedence, or exact launch receipt attribution changes
   - unavailable-runtime operator termination admission or its independence from retained-evidence disposition changes

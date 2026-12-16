@@ -5,11 +5,12 @@ owner_project: hrc-runtime
 scope: resident broker-transcript indexing, search ranking, pointer projection, and source-ledger deletion coupling
 predicate: >
   HRC transcript search is a resident daemon-maintained, rebuildable bounded
-  projection of broker_invocation_events and is never source-of-truth state or a
-  manual freshness step. Its implementation is the native daemon's resident
-  transcript follower, with projection tables owned by the hrc-store crate
-  and thin operator/query surfaces in the hrc CLI. One document represents one
-  terminated invocation turn: each turn.completed, turn.failed, or
+  projection of broker_invocation_events, plus the recovered user prompts in
+  hrc_events, and is never source-of-truth state or a manual freshness step.
+  The native daemon runs the resident transcript follower. The hrc-store
+  crate owns the projection tables, and the hrc CLI supplies the thin operator
+  and query surfaces. One document represents one terminated invocation turn:
+  each turn.completed, turn.failed, or
   turn.interrupted terminal closes the exact invocation-sequence segment since
   the preceding terminal, no document crosses a terminal, and no terminal-less
   segment emits a document. Documents carry terminal status and exact runtime,
@@ -20,7 +21,11 @@ predicate: >
   classification, and applies configured per-column byte bounds.
   The global ledger-id cursor detects relevant events only: every emitted
   segment is reconstructed from the authoritative ledger in invocation seq
-  order. Each bounded scan captures a ledger-id ceiling, advances the cursor to
+  order. A recovered prompt is a retained turn.user_prompt carrying
+  payload.recovered. Its invocationId and anchorSeq identify its segment.
+  Emission and rebuild fold it into that segment's user prose by time.
+  Recovery into an emitted segment re-emits it in the same transaction.
+  Each bounded scan captures a ledger-id ceiling, advances the cursor to
   that ceiling when complete, and can report zero lag at quiescence. Cursor,
   per-invocation terminal high-water mark, and emitted rows advance atomically;
   prose or terminals arriving at or below an emitted high-water mark cause that
@@ -37,8 +42,9 @@ predicate: >
   per-invocation projection marks in the same transaction as their source ledger
   rows. Rebuild is an operator recovery surface, not normal operation. The local
   CLI surface adds neither redaction nor authentication or authorization.
-authority: Lance HCS T-07989 / Daedalus approval wrkq:T-08015 revision 4, 2026-09-04
+authority: wrkq:T-16741 specification etag 4, Daedalus approval answering EN-89777, 2026-12-16; Lance HCS T-07989 / Daedalus approval wrkq:T-08015 revision 4, 2026-09-04
 source:
+  - wrkq:T-16741
   - wrkq:T-08015
   - architecture/records/invariants/hrc-runtime.collaboration-presentation-authority.yaml
   - architecture/records/invariants/hrc-runtime.ledger-tool-result-storage.yaml
@@ -58,7 +64,12 @@ required_tests:
   - T-08015 real-FTS5 scoring, per-runtime aggregation, pointer hand-off, and scope-facet gates
   - T-08015 include-ledgers prune-transaction and rebuild-convergence gates
   - T-08015 installed max3 background-backfill and live-transcript round-trip
-last_verified: 2026-09-04 design approval; implementation gates pending
+last_verified: >
+  2026-12-16 T-16741 private-daemon evidence in recovered_prompts.py and
+  result.txt verifies recovery from copied incident events, placement in
+  a terminated segment, open-turn indexing on terminal, and replay through
+  reindex. Installed node recovery evidence remains pending. Prior
+  verification was the 2026-09-04 design approval.
 reopen_when: Source-ledger authority or retention, the terminal alphabet, invocation-sequence segmentation or repair, prose extraction or finality, cursor freshness, score normalization or aggregation, pointer identity or facets, package and daemon ownership, deletion coupling, or the local trust boundary changes.
 supersedes: []
 superseded_by: []
