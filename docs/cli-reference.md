@@ -23,12 +23,15 @@ attaching the invoking terminal. `hrc attach cody@agent-spaces` attaches to
 an existing live seat. A runtime ID passed to `hrc attach` prints the
 runtime's attach descriptor.
 
-`run` and attached `resume` ask ASP for presentation. If a live runtime
-was born without it, HRC refuses with `stale_context` and reports
-`replacementRequired: true`. The live runtime is left intact. Similarly,
-`start --no-viewer` and `--app-server-viewer` choose different Codex
-execution/presentation routes at birth. A conflicting live presentation is
-refused before replacement.
+Presentation is chosen when a runtime is born. `run` and attached `resume`
+ask ASP for it, and `start --no-viewer` and `--app-server-viewer` choose
+different Codex execution and presentation routes. A live runtime is reused
+with the presentation it already has: a conflicting `start` flag exits 0 and
+returns the same `runtimeId`. Read `transport` in the output to see what is
+running. `run` on a live headless runtime fails with `runtime_unavailable`
+("attach is only available for interactive runtimes") and leaves the runtime
+intact. To change the presentation and keep the conversation, run
+`hrc runtime terminate <runtimeId> --no-drop-continuation`, then start again.
 
 For a fresh roster claim, use `start --on-conflict suffix` to choose the
 next free slot or `--on-conflict reject` to claim one exact scope. Read the
@@ -54,8 +57,12 @@ describes the viewer and mail owners.
 
 ### Place a viewer tab
 
-Set `--viewer-window console` on start to use a window that carries the
-`console` key. Stamp the window itself before starting the per-user viewer.
+Set `--viewer-window <key>` on start to choose the Ghostty window for the
+session's tab. The per-user viewer places the tab, so nothing appears while
+the viewer is stopped. `console` names the operator's interactive window. If
+no window carries that key, the viewer adopts the oldest window without a key
+and stamps it. For any other key it creates a window. To choose a specific
+window, stamp it before the first placement:
 
 ```sh
 ghostmux list-windows --json
@@ -64,9 +71,9 @@ ghostmux metadata set --window-id <windowId> \
 ghostmux list-windows --meta hrc_window_key=console --json
 ```
 
-Closing a tab leaves the key intact. The viewer creates a new keyed window if
-the keyed window closes. Repeat the stamp after a Ghostty restart to reuse a
-specific window.
+Closing a tab leaves the key intact. Closing the window or restarting Ghostty
+loses it, and the next placement adopts or creates a window as above. Repeat
+the stamp to choose a specific window again.
 
 ## Follow a turn
 
@@ -95,7 +102,9 @@ and exit semantics.
 
 A runtime restart can preserve the conversation even though the process
 changes. `hrc restart <scope>` rotates the session and starts with no
-continuation. It refuses a busy seat unless explicitly forced.
+continuation. It refuses a busy seat unless explicitly forced. This command
+is for an operator shell: inside an HRC runtime the daemon refuses it, and an
+agent uses the self-restart below.
 `hrc resume <scope>` uses the stored continuation. For an explicit
 continuation barrier, use `hrc session drop-continuation <hostSessionId>`.
 
