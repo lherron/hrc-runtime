@@ -10,9 +10,9 @@ fn in_flight(server: &Server, request: &Request, accepted: bool) -> Result<Vec<V
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let store = server.read()?;
     let sql = if accepted {
-        "SELECT r.run_id,r.scope_ref,r.lane_ref,r.status,r.transport,r.started_at FROM runs r LEFT JOIN runtimes rt ON rt.active_run_id=r.run_id WHERE r.status IN ('accepted','started','running') AND r.completed_at IS NULL AND ((rt.status='busy' AND (SELECT e.ts FROM hrc_events e WHERE e.runtime_id=rt.runtime_id ORDER BY e.hrc_seq DESC LIMIT 1)>?1) OR (r.status='accepted' AND r.updated_at>?1)) ORDER BY COALESCE(r.started_at,r.updated_at) ASC"
+        "SELECT r.run_id,r.scope_ref,r.lane_ref,r.status,r.transport,r.started_at FROM runs r LEFT JOIN runtimes rt ON rt.active_run_id=r.run_id WHERE r.status IN ('accepted','started','running') AND r.completed_at IS NULL AND ((rt.status='busy' AND (SELECT e.ts FROM hrc_events e WHERE e.runtime_id=rt.runtime_id AND e.evidence_origin IS NULL ORDER BY e.hrc_seq DESC LIMIT 1)>?1) OR (r.status='accepted' AND r.updated_at>?1)) ORDER BY COALESCE(r.started_at,r.updated_at) ASC"
     } else {
-        "SELECT r.run_id,r.scope_ref,r.lane_ref,r.status,r.transport,r.started_at FROM runtimes rt INNER JOIN runs r ON r.run_id=rt.active_run_id WHERE rt.status='busy' AND rt.active_run_id IS NOT NULL AND r.status IN ('accepted','started','running') AND r.completed_at IS NULL AND (SELECT e.ts FROM hrc_events e WHERE e.runtime_id=rt.runtime_id ORDER BY e.hrc_seq DESC LIMIT 1)>?1 ORDER BY r.started_at ASC"
+        "SELECT r.run_id,r.scope_ref,r.lane_ref,r.status,r.transport,r.started_at FROM runtimes rt INNER JOIN runs r ON r.run_id=rt.active_run_id WHERE rt.status='busy' AND rt.active_run_id IS NOT NULL AND r.status IN ('accepted','started','running') AND r.completed_at IS NULL AND (SELECT e.ts FROM hrc_events e WHERE e.runtime_id=rt.runtime_id AND e.evidence_origin IS NULL ORDER BY e.hrc_seq DESC LIMIT 1)>?1 ORDER BY r.started_at ASC"
     };
     let mut query = store.sqlite.prepare(sql).map_err(anyhow::Error::from)?;
     let rows = query.query_map([cutoff], |r| {

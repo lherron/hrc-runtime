@@ -496,7 +496,9 @@ fn single_tag_body(text: &str) -> Option<&str> {
 /// recorded for the echo's own run (a mail dispatched while the previous turn
 /// was finishing is recorded before that turn's terminal). The echo matches a
 /// candidate when its whole text, or the whole body inside one tag pair, equals
-/// it; a message that merely contains a prompt is a prompt of its own.
+/// it; a message that merely contains a prompt is a prompt of its own. A
+/// recovered prompt (T-16741) is history appended at the head, never the source
+/// of an echo.
 pub fn echoed_user_prompt(db: &Connection, envelope: &Value, ev: &Ev) -> Result<bool> {
     if envelope["type"] != "user.message" {
         return Ok(false);
@@ -532,6 +534,9 @@ pub fn echoed_user_prompt(db: &Connection, envelope: &Value, ev: &Ev) -> Result<
     )?;
     for raw in rows {
         let payload: Value = serde_json::from_str(&raw?).unwrap_or(Value::Null);
+        if payload.get("recovered").is_some() {
+            continue;
+        }
         if payload["message"]["role"] == "user" && echoes.contains(&payload["message"]["content"]) {
             return Ok(true);
         }

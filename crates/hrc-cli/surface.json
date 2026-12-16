@@ -3433,8 +3433,8 @@
       "aliases": [],
       "usage": "[options] [command]",
       "allowExcessArguments": false,
-      "help": "Usage: hrc admin [options] [command]\n\nadministrative maintenance commands\n\nOptions:\n  -h, --help               display help for command\n\nCommands:\n  status [options]         show effective ASP child toolchain selection and\n                           observed handshakes\n  runs [options]           repair run records (sweep zombies, reconcile active)\n  worktrees [options]      audit and prune completed-task linked worktrees\n  surface [options]        manage surface bindings\n  broker-verify [options]  verify broker capture and projection\n  events [options]         recover HRC event ledgers\n  metrics [options]        inspect local HRC performance metrics\n  participants [options]   manage participant addresses\n  help [command]           display help for command\n",
-      "humanHelp": "Usage: hrc admin [options] [command]\n\nadministrative maintenance commands\n\nOptions:\n  -h, --help               display help for command\n\nCommands:\n  status [options]         show effective ASP child toolchain selection and\n                           observed handshakes\n  runs [options]           repair run records (sweep zombies, reconcile active)\n  worktrees [options]      audit and prune completed-task linked worktrees\n  surface [options]        manage surface bindings\n  broker-verify [options]  verify broker capture and projection\n  events [options]         recover HRC event ledgers\n  metrics [options]        inspect local HRC performance metrics\n  participants [options]   manage participant addresses\n  help [command]           display help for command\n",
+      "help": "Usage: hrc admin [options] [command]\n\nadministrative maintenance commands\n\nOptions:\n  -h, --help                 display help for command\n\nCommands:\n  status [options]           show effective ASP child toolchain selection and\n                             observed handshakes\n  runs [options]             repair run records (sweep zombies, reconcile\n                             active)\n  worktrees [options]        audit and prune completed-task linked worktrees\n  surface [options]          manage surface bindings\n  broker-verify [options]    verify broker capture and projection\n  events [options]           recover HRC event ledgers\n  metrics [options]          inspect local HRC performance metrics\n  participants [options]     manage participant addresses\n  recover-prompts [options]  add user messages HRC never recorded to its history\n  help [command]             display help for command\n",
+      "humanHelp": "Usage: hrc admin [options] [command]\n\nadministrative maintenance commands\n\nOptions:\n  -h, --help                 display help for command\n\nCommands:\n  status [options]           show effective ASP child toolchain selection and\n                             observed handshakes\n  runs [options]             repair run records (sweep zombies, reconcile\n                             active)\n  worktrees [options]        audit and prune completed-task linked worktrees\n  surface [options]          manage surface bindings\n  broker-verify [options]    verify broker capture and projection\n  events [options]           recover HRC event ledgers\n  metrics [options]          inspect local HRC performance metrics\n  participants [options]     manage participant addresses\n  recover-prompts [options]  add user messages HRC never recorded to its history\n  help [command]             display help for command\n",
       "arguments": [],
       "options": [
         {
@@ -4627,6 +4627,50 @@
               "children": []
             }
           ]
+        },
+        {
+          "path": [
+            "admin",
+            "recover-prompts"
+          ],
+          "name": "recover-prompts",
+          "aliases": [],
+          "usage": "[options]",
+          "allowExcessArguments": false,
+          "help": "Usage: hrc admin recover-prompts [options]\n\nadd user messages HRC never recorded to its history, from a JSONL file taken\nfrom the harness's session files; starts no turn; previews unless --yes\n\nOptions:\n  --file <path>  one JSON record per line: rowUuid, sessionId, kind\n                 (opened_turn or mid_turn), submittedAt, deliveredAt, text,\n                 imageCount, sourceFile\n  --yes          write the recovered messages\n  --json         output every result as JSON\n  -h, --help     display help for command\n",
+          "humanHelp": "Usage: hrc admin recover-prompts [options]\n\nadd user messages HRC never recorded to its history, from a JSONL file taken\nfrom the harness's session files; starts no turn; previews unless --yes\n\nOptions:\n  --file <path>  one JSON record per line: rowUuid, sessionId, kind\n                 (opened_turn or mid_turn), submittedAt, deliveredAt, text,\n                 imageCount, sourceFile\n  --yes          write the recovered messages\n  --json         output every result as JSON\n  -h, --help     display help for command\n",
+          "arguments": [],
+          "options": [
+            {
+              "flags": "--file <path>",
+              "long": "--file",
+              "short": null,
+              "required": true,
+              "optional": false,
+              "mandatory": false,
+              "negate": false
+            },
+            {
+              "flags": "--yes",
+              "long": "--yes",
+              "short": null,
+              "required": false,
+              "optional": false,
+              "mandatory": false,
+              "negate": false
+            },
+            {
+              "flags": "--json",
+              "long": "--json",
+              "short": null,
+              "required": false,
+              "optional": false,
+              "mandatory": false,
+              "negate": false
+            }
+          ],
+          "children": [],
+          "nativeOnly": true
         }
       ]
     },

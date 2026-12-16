@@ -211,8 +211,13 @@ fn reindex(
     Ok(previous)
 }
 
-fn emit_segment(conn: &Connection, invocation: &str, lo: i64, hi: i64) -> Result<()> {
-    let Some(mut turn) = document(&index::range(conn, invocation, lo, hi)?) else {
+pub(super) fn emit_segment(conn: &Connection, invocation: &str, lo: i64, hi: i64) -> Result<()> {
+    let events = index::range(conn, invocation, lo, hi)?;
+    let recovered = match events.last() {
+        Some(terminal) => index::recovered(conn, terminal, lo)?,
+        None => return Ok(()),
+    };
+    let Some(mut turn) = document(&events, recovered) else {
         return Ok(());
     };
     if let Some((scope, generation, identity)) = index::runtime_facets(conn, &turn.runtime_id)? {
@@ -254,7 +259,7 @@ fn text_blocks(value: &Value) -> String {
 }
 
 /// eventText plus the explicit finality flag.
-fn prose(event: &LedgerEvent) -> (String, bool) {
+pub(super) fn prose(event: &LedgerEvent) -> (String, bool) {
     let Some(decoded) = payload(event) else {
         return (String::new(), false);
     };
@@ -281,8 +286,9 @@ fn cap(text: String) -> (String, bool) {
     (clipped, true)
 }
 
-/// extractTurnDocument: one prose-only document per terminated segment.
-fn document(events: &[LedgerEvent]) -> Option<Turn> {
+/// extractTurnDocument: one prose-only document per terminated segment, with
+/// the segment's recovered user prompts placed among its own by time.
+fn document(events: &[LedgerEvent], recovered: Vec<(String, String)>) -> Option<Turn> {
     let (first, terminal) = (events.first()?, events.last()?);
     let terminal_status = match terminal.kind.as_str() {
         "turn.completed" => "completed",
@@ -290,12 +296,20 @@ fn document(events: &[LedgerEvent]) -> Option<Turn> {
         "turn.interrupted" => "interrupted",
         _ => return None,
     };
-    let users: Vec<String> = events
+    let mut users: Vec<(&str, String)> = events
         .iter()
         .filter(|e| e.kind == "user.message")
-        .map(|e| prose(e).0)
-        .filter(|t| !t.is_empty())
+        .map(|e| (e.time.as_str(), prose(e).0))
+        .filter(|(_, t)| !t.is_empty())
         .collect();
+    for (time, text) in &recovered {
+        let at = users
+            .iter()
+            .position(|(t, _)| *t > time.as_str())
+            .unwrap_or(users.len());
+        users.insert(at, (time, text.clone()));
+    }
+    let users: Vec<&str> = users.iter().map(|(_, t)| t.as_str()).collect();
     let assistants: Vec<(String, bool)> = events
         .iter()
         .filter(|e| e.kind == "assistant.message.completed")

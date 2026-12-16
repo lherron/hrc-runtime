@@ -173,6 +173,11 @@
     },
     {
       "listener": "main",
+      "method": "POST",
+      "route": "/v1/recovered-prompts"
+    },
+    {
+      "listener": "main",
       "method": "GET",
       "route": "/v1/events/latest-by-session"
     },

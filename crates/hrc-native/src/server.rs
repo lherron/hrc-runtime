@@ -93,6 +93,8 @@ mod ledger;
 mod messages;
 #[path = "server/projection/projection/mod.rs"]
 mod projection;
+#[path = "server/projection/recovered_prompts.rs"]
+mod recovered_prompts;
 #[path = "server/projection/runs.rs"]
 mod runs;
 #[path = "server/projection/seat_stream_carry.rs"]
@@ -610,6 +612,11 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
                 Err(error)
             }
         }
+    } else if method == Method::POST && uri.path() == "/v1/recovered-prompts" {
+        match parse_body(&body) {
+            Ok(value) => recovered_prompts::handle(server, value).await,
+            Err(error) => Err(error),
+        }
     } else if method == Method::POST && uri.path() == "/v1/participants/attach" {
         match parse_body(&body) {
             Ok(value) => participants::attach(server, value).await,
@@ -945,6 +952,7 @@ fn implemented(method: &Method, path: &str) -> bool {
                 "/v1/placements/resolve",
                 "/v1/declarations/resolve",
                 "/v1/transcript-search",
+                "/v1/recovered-prompts",
             ]
             .contains(&path))
         || (path == "/v1/sessions/work" && (*method == Method::GET || *method == Method::PUT))

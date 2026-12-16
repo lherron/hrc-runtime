@@ -132,6 +132,71 @@ pub fn range(
     )
 }
 
+/// How far Claude's clock for a message and the broker's for its turn may sit
+/// apart.
+pub const SLACK_MS: i64 = 5_000;
+
+/// One ledger time as stored: UTC with milliseconds, comparable as text.
+pub fn stamp(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap_or_default()
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+/// (time, text) of the recovered user prompts anchored in one segment
+/// (T-16741), oldest first. They live in `hrc_events`; the seat's time index
+/// bounds the read to this turn's window.
+pub fn recovered(
+    conn: &Connection,
+    terminal: &LedgerEvent,
+    after: i64,
+) -> Result<Vec<(String, String)>> {
+    // The window opens at the previous terminal, or at the invocation's birth.
+    let from: Option<String> = conn
+        .query_row(
+            "SELECT COALESCE((SELECT time FROM broker_invocation_events WHERE invocation_id = ?1 AND seq = ?2),
+                             (SELECT created_at FROM broker_invocations WHERE invocation_id = ?1))",
+            params![terminal.invocation_id, after],
+            |r| r.get(0),
+        )?;
+    let shifted = |time: &str, by: i64| {
+        chrono::DateTime::parse_from_rfc3339(time)
+            .ok()
+            .map(|t| stamp(t.timestamp_millis() + by))
+    };
+    let (Some(from), Some(to)) = (
+        from.and_then(|t| shifted(&t, -SLACK_MS)),
+        shifted(&terminal.time, SLACK_MS),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare_cached(
+        "SELECT h.ts, json_extract(h.payload_json, '$.recovered.text')
+         FROM runtimes r
+         CROSS JOIN hrc_events h INDEXED BY idx_hrc_events_scope_lane_ts_seq
+           ON h.scope_ref = r.scope_ref AND h.lane_ref = r.lane_ref
+         WHERE r.runtime_id = ? AND h.ts >= ? AND h.ts <= ?
+           AND h.evidence_origin = 'retained' AND h.event_kind = 'turn.user_prompt'
+           AND json_extract(h.payload_json, '$.recovered.invocationId') = ?
+           AND json_extract(h.payload_json, '$.recovered.anchorSeq') > ?
+           AND json_extract(h.payload_json, '$.recovered.anchorSeq') <= ?
+         ORDER BY h.ts ASC, h.hrc_seq ASC",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            terminal.runtime_id,
+            from,
+            to,
+            terminal.invocation_id,
+            after,
+            terminal.seq
+        ],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn terminal_seqs(conn: &Connection, invocation: &str) -> Result<Vec<i64>> {
     let mut values = vec![Sql::Text(invocation.into())];
     values.extend(texts(&TERMINALS));

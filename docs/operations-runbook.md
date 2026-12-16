@@ -264,6 +264,22 @@ deleting `prune-mark.json` beside it in the same step.
 Never take a torn filesystem copy of a live WAL database. Full VACUUM remains
 an offline coordinated operation.
 
+## Recovering user messages the broker never reported
+
+When a harness's session file holds a user message that HRC does not,
+`hrc admin recover-prompts --file <jsonl>` adds it to history on the node that
+ran the seat. Without `--yes` it previews. Each line names the session-file row
+(`rowUuid`, `sessionId`, `kind`, `submittedAt`, `deliveredAt`, `text`,
+`imageCount`, `sourceFile`); HRC finds the runtime and turn from the session id
+and time. The message becomes a `turn.user_prompt` event with
+`evidenceOrigin: "retained"` and a `recovered` object, and transcript search
+finds it in its turn. It starts nothing, and a second run adds nothing.
+
+Read the preview first, because a recovered message cannot be edited or removed.
+`already_recorded` means the same words are already in that turn, at
+`recordedSeq`. `runtime_not_found` means this node no longer holds the runtime,
+or never ran the session. The lake owns messages whose runtime is pruned.
+
 ## Viewer and mail delivery ownership
 
 `hrc-viewer` ships and is supervised from **agent-control-plane**, not HRC.
