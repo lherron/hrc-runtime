@@ -254,7 +254,7 @@ not protect a headless run. Account for this during long tool calls.
 
 [state-retention.md](https://github.com/lherron/hrc-runtime/blob/main/docs/state-retention.md) owns the retention policy and
 exemptions. Runtime-owned ledger history is kept for a 14-day window and then
-deleted, with its terminal runtime, only behind the lake's verified
+deleted, with its terminal runtime but not its kept turns, only behind the lake's verified
 `prune-mark.json` (`hrc runtime prune-window`; Lance rulings 2026-11-09).
 Completed runtime buffers expire after one day. Sessions and retirement fences
 are permanent history. Before any other bulk prune require a full backup; if it
@@ -279,6 +279,21 @@ Read the preview first, because a recovered message cannot be edited or removed.
 `already_recorded` means the same words are already in that turn, at
 `recordedSeq`. `runtime_not_found` means this node no longer holds the runtime,
 or never ran the session. The lake owns messages whose runtime is pruned.
+
+## Turns older than the window
+
+HRC keeps the prompt and final reply of almost every turn for good, and deletes
+the events behind them after the window. `hrc monitor search` then prints
+"transcript in the lake" with the node and invocation id instead of a transcript
+command. Read that transcript through hrc-analytics; its `docs/` describe the
+lake and how to query it by node and invocation.
+
+`hrc admin load-turns --file <jsonl>` loads turns that were pruned before HRC
+kept them, from the file hrc-analytics publishes for that node. Read the preview
+first: a loaded turn cannot be edited or removed. `row_id_taken` means another
+turn has that id, and `invocation_present` means HRC still has the events and its
+own index is the authority. Neither is written. Don't load during the nightly
+prune (04:00 to 04:25 node-local).
 
 ## Viewer and mail delivery ownership
 

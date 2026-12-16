@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Runtime prune/sweep on one native owner, beside a real live seat.
+"""Runtime sweep and the prune door's refusals on one native owner, beside a
+real live seat.
 
-Failures: dry runs write, apply silently does nothing, the live seat is pruned
-or aged, satellites survive deletion, continuation flags/events are wrong,
+Failures: dry runs write, apply silently does nothing, the live seat is aged,
+an unmarked prune deletes anything, continuation flags/events are wrong,
 invalid filters admit writes, refusal precedence or detail drifts. The live
-seat is runtime_reads' public deterministic birth (hrcpty, which maintenance
-never selects); the orphan rows are the reservation seed below, three sdk
+seat is runtime_reads' public deterministic birth (hrcpty, which its lease
+protects); the orphan rows are the reservation seed below, three sdk
 runtimes plus one completed run, buffer chunk and surface binding on the
-prune target, written after startup and read back through the owner.
+stale one, written after startup and read back through the owner.
 Expectations are read off broker/maintenance.rs (`parse`, `duration`,
-`selected`, manifest/disposition paths) and broker/sweeps.rs.
+`selected`, the disposition path) and broker/sweeps.rs.
 """
 import json
 import sqlite3
@@ -24,31 +25,18 @@ def cases(c):
     common = {'scope': scope, 'transport': 'sdk', 'olderThan': '24h'}
     prune, sweep = '/v1/runtimes/prune', '/v1/runtimes/sweep'
     return [
-        ('prune-dry', 'POST', prune, dict(common, dryRun=True)),
-        ('prune-no-confirm', 'POST', prune, dict(common, dryRun=False)),
-        ('prune-ready-refusal', 'POST', prune, dict(common, status=['ready'], dryRun=True)),
-        ('prune-apply', 'POST', prune, dict(common, dryRun=False, yes=True)),
-        ('prune-repeat', 'POST', prune, dict(common, dryRun=False, yes=True)),
+        ('prune-unmarked', 'POST', prune, dict(common, dryRun=False, yes=True)),
+        ('prune-manifest', 'POST', prune, {'runtimeIds': [runtime + '-gc-prune'], 'includeLedgers': True, 'yes': True}),
         ('sweep-dry', 'POST', sweep, dict(common, dryRun=True)),
         ('sweep-busy-refusal', 'POST', sweep, dict(common, status=['busy'], dryRun=True)),
         ('sweep-live-refusal', 'POST', sweep, {'scope': scope, 'olderThan': '0ms', 'dryRun': True}),
         ('sweep-apply', 'POST', sweep, dict(common, dryRun=False, dropContinuation=True)),
-        ('prune-swept', 'POST', prune, dict(common, dryRun=False, yes=True)),
         ('sweep-no-matches', 'POST', sweep, dict(common, scope=scope + '-absent', dryRun=False)),
-        ('prune-duration-invalid', 'POST', prune, dict(common, olderThan='bad')),
         ('sweep-duration-invalid', 'POST', sweep, dict(common, olderThan='bad')),
-        ('prune-status-invalid', 'POST', prune, dict(common, status='stale')),
         ('sweep-status-invalid', 'POST', sweep, dict(common, status=[''])),
-        ('prune-transport-invalid', 'POST', prune, dict(common, transport='bad')),
+        ('sweep-transport-invalid', 'POST', sweep, dict(common, transport='bad')),
         ('sweep-bool-invalid', 'POST', sweep, dict(common, dryRun='true')),
-        ('prune-empty-manifest', 'POST', prune, {'runtimeIds': [], 'includeLedgers': True}),
-        ('prune-unpaired-manifest', 'POST', prune, {'runtimeIds': [runtime]}),
-        ('prune-live-safety', 'POST', prune, {'scope': scope, 'olderThan': '0ms', 'status': ['ready'], 'dryRun': False, 'yes': True}),
-        ('prune-wrong-shape', 'POST', prune, []),
         ('sweep-wrong-shape', 'POST', sweep, []),
-        ('prune-duplicate-manifest', 'POST', prune, {'runtimeIds': [runtime, runtime], 'includeLedgers': True}),
-        ('prune-unallowlisted-manifest', 'POST', prune, {'runtimeIds': [runtime], 'includeLedgers': True, 'dryRun': True}),
-        ('prune-filtered-manifest', 'POST', prune, {'runtimeIds': [runtime], 'includeLedgers': True, 'scope': scope}),
         ('prune-missing-disposition-reason', 'POST', prune, {'disposeRetainedEvidence': True, 'runtimeIds': [runtime]}),
         ('prune-no-held-evidence-disposition', 'POST', prune, {'disposeRetainedEvidence': True, 'runtimeIds': [runtime + '-gc-busy'], 'reason': 'scratch control', 'dryRun': True}),
     ]
@@ -83,43 +71,32 @@ def observe(c):
     return tables
 
 
-PRUNE = lambda pruned, skipped: {'type': 'summary', 'matched': pruned + skipped, 'pruned': pruned, 'skipped': skipped, 'errors': 0}
 SWEEP = lambda stale, skipped: {'type': 'summary', 'matched': stale + skipped, 'stale': stale, 'terminated': 0, 'skipped': skipped, 'errors': 0}
 BAD = 'malformed_request'
 # case -> (200, [(runtime suffix, result status, reason)], summary) or (status, code, message, detail).
-# Prune defaults to stale rows; sweep ages ready rows and skips busy ones. Arrays parse as an empty filter.
+# Sweep ages ready rows and skips busy ones. Arrays parse as an empty filter.
+# A runtime is deleted only behind the lake's mark, so every unmarked prune is refused (T-16753).
+UNMARKED = (400, BAD, 'a runtime is deleted only by the mark-gated prune: send markGated:true, or disposeRetainedEvidence:true to release held evidence',
+            {'fields': ['markGated', 'disposeRetainedEvidence']})
 EXPECT = {
-    'prune-dry': (200, [('-gc-prune', 'pruned', 'dry_run')], PRUNE(1, 0)),
-    'prune-no-confirm': (200, [('-gc-prune', 'pruned', 'dry_run')], PRUNE(1, 0)),  # no yes: a dry run
-    'prune-ready-refusal': (200, [('-gc-sweep', 'skipped', 'status_not_prunable:ready')], PRUNE(0, 1)),
-    'prune-apply': (200, [('-gc-prune', 'pruned', None)], PRUNE(1, 0)),
-    'prune-repeat': (200, [], PRUNE(0, 0)),
+    'prune-unmarked': UNMARKED,
+    'prune-manifest': UNMARKED,
     'sweep-dry': (200, [('-gc-busy', 'skipped', 'busy'), ('-gc-sweep', 'stale', None)], SWEEP(1, 1)),
     'sweep-busy-refusal': (200, [('-gc-busy', 'skipped', 'busy')], SWEEP(0, 1)),
-    # Zero age over every transport: the hrcpty live seat is never selected.
-    'sweep-live-refusal': (200, [('-gc-busy', 'skipped', 'busy'), ('-gc-sweep', 'stale', None)], SWEEP(1, 1)),
+    # Zero age over every transport also selects the live hrcpty seat; its lease holds it.
+    'sweep-live-refusal': (200, [('-gc-busy', 'skipped', 'busy'), ('-gc-sweep', 'stale', None), ('', 'skipped', 'live_broker_lease')], SWEEP(1, 2)),
     'sweep-apply': (200, [('-gc-busy', 'skipped', 'busy'), ('-gc-sweep', 'stale', None)], SWEEP(1, 1)),
-    'prune-swept': (200, [('-gc-sweep', 'pruned', None)], PRUNE(1, 0)),
     'sweep-no-matches': (200, [], SWEEP(0, 0)),
-    'prune-duration-invalid': (400, BAD, 'olderThan must be a duration', {'field': 'olderThan'}),
     'sweep-duration-invalid': (400, BAD, 'olderThan must be a duration', {'field': 'olderThan'}),
-    'prune-status-invalid': (400, BAD, 'status must be an array', {'field': 'status'}),
     'sweep-status-invalid': (400, BAD, 'status[0] must be a non-empty string', {'field': 'status[0]'}),
-    'prune-transport-invalid': (400, BAD, 'transport must be one of: tmux, headless, sdk', {'field': 'transport'}),
+    'sweep-transport-invalid': (400, BAD, 'transport must be one of: tmux, headless, sdk, hrcpty', {'field': 'transport'}),
     'sweep-bool-invalid': (400, BAD, 'dryRun must be a boolean', {'field': 'dryRun'}),
-    'prune-empty-manifest': (400, BAD, 'runtimeIds must not be empty', {'field': 'runtimeIds'}),
-    'prune-unpaired-manifest': (400, BAD, 'runtimeIds and includeLedgers:true must be supplied together', {'fields': ['runtimeIds', 'includeLedgers']}),
-    'prune-live-safety': (200, [], PRUNE(0, 0)),
-    'prune-wrong-shape': (200, [], PRUNE(0, 0)),
     'sweep-wrong-shape': (200, [('-gc-busy', 'skipped', 'busy')], SWEEP(0, 1)),
-    'prune-duplicate-manifest': (400, BAD, 'runtimeIds must not contain duplicates', {'field': 'runtimeIds'}),
-    'prune-unallowlisted-manifest': (409, 'stale_context', 'ledger-inclusive runtime prune refused: 1 of 1 manifest runtimes failed the all-or-nothing safety gate', 'LIVE'),
-    'prune-filtered-manifest': (400, BAD, 'runtimeIds manifest mode does not accept transport, olderThan, status, or scope filters', {'field': 'runtimeIds'}),
     'prune-missing-disposition-reason': (400, 'disposition_reason_required', 'retained-evidence disposition requires a reason', {}),
     'prune-no-held-evidence-disposition': (409, 'retained_evidence_not_held', 'runtime has no held retained evidence to dispose', 'BUSY'),
 }
 # Requests that may write, and what: everything else must leave every captured row and event unchanged.
-WRITES = {'prune-apply', 'sweep-apply', 'prune-swept', 'sweep-no-matches', 'sweep-wrong-shape'}
+WRITES = {'sweep-apply', 'sweep-no-matches', 'sweep-wrong-shape'}
 
 
 def judge(rows, c):
@@ -138,8 +115,7 @@ def judge(rows, c):
             if r['status'] != 200 or body.get('ok') is not True or got != want[1] or body.get('summary') != want[2]:
                 fail(name, 'results', r['status'], got, body.get('summary'))
         elif want:
-            detail = {'LIVE': {'manifestCount': 1, 'failureCount': 1, 'failures': [{'runtimeId': runtime, 'scopeRef': c['scope'],
-                      'reasons': ['scope_not_allowlisted', 'offline_evidence_held']}]}, 'BUSY': {'runtimeId': runtime + '-gc-busy'}}.get(want[3]) if isinstance(want[3], str) else want[3]
+            detail = {'runtimeId': runtime + '-gc-busy'} if want[3] == 'BUSY' else want[3]
             error = body.get('error', {})
             if (r['status'], error.get('code'), error.get('message'), error.get('detail')) != (want[0], want[1], want[2], detail):
                 fail(name, 'refusal', r['status'], error)
@@ -154,16 +130,6 @@ def judge(rows, c):
             if e['hrc_seq'] <= seen or e['stream_seq'] != e['hrc_seq'] or not (r['before'] - .01 <= stamp(e['ts']) <= r['after'] + .01):
                 fail(name, 'event cursor/clock', e['hrc_seq'], e['ts'])
             seen = max(seen, e['hrc_seq'])
-        ids = lambda table, rows_: {x['runtime_id'] for x in rows_[table]}
-        if name == 'prune-apply':
-            rt = runtime + '-gc-prune'
-            if not all(rt in ids(t, initial) for t in ('runtimes', 'runs', 'runtime_buffers', 'surface_bindings')):
-                fail(name, 'satellites present before')
-            if any(rt in ids(t, durable) for t in ('runtimes', 'runs', 'runtime_buffers', 'surface_bindings')) or new:
-                fail(name, 'cascade removes runtime/run/buffer/surface, appends nothing')
-        if name == 'prune-swept':
-            if runtime + '-gc-sweep' in ids('runtimes', durable) or new:
-                fail(name, 'swept runtime pruned')
         if name == 'sweep-apply':
             target = next((x for x in durable['runtimes'] if x['runtime_id'] == runtime + '-gc-sweep'), None)
             state = json.loads(target['runtime_state_json'] or '{}') if target else {}

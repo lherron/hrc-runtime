@@ -122,6 +122,7 @@ struct Tally {
     orphan_count: usize,
     orphan_rows: BTreeMap<&'static str, usize>,
     orphan_backlog: usize,
+    turns_kept: usize,
     skipped: BTreeMap<String, usize>,
     rows: BTreeMap<&'static str, usize>,
     batches: usize,
@@ -261,10 +262,11 @@ async fn drain(server: &Server, o: &Options, t: &mut Tally, mark: &Mark) -> Resu
             .map(|c| c.runtime["runtimeId"].as_str().unwrap_or("").to_owned())
             .collect();
         if o.dry_run {
-            let counts = server
+            let (counts, kept) = server
                 .read()
-                .and_then(|db| db.runtime_cascade_counts(&ids))
+                .and_then(|db| Ok((db.runtime_cascade_counts(&ids)?, db.kept_turn_count(&ids)?)))
                 .map_err(prune_error)?;
+            t.turns_kept += kept;
             for (table, n) in counts {
                 *t.rows.entry(table).or_default() += n;
             }
@@ -284,9 +286,10 @@ async fn drain(server: &Server, o: &Options, t: &mut Tally, mark: &Mark) -> Resu
                         "runtime prune candidate changed before apply: {id}"
                     );
                 }
-                db.prune_runtime_batch(&ids)
+                let kept = db.kept_turn_count(&ids)?;
+                Ok((db.prune_runtime_batch(&ids)?, kept))
             });
-            let ((removed, rows), hold) = match result {
+            let (((removed, rows), kept), hold) = match result {
                 Ok(batch) => batch,
                 Err(stop) => {
                     t.pending.splice(0..0, candidates);
@@ -294,6 +297,7 @@ async fn drain(server: &Server, o: &Options, t: &mut Tally, mark: &Mark) -> Resu
                 }
             };
             t.deleted += removed;
+            t.turns_kept += kept;
             for (table, n) in rows {
                 *t.rows.entry(table).or_default() += n;
             }
@@ -476,7 +480,7 @@ async fn run(server: &Server, o: Options) -> Value {
         "trigger":o.trigger,"dryRun":o.dry_run,"window":o.window,"startedAt":started_at,
         "deadline":o.deadline.to_rfc3339(),"mark":mark,"stopReason":stop,
         "eligible":t.eligible,"deleted":t.deleted,"remaining":remaining,
-        "skipped":t.skipped,"batches":t.batches,"orphanRuntimesRemaining":t.orphan_backlog,
+        "turnsKept":t.turns_kept,"skipped":t.skipped,"batches":t.batches,"orphanRuntimesRemaining":t.orphan_backlog,
         "deletedExternalTerminal":if o.dry_run { 0 } else { t.external_terminal },
         "deletedAfterEvidenceSettled":if o.dry_run { 0 } else { t.evidence_release_gone },
         "orphanRuntimesDeleted":if o.dry_run { 0 } else { t.orphan_count },

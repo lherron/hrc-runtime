@@ -1279,7 +1279,7 @@
       "stderr": "",
       "nativeContract": {
         "exit": 0,
-        "stdout": "Usage: hrc admin [options] [command]\n\nadministrative maintenance commands\n\nOptions:\n  -h, --help                 display help for command\n\nCommands:\n  status [options]           show effective ASP child toolchain selection and\n                             observed handshakes\n  runs [options]             repair run records (sweep zombies, reconcile\n                             active)\n  worktrees [options]        audit and prune completed-task linked worktrees\n  surface [options]          manage surface bindings\n  broker-verify [options]    verify broker capture and projection\n  events [options]           recover HRC event ledgers\n  metrics [options]          inspect local HRC performance metrics\n  participants [options]     manage participant addresses\n  recover-prompts [options]  add user messages HRC never recorded to its history\n  help [command]             display help for command\n",
+        "stdout": "Usage: hrc admin [options] [command]\n\nadministrative maintenance commands\n\nOptions:\n  -h, --help                 display help for command\n\nCommands:\n  status [options]           show effective ASP child toolchain selection and\n                             observed handshakes\n  runs [options]             repair run records (sweep zombies, reconcile\n                             active)\n  worktrees [options]        audit and prune completed-task linked worktrees\n  surface [options]          manage surface bindings\n  broker-verify [options]    verify broker capture and projection\n  events [options]           recover HRC event ledgers\n  metrics [options]          inspect local HRC performance metrics\n  participants [options]     manage participant addresses\n  load-turns [options]       bring back turns HRC pruned before it kept\n                             them, from the file the lake publishes\n  recover-prompts [options]  add user messages HRC never recorded to its history\n  help [command]             display help for command\n",
         "stderr": ""
       },
       "contractSource": "surface.json and native grammar contract (T-13010/T-13058); not native output capture"
@@ -1296,7 +1296,7 @@
       "stderr": "",
       "nativeContract": {
         "exit": 0,
-        "stdout": "Usage: hrc admin [options] [command]\n\nadministrative maintenance commands\n\nOptions:\n  -h, --help                 display help for command\n\nCommands:\n  status [options]           show effective ASP child toolchain selection and\n                             observed handshakes\n  runs [options]             repair run records (sweep zombies, reconcile\n                             active)\n  worktrees [options]        audit and prune completed-task linked worktrees\n  surface [options]          manage surface bindings\n  broker-verify [options]    verify broker capture and projection\n  events [options]           recover HRC event ledgers\n  metrics [options]          inspect local HRC performance metrics\n  participants [options]     manage participant addresses\n  recover-prompts [options]  add user messages HRC never recorded to its history\n  help [command]             display help for command\n",
+        "stdout": "Usage: hrc admin [options] [command]\n\nadministrative maintenance commands\n\nOptions:\n  -h, --help                 display help for command\n\nCommands:\n  status [options]           show effective ASP child toolchain selection and\n                             observed handshakes\n  runs [options]             repair run records (sweep zombies, reconcile\n                             active)\n  worktrees [options]        audit and prune completed-task linked worktrees\n  surface [options]          manage surface bindings\n  broker-verify [options]    verify broker capture and projection\n  events [options]           recover HRC event ledgers\n  metrics [options]          inspect local HRC performance metrics\n  participants [options]     manage participant addresses\n  load-turns [options]       bring back turns HRC pruned before it kept\n                             them, from the file the lake publishes\n  recover-prompts [options]  add user messages HRC never recorded to its history\n  help [command]             display help for command\n",
         "stderr": ""
       },
       "contractSource": "surface.json and native grammar contract (T-13010/T-13058); not native output capture"
@@ -1823,6 +1823,42 @@
       "stderr": ""
     },
     {
+      "case": "help:admin load-turns:agent",
+      "argv": [
+        "--agent",
+        "admin",
+        "load-turns",
+        "--help"
+      ],
+      "exit": 0,
+      "stdout": "Usage: hrc admin load-turns [options]\n\nbring back turns HRC pruned before it kept them, from the JSONL file the lake\npublishes for this node; a second run adds nothing; previews unless --yes\n\nOptions:\n  --file <path>  one transcript_turns row per line, by column name; turn_rowid\n                 and lane_ref are null when unknown\n  --yes          write the turns\n  --json         output the counts and every refused record as JSON\n  -h, --help     display help for command\n",
+      "stderr": "",
+      "nativeContract": {
+        "exit": 0,
+        "stdout": "Usage: hrc admin load-turns [options]\n\nbring back turns HRC pruned before it kept them, from the JSONL file the lake\npublishes for this node; a second run adds nothing; previews unless --yes\n\nOptions:\n  --file <path>  one transcript_turns row per line, by column name; turn_rowid\n                 and lane_ref are null when unknown\n  --yes          write the turns\n  --json         output the counts and every refused record as JSON\n  -h, --help     display help for command\n",
+        "stderr": ""
+      },
+      "contractSource": "surface.json and native grammar contract (T-13010/T-13058); not native output capture"
+    },
+    {
+      "case": "help:admin load-turns:human",
+      "argv": [
+        "--human",
+        "admin",
+        "load-turns",
+        "--help"
+      ],
+      "exit": 0,
+      "stdout": "Usage: hrc admin load-turns [options]\n\nbring back turns HRC pruned before it kept them, from the JSONL file the lake\npublishes for this node; a second run adds nothing; previews unless --yes\n\nOptions:\n  --file <path>  one transcript_turns row per line, by column name; turn_rowid\n                 and lane_ref are null when unknown\n  --yes          write the turns\n  --json         output the counts and every refused record as JSON\n  -h, --help     display help for command\n",
+      "stderr": "",
+      "nativeContract": {
+        "exit": 0,
+        "stdout": "Usage: hrc admin load-turns [options]\n\nbring back turns HRC pruned before it kept them, from the JSONL file the lake\npublishes for this node; a second run adds nothing; previews unless --yes\n\nOptions:\n  --file <path>  one transcript_turns row per line, by column name; turn_rowid\n                 and lane_ref are null when unknown\n  --yes          write the turns\n  --json         output the counts and every refused record as JSON\n  -h, --help     display help for command\n",
+        "stderr": ""
+      },
+      "contractSource": "surface.json and native grammar contract (T-13010/T-13058); not native output capture"
+    },
+    {
       "case": "help:admin recover-prompts:agent",
       "argv": [
         "--agent",
@@ -2199,7 +2235,7 @@
       "stderr": "",
       "nativeContract": {
         "exit": 0,
-        "stdout": "Usage: hrc runtime [options] [command]\n\nlist, inspect, and control runtimes\n\nOptions:\n  -h, --help                        display help for command\n\nCommands:\n  list [options]                    list runtimes (use `hrc show <scope>` or\n                                    `runtime inspect <id>` for one target)\n  inspect [options] <runtimeId>     inspect nested HRC and broker authority\n                                    views for a runtime\n  status [options] <target>         show runtime lifecycle and broker capture\n                                    status\n  diagnostics [options] [selector]  list first_turn_missing trips, or print one\n                                    trip and its diagnostic bundle (read-only)\n  capture [options] <runtimeId>     capture live runtime output\n  interrupt [options] <runtimeId>   interrupt a runtime\n  terminate [options] <runtimeId>   terminate a runtime\n  sweep [options]                   liveness-gate aged ready,busy runtimes;\n                                    stale abandoned rows, then use runtime prune\n  prune [options]                   prune orphaned stale runtime store records\n                                    (deletes rows; distinct from sweep)\n  prune-window [options]            mark-gated prune of runtimes past the window\n  help [command]                    display help for command\n",
+        "stdout": "Usage: hrc runtime [options] [command]\n\nlist, inspect, and control runtimes\n\nOptions:\n  -h, --help                        display help for command\n\nCommands:\n  list [options]                    list runtimes (use `hrc show <scope>` or\n                                    `runtime inspect <id>` for one target)\n  inspect [options] <runtimeId>     inspect nested HRC and broker authority\n                                    views for a runtime\n  status [options] <target>         show runtime lifecycle and broker capture\n                                    status\n  diagnostics [options] [selector]  list first_turn_missing trips, or print one\n                                    trip and its diagnostic bundle (read-only)\n  capture [options] <runtimeId>     capture live runtime output\n  interrupt [options] <runtimeId>   interrupt a runtime\n  terminate [options] <runtimeId>   terminate a runtime\n  sweep [options]                   liveness-gate aged ready,busy runtimes;\n                                    stale abandoned rows (deletes nothing)\n  prune [options]                   release a runtime's held evidence (deletes\n                                    nothing)\n  prune-window [options]            mark-gated prune of runtimes past the window\n  help [command]                    display help for command\n",
         "stderr": ""
       },
       "contractSource": "surface.json and native grammar contract (T-13010/T-13058); not native output capture"
@@ -2216,7 +2252,7 @@
       "stderr": "",
       "nativeContract": {
         "exit": 0,
-        "stdout": "Usage: hrc runtime [options] [command]\n\nlist, inspect, and control runtimes\n\nOptions:\n  -h, --help                        display help for command\n\nCommands:\n  list [options]                    list runtimes (use `hrc show <scope>` or\n                                    `runtime inspect <id>` for one target)\n  inspect [options] <runtimeId>     inspect nested HRC and broker authority\n                                    views for a runtime\n  status [options] <target>         show runtime lifecycle and broker capture\n                                    status\n  diagnostics [options] [selector]  list first_turn_missing trips, or print one\n                                    trip and its diagnostic bundle (read-only)\n  capture [options] <runtimeId>     capture live runtime output\n  interrupt [options] <runtimeId>   interrupt a runtime\n  terminate [options] <runtimeId>   terminate a runtime\n  sweep [options]                   liveness-gate aged ready,busy runtimes;\n                                    stale abandoned rows, then use runtime prune\n  prune [options]                   prune orphaned stale runtime store records\n                                    (deletes rows; distinct from sweep)\n  prune-window [options]            mark-gated prune of runtimes past the window\n  help [command]                    display help for command\n",
+        "stdout": "Usage: hrc runtime [options] [command]\n\nlist, inspect, and control runtimes\n\nOptions:\n  -h, --help                        display help for command\n\nCommands:\n  list [options]                    list runtimes (use `hrc show <scope>` or\n                                    `runtime inspect <id>` for one target)\n  inspect [options] <runtimeId>     inspect nested HRC and broker authority\n                                    views for a runtime\n  status [options] <target>         show runtime lifecycle and broker capture\n                                    status\n  diagnostics [options] [selector]  list first_turn_missing trips, or print one\n                                    trip and its diagnostic bundle (read-only)\n  capture [options] <runtimeId>     capture live runtime output\n  interrupt [options] <runtimeId>   interrupt a runtime\n  terminate [options] <runtimeId>   terminate a runtime\n  sweep [options]                   liveness-gate aged ready,busy runtimes;\n                                    stale abandoned rows (deletes nothing)\n  prune [options]                   release a runtime's held evidence (deletes\n                                    nothing)\n  prune-window [options]            mark-gated prune of runtimes past the window\n  help [command]                    display help for command\n",
         "stderr": ""
       },
       "contractSource": "surface.json and native grammar contract (T-13010/T-13058); not native output capture"
@@ -2452,7 +2488,7 @@
       "stderr": "",
       "nativeContract": {
         "exit": 0,
-        "stdout": "Usage: hrc runtime sweep [options]\n\nliveness-gate aged ready,busy runtimes; stale abandoned rows, then use runtime\nprune\n\nOptions:\n  --transport <transport>  filter by transport (tmux|headless|sdk|hrcpty)\n  --status <status>        filter by status\n  --scope <scope>          filter by scope\n  --older-than <duration>  filter by age\n  --dry-run                preview without mutating\n  --yes                    confirm mutation\n  --json                   output as JSON\n  --drop-continuation      drop continuation on sweep\n  -h, --help               display help for command\n",
+        "stdout": "Usage: hrc runtime sweep [options]\n\nliveness-gate aged ready,busy runtimes; stale abandoned rows (deletes\nnothing; `runtime prune-window` deletes)\n\nOptions:\n  --transport <transport>  filter by transport (tmux|headless|sdk|hrcpty)\n  --status <status>        filter by status\n  --scope <scope>          filter by scope\n  --older-than <duration>  filter by age\n  --dry-run                preview without mutating\n  --yes                    confirm mutation\n  --json                   output as JSON\n  --drop-continuation      drop continuation on sweep\n  -h, --help               display help for command\n",
         "stderr": ""
       }
     },
@@ -2469,7 +2505,7 @@
       "stderr": "",
       "nativeContract": {
         "exit": 0,
-        "stdout": "Usage: hrc runtime sweep [options]\n\nliveness-gate aged ready,busy runtimes; stale abandoned rows, then use runtime\nprune\n\nOptions:\n  --transport <transport>  filter by transport (tmux|headless|sdk|hrcpty)\n  --status <status>        filter by status\n  --scope <scope>          filter by scope\n  --older-than <duration>  filter by age\n  --dry-run                preview without mutating\n  --yes                    confirm mutation\n  --json                   output as JSON\n  --drop-continuation      drop continuation on sweep\n  -h, --help               display help for command\n",
+        "stdout": "Usage: hrc runtime sweep [options]\n\nliveness-gate aged ready,busy runtimes; stale abandoned rows (deletes\nnothing; `runtime prune-window` deletes)\n\nOptions:\n  --transport <transport>  filter by transport (tmux|headless|sdk|hrcpty)\n  --status <status>        filter by status\n  --scope <scope>          filter by scope\n  --older-than <duration>  filter by age\n  --dry-run                preview without mutating\n  --yes                    confirm mutation\n  --json                   output as JSON\n  --drop-continuation      drop continuation on sweep\n  -h, --help               display help for command\n",
         "stderr": ""
       }
     },
@@ -2486,7 +2522,7 @@
       "stderr": "",
       "nativeContract": {
         "exit": 0,
-        "stdout": "Usage: hrc runtime prune [options]\n\nprune orphaned stale runtime store records (deletes rows; distinct from sweep)\n\nOptions:\n  --transport <transport>      filter by transport (tmux|headless|sdk|hrcpty)\n  --status <status>            filter by status (default: stale)\n  --scope <scope>              filter by scope\n  --older-than <duration>      filter by age (default: 24h)\n  --runtime-id <id>            exact runtime (required with\n                               --dispose-retained-evidence)\n  --dispose-retained-evidence  explicitly dispose a held runtime's retained\n                               evidence, then prune it\n  --reason <text>              operator reason recorded with the disposition\n  --dry-run                    preview without deleting\n  --yes                        confirm deletion\n  --json                       output as JSON\n  -h, --help                   display help for command\n",
+        "stdout": "Usage: hrc runtime prune [options]\n\nrelease a runtime's held evidence by recording an operator's disposition;\ndeletes nothing (runtimes are deleted by `runtime prune-window`)\n\nOptions:\n  --dispose-retained-evidence  record the disposition (required)\n  --runtime-id <id>            exact runtime (required)\n  --reason <text>              operator reason recorded with the disposition\n                               (required)\n  --dry-run                    preview without recording (default)\n  --yes                        record the disposition\n  --json                       output as JSON\n  -h, --help                   display help for command\n",
         "stderr": ""
       }
     },
@@ -2503,7 +2539,7 @@
       "stderr": "",
       "nativeContract": {
         "exit": 0,
-        "stdout": "Usage: hrc runtime prune [options]\n\nprune orphaned stale runtime store records (deletes rows; distinct from sweep)\n\nOptions:\n  --transport <transport>      filter by transport (tmux|headless|sdk|hrcpty)\n  --status <status>            filter by status (default: stale)\n  --scope <scope>              filter by scope\n  --older-than <duration>      filter by age (default: 24h)\n  --runtime-id <id>            exact runtime (required with\n                               --dispose-retained-evidence)\n  --dispose-retained-evidence  explicitly dispose a held runtime's retained\n                               evidence, then prune it\n  --reason <text>              operator reason recorded with the disposition\n  --dry-run                    preview without deleting\n  --yes                        confirm deletion\n  --json                       output as JSON\n  -h, --help                   display help for command\n",
+        "stdout": "Usage: hrc runtime prune [options]\n\nrelease a runtime's held evidence by recording an operator's disposition;\ndeletes nothing (runtimes are deleted by `runtime prune-window`)\n\nOptions:\n  --dispose-retained-evidence  record the disposition (required)\n  --runtime-id <id>            exact runtime (required)\n  --reason <text>              operator reason recorded with the disposition\n                               (required)\n  --dry-run                    preview without recording (default)\n  --yes                        record the disposition\n  --json                       output as JSON\n  -h, --help                   display help for command\n",
         "stderr": ""
       }
     },
@@ -3197,7 +3233,7 @@
       "nativeContract": {
         "exit": 0,
         "stdout": "",
-        "stderr": "Usage: hrc runtime [options] [command]\n\nlist, inspect, and control runtimes\n\nOptions:\n  -h, --help                        display help for command\n\nCommands:\n  list [options]                    list runtimes (use `hrc show <scope>` or\n                                    `runtime inspect <id>` for one target)\n  inspect [options] <runtimeId>     inspect nested HRC and broker authority\n                                    views for a runtime\n  status [options] <target>         show runtime lifecycle and broker capture\n                                    status\n  diagnostics [options] [selector]  list first_turn_missing trips, or print one\n                                    trip and its diagnostic bundle (read-only)\n  capture [options] <runtimeId>     capture live runtime output\n  interrupt [options] <runtimeId>   interrupt a runtime\n  terminate [options] <runtimeId>   terminate a runtime\n  sweep [options]                   liveness-gate aged ready,busy runtimes;\n                                    stale abandoned rows, then use runtime prune\n  prune [options]                   prune orphaned stale runtime store records\n                                    (deletes rows; distinct from sweep)\n  prune-window [options]            mark-gated prune of runtimes past the window\n  help [command]                    display help for command\n"
+        "stderr": "Usage: hrc runtime [options] [command]\n\nlist, inspect, and control runtimes\n\nOptions:\n  -h, --help                        display help for command\n\nCommands:\n  list [options]                    list runtimes (use `hrc show <scope>` or\n                                    `runtime inspect <id>` for one target)\n  inspect [options] <runtimeId>     inspect nested HRC and broker authority\n                                    views for a runtime\n  status [options] <target>         show runtime lifecycle and broker capture\n                                    status\n  diagnostics [options] [selector]  list first_turn_missing trips, or print one\n                                    trip and its diagnostic bundle (read-only)\n  capture [options] <runtimeId>     capture live runtime output\n  interrupt [options] <runtimeId>   interrupt a runtime\n  terminate [options] <runtimeId>   terminate a runtime\n  sweep [options]                   liveness-gate aged ready,busy runtimes;\n                                    stale abandoned rows (deletes nothing)\n  prune [options]                   release a runtime's held evidence (deletes\n                                    nothing)\n  prune-window [options]            mark-gated prune of runtimes past the window\n  help [command]                    display help for command\n"
       },
       "contractSource": "surface.json and native grammar contract (T-13010/T-13058); not native output capture"
     },

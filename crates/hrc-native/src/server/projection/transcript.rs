@@ -186,7 +186,9 @@ fn process_invocation(
     Ok(())
 }
 
-/// reindexInvocation: rebuild every segment of one invocation from its terminals.
+/// reindexInvocation: rebuild every segment of one invocation from its
+/// terminals, in place, then drop the turns that no longer exist. Without
+/// events the stored turns are the only copy, so nothing is touched (T-16753).
 fn reindex(
     server: &Server,
     conn: &Connection,
@@ -194,12 +196,22 @@ fn reindex(
     runtime: &str,
     reason: &str,
 ) -> Result<i64> {
-    index::delete_invocation(conn, invocation)?;
-    let mut previous = 0;
-    for seq in index::terminal_seqs(conn, invocation)? {
-        emit_segment(conn, invocation, previous, seq)?;
-        previous = seq;
+    if !index::has_events(conn, invocation)? {
+        stderr_json(
+            "warn",
+            "transcript",
+            "transcript.index.reindex_without_events",
+            json!({"invocationId":invocation,"runtimeId":runtime,"reason":reason}),
+        );
+        return Ok(index::mark(conn, invocation)?.unwrap_or(0));
     }
+    let endings = index::terminal_seqs(conn, invocation)?;
+    let mut previous = 0;
+    for seq in &endings {
+        emit_segment(conn, invocation, previous, *seq)?;
+        previous = *seq;
+    }
+    index::delete_other_endings(conn, invocation, &endings)?;
     index::set_mark(conn, invocation, runtime, previous, &timestamp())?;
     server.transcript.reindexed.fetch_add(1, Ordering::SeqCst);
     stderr_json(
@@ -220,10 +232,13 @@ pub(super) fn emit_segment(conn: &Connection, invocation: &str, lo: i64, hi: i64
     let Some(mut turn) = document(&events, recovered) else {
         return Ok(());
     };
-    if let Some((scope, generation, identity)) = index::runtime_facets(conn, &turn.runtime_id)? {
+    if let Some((scope, lane, generation, identity)) =
+        index::runtime_facets(conn, &turn.runtime_id)?
+    {
         if !scope.is_empty() {
             turn.scope_ref = Some(scope);
         }
+        turn.lane_ref = Some(lane);
         if let Some(identity) = identity {
             let field = |key: &str| identity[key].as_str().map(str::to_owned);
             turn.agent = field("agentId");
@@ -500,7 +515,7 @@ pub fn search(server: &Server, body: &[u8]) -> Result<Response, ApiError> {
         };
         index::search(&db.sqlite, &matched, &filters, limit, cap)
     };
-    let hits = match found {
+    let mut hits = match found {
         Ok(hits) => hits,
         Err(error) => {
             let message = match &error {
@@ -511,6 +526,9 @@ pub fn search(server: &Server, body: &[u8]) -> Result<Response, ApiError> {
                 .map_or_else(|| ApiError::from(anyhow::Error::from(error)), bad));
         }
     };
+    for hit in hits.iter_mut().filter(|hit| hit["eventsGone"] == true) {
+        hit["nodeId"] = server.federation.node_id().into();
+    }
     let hits = if within {
         hits
     } else {

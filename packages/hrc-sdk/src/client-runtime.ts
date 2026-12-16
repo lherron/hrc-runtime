@@ -729,7 +729,7 @@ export class HrcClientRuntimeMethods extends HrcClientTransport {
     return this.postJson<SweepRuntimesResponse>('/v1/runtimes/sweep', request)
   }
 
-  async pruneRuntimes(request: PruneRuntimesRequest = {}): Promise<PruneRuntimesResponse> {
+  async pruneRuntimes(request: PruneRuntimesRequest): Promise<PruneRuntimesResponse> {
     return this.postJson<PruneRuntimesResponse>('/v1/runtimes/prune', request)
   }
 

@@ -107,6 +107,11 @@ pub const FORWARD: &[Forward] = &[
         rebuild: false,
         apply: forward::m0146_session_index_ignores_annotation_deletes,
     },
+    Forward {
+        id: "0147_transcript_turn_identity",
+        rebuild: false,
+        apply: forward::m0147_transcript_turn_identity,
+    },
 ];
 
 /// Who moved the store, recorded in the `store.migrated` row of an upgrade.

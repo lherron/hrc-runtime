@@ -100,8 +100,6 @@ fn state_root() -> Result<String> {
     ))
 }
 
-use hrc_common::js::read_text;
-
 fn stdout_is_tty() -> bool {
     std::io::IsTerminal::is_terminal(&std::io::stdout())
 }

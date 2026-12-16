@@ -326,8 +326,10 @@ def direct_orphan_ids(db):
     for table in CASCADE:
         if table in ('runtimes', 'runtime_artifacts', 'broker_projection_dispositions'):
             continue
+        # A kept turn (T-16753) outlives its runtime and makes no orphan.
+        prunable = 'length(user_text)+length(final_text)>=65536' if table == 'transcript_turns' else 'TRUE'
         result.update(r[0] for r in db.execute(f"""
-            SELECT DISTINCT runtime_id FROM {table} WHERE runtime_id IS NOT NULL
+            SELECT DISTINCT runtime_id FROM {table} WHERE runtime_id IS NOT NULL AND {prunable}
             EXCEPT SELECT runtime_id FROM runtimes
         """))
     return result

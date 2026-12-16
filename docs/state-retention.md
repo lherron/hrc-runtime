@@ -92,8 +92,9 @@ anchors: one `hrc_events` row and one `broker_invocation_events` row, each a
 primary key and its creation timestamp as stored. HRC trusts nothing else about
 the lake and never checks the mark's age; an old mark only deletes less.
 
-**What is deleted.** A runtime, with the full cascade of
-`prune_runtime_manifest` (fifteen tables, `runtimes` last), when all hold:
+**What is deleted.** A runtime, with its full cascade (`CASCADE` in
+`crates/hrc-store/src/maintenance.rs`, `runtimes` last) except its kept turns
+(below), when all hold:
 
 1. the mark's incarnation equals `hrc_event_ledger_metadata`'s, and both anchor
    rows exist at their keys with exactly the mark's creation timestamps
@@ -110,10 +111,30 @@ the lake and never checks the mark's age; an old mark only deletes less.
 With no file, an unreadable one, an unknown `version`, a missing anchor, a
 different incarnation or a mismatched anchor row, nothing is deleted.
 
+**Kept turns** (Lance ruling, 2026-12-16; hrc-analytics `docs/prune-contract.md`
+section 12). A `transcript_turns` row whose prompt and final reply together are
+under 65,536 characters is never deleted, so what was said stays searchable
+after its events are gone. Only longer turns go with their runtime
+(`PRUNABLE_TURN` in `crates/hrc-store/src/transcript_index.rs`). Such a row is
+HRC's only copy:
+
+- It is never rebuilt, reindexed or emptied. A reindex updates turns in place
+  and does nothing for an invocation without events.
+- A turn is known by its invocation and the sequence of the event that ended
+  it, and its `turn_rowid` is its own for good. The lake uses that id as a key.
+- A search hit on one carries `eventsGone: true` and `nodeId`. The full
+  transcript is in the lake, under that node and invocation.
+- `GET /v1/transcript-turns?scopeRef&laneRef&from&to&limit&cursor` reads one
+  seat and lane's kept turns whose events are gone, oldest first. `from` is
+  inclusive and `to` is not. A turn whose events HRC still has is not in it.
+- `hrc admin load-turns --file <jsonl>` brings back turns pruned before this
+  rule existed, from a file the lake publishes. It previews without `--yes`,
+  and a second run adds nothing.
+
 **Schedule and write discipline.** 04:00 node-local, hard stop by 04:25 (the
 lake's reconcile starts at 04:30), resuming the next night. Candidates are read
 in pages by runtime id; eligible runtimes are deleted in batches of one
-transaction each (all fifteen tables or none). The first batch is one runtime;
+transaction each (the whole cascade or none). The first batch is one runtime;
 each later one is sized from the last batch's cost per runtime to hold the
 store about 250 ms, at most 16 runtimes, with a pause between batches. One
 runtime is the floor, so a runtime with a very large ledger holds longer;
@@ -122,7 +143,8 @@ runtime is the floor, so a runtime with a very large ledger holds longer;
 **Report.** Every run, scheduled or by hand, logs one `prune.report` line
 (component `maintenance`): `trigger`, `dryRun`, `window`, the `mark` it read
 (`reconciledAt`, `incarnation`, anchor keys) or `detail` saying why none,
-`eligible`, `deleted`, `remaining`, `skipped` by reason, `rowsDeleted` per table
+`eligible`, `deleted`, `turnsKept` (turns of the deleted runtimes that stay),
+`remaining`, `skipped` by reason, `rowsDeleted` per table
 (`wouldDelete` on a dry run), `batches`, `maxWriteHoldMs`, `elapsedMs` and
 `stopReason`: `complete`, `deadline`, `no_window`, `window_invalid`, `no_mark`,
 `mark_unreadable`, `mark_version_unknown`, `incarnation_mismatch`,
@@ -205,7 +227,7 @@ and the row's `seq <= last_projected_seq`. The terminal projection sets
 unknown or invalid timestamp and every nonterminal state fail closed. Rows
 without an owning invocation are eligible immediately. Ledger-inclusive runtime
 prune deletes dispositions before deleting their invocation, in one transaction;
-ordinary runtime prune retains both.
+the runtime prune retains both.
 
 The durable per-invocation contiguous cursor survives compaction. An old replay
 below it falls through the mapper's existing skip branch without duplicating
@@ -366,24 +388,19 @@ The command split from T-06500 is intentional:
   explicitly skips `busy`/owned/live/ambiguous rows, and never deletes.
 - Manual `runtime sweep` uses the same liveness gate and resolved default age
   boundary; its filters remain available for operator-directed aging.
-- `runtime prune` reaps rows, defaults to `stale`, and is gated per T-05441.
 - `runtime prune-window` (and its nightly task) deletes terminal runtimes past
-  the window with their ledgers, only behind the lake's prune mark (above).
-- The T-07598 one-off mneme burst cleanup is an explicit exception: `hrc admin
-  runtime prune --runtime-ids-file <file> --include-ledgers --yes` deletes the
-  selected runtimes' keep-forever ledgers only after an all-or-nothing orphan
-  gate and exact three-scope allow-list check. It is not a standing retention
-  policy or timer.
-
-`runtime prune` is the only stale-row-reaping surface outside the mark-gated
-prune.
+  the window with their ledgers, only behind the lake's prune mark (above). It
+  is the only way to delete a runtime, its runs and invocations, its events or
+  its turns (Lance, 2026-12-16: nothing is deleted before it is stored).
+- `runtime prune --dispose-retained-evidence --runtime-id <id> --reason <text>`
+  records an operator's disposition of held evidence and deletes nothing. The
+  mark-gated prune takes the runtime later, like any other.
 
 ## Registry-row retention
 
 Terminated `runtimes` rows were keep-forever history under Lance's 2026-07-18
 ruling (T-06531 comment C-10793). Since 2026-11-09 the mark-gated prune deletes
-them with their cascade once they are past the window and the lake holds them;
-the fenced T-07598 manifest cleanup is the other named exception.
+them with their cascade once they are past the window and the lake holds them.
 
 Federation node-local retirement fences are also keep-forever authority. They
 have no TTL: the ordered retirement operation deletes the shared active binding

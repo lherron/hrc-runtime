@@ -179,6 +179,16 @@
     {
       "listener": "main",
       "method": "GET",
+      "route": "/v1/transcript-turns"
+    },
+    {
+      "listener": "main",
+      "method": "POST",
+      "route": "/v1/transcript-turns"
+    },
+    {
+      "listener": "main",
+      "method": "GET",
       "route": "/v1/events/latest-by-session"
     },
     {

@@ -115,8 +115,13 @@ fn render(result: &Value) -> String {
             } else {
                 s(hit, "terminalStatus")
             };
+            let gone = if hit["eventsGone"] == true {
+                "  [transcript in the lake]"
+            } else {
+                ""
+            };
             lines.push(format!(
-                "seq {}..{}  {}  [{label}]  {}",
+                "seq {}..{}  {}  [{label}]  {}{gone}",
                 hit["seqFrom"],
                 hit["seqTo"],
                 stamp(hit).chars().skip(11).collect::<String>(),
@@ -188,10 +193,21 @@ fn render(result: &Value) -> String {
                 best["seqTo"]
             ));
             lines.push(format!("    {}", js::one_line(s(best, "snippet"))));
-            lines.push(format!(
-                "    hrc monitor transcript {id} --seq {}..{}",
-                best["seqFrom"], best["seqTo"]
-            ));
+            // A kept turn outlives its events: HRC has no transcript to open.
+            lines.push(if best["eventsGone"] == true {
+                format!(
+                    "    transcript in the lake: node {} invocation {} seq {}..{}",
+                    s(best, "nodeId"),
+                    s(best, "invocationId"),
+                    best["seqFrom"],
+                    best["seqTo"]
+                )
+            } else {
+                format!(
+                    "    hrc monitor transcript {id} --seq {}..{}",
+                    best["seqFrom"], best["seqTo"]
+                )
+            });
         }
     }
     lines.push(format!(

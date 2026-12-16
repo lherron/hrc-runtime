@@ -289,9 +289,9 @@ def compare(results):
             want = {'invocationId': key[0], 'runtimeId': rt, 'seqFrom': key[1], 'seqTo': to, 'startedAt': times[key], 'completedAt': times[(key[0], to)],
                     'terminalStatus': status, 'messageCount': count, 'truncated': cut, 'userText': user, 'finalText': final, 'midText': mid}
             if facets[1]:
-                want.update(agent='tabularasa', project='n1-t11818', task=task, scopeRef=scope)
+                want.update(agent='tabularasa', project='n1-t11818', task=task, scopeRef=scope, laneRef='main')
             elif rt == 'rt-c':
-                want['scopeRef'] = 'agent:outsider:project:n1-elsewhere'
+                want.update(scopeRef='agent:outsider:project:n1-elsewhere', laneRef='main')
             if facets[0] is not None:
                 want['generation'] = facets[0]
             # The scope's distinct generations among indexed turns: rt-a and rt-b give two.

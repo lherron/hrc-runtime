@@ -150,185 +150,51 @@ pub(super) fn sweep(args: &Parsed<'_>) -> Result<()> {
     Ok(())
 }
 
+/// `runtime prune --dispose-retained-evidence`: record an operator's
+/// disposition of one runtime's held evidence. It deletes nothing (T-16753).
 pub(super) fn prune(args: &Parsed<'_>) -> Result<()> {
-    let argv = legacy_argv(
-        &[],
-        args,
-        &[
-            "transport",
-            "status",
-            "scope",
-            "older-than",
-            "runtime-id",
-            "reason",
-        ],
-        &["dry-run", "yes", "json", "dispose-retained-evidence"],
-    );
-    let gate = mutation_gate(&argv, "runtime prune")?;
-    if !gate.yes && !gate.dry_run_flag {
+    if !args.flag("dispose-retained-evidence") {
         return Err(Error::usage(
-            "runtime prune requires --yes to delete records (use --dry-run to preview)",
+            "runtime prune only records --dispose-retained-evidence; runtimes are deleted by `hrc runtime prune-window`",
         ));
     }
-    let dispose = has_flag(&argv, "--dispose-retained-evidence");
-    let reason = parse_flag(&argv, "--reason")?;
-    let exact = parse_flag(&argv, "--runtime-id")?;
-    if dispose {
-        if reason
-            .as_deref()
-            .is_none_or(|r| crate::js::trim(r).is_empty())
-        {
-            return Err(Error::usage(
-                "--dispose-retained-evidence requires --reason <text>",
-            ));
-        }
-        if exact.as_deref().is_none_or(str::is_empty) {
-            return Err(Error::usage(
-                "--dispose-retained-evidence requires --runtime-id <id>",
-            ));
-        }
-    } else if reason.is_some() || exact.is_some() {
-        return Err(Error::usage(
-            "--reason and --runtime-id are only valid with --dispose-retained-evidence",
-        ));
-    }
-    let ids_file = parse_flag(&argv, "--runtime-ids-file")?;
-    let include_ledgers = has_flag(&argv, "--include-ledgers");
-    if ids_file.is_some() != include_ledgers {
-        return Err(Error::usage(
-            "--runtime-ids-file and --include-ledgers must be supplied together",
-        ));
-    }
-    let ids_file = ids_file.filter(|f| !f.is_empty());
-    let mut runtime_ids: Option<Vec<String>> = None;
-    if let Some(file) = &ids_file {
-        if !gate.yes {
-            return Err(Error::usage(
-                "ledger-inclusive manifest prune requires --yes, including with --dry-run",
-            ));
-        }
-        let raw = super::read_text(file).map_err(|(_, message)| {
-            Error::usage(format!(
-                "failed to read --runtime-ids-file {file}: {message}"
-            ))
-        })?;
-        let ids: Vec<String> = raw
-            .split('\n')
-            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+    let given = |name: &str| {
+        args.value(name)
             .map(crate::js::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned)
-            .collect();
-        if ids.is_empty() {
-            return Err(Error::usage(
-                "--runtime-ids-file must contain at least one runtime ID",
-            ));
-        }
-        let unique: std::collections::HashSet<&String> = ids.iter().collect();
-        if unique.len() != ids.len() {
-            return Err(Error::usage(
-                "--runtime-ids-file must not contain duplicate runtime IDs",
-            ));
-        }
-        runtime_ids = Some(ids);
-    }
-    let transport = parse_transport(&argv)?;
-    let status = parse_flag(&argv, "--status")?;
-    let scope = parse_flag(&argv, "--scope")?;
-    let mut request = Map::new();
-    if dispose {
-        request.insert("runtimeIds".into(), json!([exact]));
-        request.insert("disposeRetainedEvidence".into(), true.into());
-        request.insert("reason".into(), reason.into());
-    } else if let Some(ids) = runtime_ids {
-        request.insert("runtimeIds".into(), json!(ids));
-        request.insert("includeLedgers".into(), true.into());
-    } else {
-        if let Some(t) = transport.filter(|t| !t.is_empty()) {
-            request.insert("transport".into(), t.into());
-        }
-        request.insert(
-            "olderThan".into(),
-            parse_flag(&argv, "--older-than")?
-                .unwrap_or_else(|| "24h".into())
-                .into(),
-        );
-        if let Some(s) = status.filter(|s| !s.is_empty()) {
-            request.insert("status".into(), split_csv(&s));
-        }
-        if let Some(s) = scope.filter(|s| !s.is_empty()) {
-            request.insert("scope".into(), s.into());
-        }
-    }
-    request.insert("dryRun".into(), gate.dry_run.into());
-    if gate.yes {
-        request.insert("yes".into(), true.into());
-    }
+            .filter(|v| !v.is_empty())
+    };
+    let reason = given("reason")
+        .ok_or_else(|| Error::usage("--dispose-retained-evidence requires --reason <text>"))?;
+    let id = given("runtime-id")
+        .ok_or_else(|| Error::usage("--dispose-retained-evidence requires --runtime-id <id>"))?;
+    let dry_run = args.flag("dry-run") || !args.flag("yes");
     let result = Daemon::connect()?.post_bounded(
         "/v1/runtimes/prune",
-        Value::Object(request),
+        json!({"runtimeIds":[id],"disposeRetainedEvidence":true,"reason":reason,"dryRun":dry_run,"yes":!dry_run}),
         MAINTENANCE_TIMEOUT,
     )?;
-    let counts = result.get("deleteCounts").filter(|c| truthy(Some(c)));
-    if gate.json {
-        let mut out = ndjson_rows(&result);
-        if let Some(counts) = counts {
-            out.push_str(&js_json(&json!({"type":"delete_counts","counts":counts})));
-            out.push('\n');
-        }
-        crate::cli_print!("{out}{}\n", summary_line(&result));
+    if args.flag("json") {
+        crate::cli_print!("{}{}\n", ndjson_rows(&result), summary_line(&result));
         return Ok(());
     }
-    let mut out = format!(
-        "runtime prune{}\n",
-        if gate.dry_run { " (dry-run)" } else { "" }
-    );
-    if let Some(file) = &ids_file {
-        out.push_str(&format!("  manifest {file}\n"));
-        if let Some(counts) = counts {
-            out.push_str(&format!(
-                "{} by table\n",
-                if gate.dry_run {
-                    "would-delete"
-                } else {
-                    "deleted"
-                }
-            ));
-            if let Some(map) = counts.as_object() {
-                for table in js_keys(map) {
-                    out.push_str(&format!(
-                        "  {} {}\n",
-                        pad_end(table, 28),
-                        crate::js::display(&map[table])
-                    ));
-                }
-            }
-        }
-    } else {
-        for row in result["results"].as_array().into_iter().flatten() {
-            // `row.errorMessage ?? row.reason`, then a truthiness test.
-            let detail = match row.get("errorMessage") {
-                None | Some(Value::Null) => row.get("reason"),
-                some => some,
-            };
-            let suffix = if truthy(detail) {
-                format!(" {}", crate::js::display(detail.unwrap()))
-            } else {
-                String::new()
-            };
-            out.push_str(&format!(
-                "  {} {} {}{suffix}\n",
-                pad_end(&member(row, "status"), 8),
-                member(row, "runtimeId"),
-                member(row, "transport"),
-            ));
-        }
+    let mut out = format!("runtime prune{}\n", if dry_run { " (dry-run)" } else { "" });
+    for row in result["results"].as_array().into_iter().flatten() {
+        let detail = row["errorMessage"]
+            .as_str()
+            .or(row["reason"].as_str())
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "  {} {} {} {detail}\n",
+            pad_end(&member(row, "status"), 8),
+            member(row, "runtimeId"),
+            member(row, "transport"),
+        ));
     }
     let s = &result["summary"];
     out.push_str(&format!(
-        "summary matched={} pruned={} skipped={} errors={}\n",
+        "summary matched={} disposed={} skipped={} errors={}\n",
         member(s, "matched"),
-        member(s, "pruned"),
+        member(s, "disposed"),
         member(s, "skipped"),
         member(s, "errors")
     ));
@@ -385,9 +251,10 @@ pub(super) fn prune_window(args: &Parsed<'_>) -> Result<()> {
         out.push_str(&format!("  detail {}\n", js_json(detail)));
     }
     out.push_str(&format!(
-        "  eligible={} deleted={} remaining={} batches={} maxWriteHoldMs={} elapsedMs={}\n",
+        "  eligible={} deleted={} turnsKept={} remaining={} batches={} maxWriteHoldMs={} elapsedMs={}\n",
         member(&result, "eligible"),
         member(&result, "deleted"),
+        member(&result, "turnsKept"),
         member(&result, "remaining"),
         member(&result, "batches"),
         member(&result, "maxWriteHoldMs"),

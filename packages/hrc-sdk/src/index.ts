@@ -132,7 +132,6 @@ export type {
   WaitMessageRequest,
   WaitMessageResponse,
   SemanticDmRequest,
-  TranscriptIndexRebuildResponse,
   TranscriptIndexStats,
   TranscriptSearchHit,
   TranscriptSearchRequest,

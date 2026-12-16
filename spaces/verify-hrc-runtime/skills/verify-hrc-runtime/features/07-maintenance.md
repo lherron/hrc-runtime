@@ -54,14 +54,14 @@ retention: `broker/ledger_prune.rs`, `broker/ledger_prune/retention.rs` and
   `turnTiming` (features 1, 3, 4); streams log open/close.
   `grep '"event":"http.request"' ~/praesidium/var/logs/hrc-runtime/rusthrc-owner.log | tail`
 - `~/.bun/bin/hrc runtime sweep [--dry-run|--yes] [--older-than D] [--json]`: liveness-gates aged ready/busy runtimes
-  (summary `matched`, `stale`, `terminated`, `skipped`, `errors`). `~/.bun/bin/hrc runtime prune [--dry-run|--yes]
-  [--status S] [--older-than D] [--json]`: deletes orphaned runtime rows (default `stale`, 24h); a dry-run lists
-  each match as `status: pruned, reason: dry_run`; a broker runtime whose evidence is held answers `skipped /
-  offline_evidence_held` (`--dispose-retained-evidence` releases it, not driven). Both accept `--transport hrcpty` and protect an identified hrcpty supervisor: on 2026-12-07 a scratch `prune
-  --dry-run` listed both terminated hrcpty rows as `pruned / dry_run` and skipped both live ones
-  (`offline_evidence_held`). The separate lease aging pass handles
-  broker or harness exits while the supervisor still exists (T-12303). `runtime prune`
-  without `--dry-run` or `--yes` refuses "runtime prune requires --yes to mutate when stdout is not a TTY", rc 2.
+  (summary `matched`, `stale`, `terminated`, `skipped`, `errors`). `--transport hrcpty` protects an identified hrcpty
+  supervisor; the separate lease aging pass handles broker or harness exits while the supervisor still exists (T-12303).
+- `~/.bun/bin/hrc runtime prune --dispose-retained-evidence --runtime-id <id> --reason <text> [--yes] [--json]`: records
+  an operator's disposition of held evidence (`disposed`, `operator_disposed`) and deletes nothing; a runtime with none
+  held is 409 `retained_evidence_not_held`. Without `--dispose-retained-evidence` it is a usage error, and the unmarked
+  HTTP forms are 400 (T-16753).
+- `~/.bun/bin/hrc admin load-turns --file <jsonl> [--yes] [--json]` and `GET /v1/transcript-turns?scopeRef=…`: load and
+  read turns kept past the window. Never `--yes` on live: a loaded turn can't be removed.
 - `~/.bun/bin/hrc runtime prune-window [--window D] [--max-minutes N] [--dry-run|--yes] [--json]` (5a27be45, T-12855): the
   mark-gated prune the nightly job runs (POST `/v1/runtimes/prune` `markGated: true`), which selects every
   unavailable runtime whatever its transport, hrcpty included. Since 66bcf5e0 it also admits terminal participant
@@ -143,7 +143,7 @@ ls ~/praesidium/var/state/hrc/metrics/ | sed -E 's/-[0-9].*//' | sort | uniq -c 
 hv run <task> -- ~/.bun/bin/hrc capture status $T --json
 hv run <task> -- ~/.bun/bin/hrc admin broker-verify candidates agent:tabularasa:project:hrc-runtime:task:hvprobe --json | head -c 700
 hv run <task> -- ~/.bun/bin/hrc runtime sweep --dry-run --json | tail -1
-hv run <task> -- ~/.bun/bin/hrc runtime prune --dry-run --older-than 1s --status terminated --transport hrcpty --json
+hv run <task> -- ~/.bun/bin/hrc runtime prune --yes; echo rc=$?        # usage error naming prune-window
 sqlite3 -readonly /tmp/hv/<task>/state/state.sqlite "select runtime_id, transport, status from runtimes where status='terminated'"   # the control
 ~/.bun/bin/hrc runtime sweep --dry-run --json | tail -1                  # live, read-only
 hv run <task> -- ~/.bun/bin/hrc runtime prune-window --dry-run --json; hv run <task> -- ~/.bun/bin/hrc runtime prune-window --window 1s --dry-run --json   # no_window, no_mark
@@ -188,7 +188,6 @@ names the scratch runtime with `state: open`, `broker-verify candidates` lists e
 T-12303 covers hrcpty maintenance on a native scratch (artifact directory `T-12303`).
 
 Driven 2026-12-14 (T-16515 upkeep) on a native scratch (release-20261214031518169-66792, 2c2a4223) and live read-only (both `admin runs` dry-runs 0 on
-each; live `runtime sweep --dry-run` matched 8, skipped 8; 3 diagnostics trips; the silent-run sparing; hrcpty prune
-selection; `participants release` refusals; `prune-window` at `no_window`/`no_mark`; worktrees audit 70 matched, 61
+each; live `runtime sweep --dry-run` matched 8, skipped 8; 3 diagnostics trips; the silent-run sparing; `participants release` refusals; `prune-window` at `no_window`/`no_mark`; worktrees audit 70 matched, 61
 would prune; the 12-13 night; T-12306 still reproduces):
 evidence `~/praesidium/var/wrkq-artifacts/T-16515/{07-maintenance,evidence/t-16515}`.

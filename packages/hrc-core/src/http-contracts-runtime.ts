@@ -751,46 +751,18 @@ export type SweepRuntimesResponse = {
 }
 
 /**
- * Record-level GC for orphaned runtime STORE ROWS (T-05441). Distinct from
- * `SweepRuntimes`, which liveness-gates lifecycle aging and leaves the row
- * behind. Prune DELETES the row (plus its runtime-scoped satellite rows) for
- * genuinely orphaned records — status is unavailable (stale/dead/terminated),
- * no active run, no live process, no live tmux session.
+ * Record an operator's disposition of one held runtime's retained evidence
+ * (T-08566). It deletes nothing: runtimes go only through the mark-gated prune
+ * (`markGated`, `hrc runtime prune-window`). Refused unless evidence is held.
+ * Nothing is recorded without `yes`, or with `dryRun`.
  */
 export type PruneRuntimesRequest = {
-  transport?: SweepRuntimeTransport | undefined
-  olderThan?: string | undefined
-  status?: string[] | undefined
-  scope?: string | undefined
-  /** Exact runtime manifest used by the one-off ledger-inclusive admin prune. */
-  runtimeIds?: string[] | undefined
-  /** Delete keep-forever ledgers and broker projections in addition to runtime satellites. */
-  includeLedgers?: boolean | undefined
-  /**
-   * T-08566: explicitly dispose the retained evidence of one held runtime
-   * (`runtimeIds` of length 1). Records an `operator_disposed` outcome, then
-   * applies the ordinary prune. Requires `reason` and `yes`; refused unless held.
-   */
-  disposeRetainedEvidence?: boolean | undefined
-  reason?: string | undefined
+  disposeRetainedEvidence: true
+  /** Exactly one runtime. */
+  runtimeIds: string[]
+  reason: string
   dryRun?: boolean | undefined
   yes?: boolean | undefined
-}
-
-export type RuntimePruneDeleteCounts = {
-  broker_projection_dispositions: number
-  broker_invocation_events: number
-  hrc_events: number
-  broker_invocations: number
-  runtime_operations: number
-  runtime_first_turn_watch: number
-  runtime_artifacts: number
-  tool_result_blob_parts: number
-  tool_result_blobs: number
-  runtime_buffers: number
-  surface_bindings: number
-  runs: number
-  runtimes: number
 }
 
 export type PruneRuntimeResult = {
@@ -798,12 +770,8 @@ export type PruneRuntimeResult = {
   runtimeId: string
   hostSessionId: string
   transport: SweepRuntimeTransport
-  /**
-   * Disposition of the record, independent of dry-run. In dry-run, `pruned`
-   * means "would be pruned" (nothing is deleted); `skipped` carries a `reason`
-   * naming the safety guard that spared a live/active record.
-   */
-  status: 'pruned' | 'skipped' | 'error'
+  /** `skipped` carries a `reason`: the guard that refused, or a dry run. */
+  status: 'disposed' | 'skipped' | 'error'
   reason?: string | undefined
   errorCode?: string | undefined
   errorMessage?: string | undefined
@@ -812,7 +780,7 @@ export type PruneRuntimeResult = {
 export type PruneRuntimesSummary = {
   type: 'summary'
   matched: number
-  pruned: number
+  disposed: number
   skipped: number
   errors: number
 }
@@ -821,8 +789,6 @@ export type PruneRuntimesResponse = {
   ok: true
   results: PruneRuntimeResult[]
   summary: PruneRuntimesSummary
-  /** Aggregate rows deleted, or that would be deleted, by table. */
-  deleteCounts?: RuntimePruneDeleteCounts | undefined
 }
 
 export type SweepZombieRunsRequest = {

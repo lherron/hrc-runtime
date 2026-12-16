@@ -426,3 +426,66 @@ CREATE TRIGGER session_index_hrc_event_insert
     )?;
     Ok(())
 }
+
+/// T-16753: a turn is known by the event that ended it and keeps its row id
+/// for good, so the table is keyed on (invocation_id, seq_to) and never hands
+/// an id out twice. Kept turns outlive their runtime, so each carries its
+/// lane. Row ids are copied, which leaves the search index valid as it is.
+pub(super) fn m0147_transcript_turn_identity(db: &Connection) -> anyhow::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE transcript_turns_0147 (
+        turn_rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+        invocation_id TEXT NOT NULL,
+        runtime_id TEXT NOT NULL,
+        agent TEXT,
+        project TEXT,
+        task TEXT,
+        scope_ref TEXT,
+        lane_ref TEXT,
+        generation INTEGER,
+        seq_from INTEGER NOT NULL,
+        seq_to INTEGER NOT NULL,
+        started_at TEXT NOT NULL,
+        completed_at TEXT NOT NULL,
+        terminal_status TEXT NOT NULL
+          CHECK (terminal_status IN ('completed', 'failed', 'interrupted')),
+        message_count INTEGER NOT NULL,
+        truncated INTEGER NOT NULL DEFAULT 0,
+        user_text TEXT NOT NULL,
+        final_text TEXT NOT NULL,
+        mid_text TEXT NOT NULL,
+        UNIQUE (invocation_id, seq_to)
+      );
+INSERT INTO transcript_turns_0147 (turn_rowid,invocation_id,runtime_id,agent,project,task,scope_ref,lane_ref,generation,seq_from,seq_to,started_at,completed_at,terminal_status,message_count,truncated,user_text,final_text,mid_text)
+  SELECT t.turn_rowid,t.invocation_id,t.runtime_id,t.agent,t.project,t.task,t.scope_ref,
+         (SELECT r.lane_ref FROM runtimes r WHERE r.runtime_id = t.runtime_id),
+         t.generation,t.seq_from,t.seq_to,t.started_at,t.completed_at,t.terminal_status,t.message_count,t.truncated,t.user_text,t.final_text,t.mid_text
+  FROM transcript_turns t;
+DROP TABLE transcript_turns;
+ALTER TABLE transcript_turns_0147 RENAME TO transcript_turns;
+CREATE INDEX idx_transcript_turns_runtime_seq
+        ON transcript_turns(runtime_id, seq_from);
+CREATE INDEX idx_transcript_turns_facets
+        ON transcript_turns(project, agent, task, started_at);
+CREATE INDEX idx_transcript_turns_seat_time
+        ON transcript_turns(scope_ref, lane_ref, started_at);
+CREATE INDEX idx_transcript_turns_prunable
+        ON transcript_turns(runtime_id)
+        WHERE length(user_text) + length(final_text) >= 65536;
+CREATE TRIGGER transcript_turns_ai AFTER INSERT ON transcript_turns BEGIN
+        INSERT INTO transcript_turns_fts(rowid, user_text, final_text, mid_text)
+        VALUES (new.turn_rowid, new.user_text, new.final_text, new.mid_text);
+      END;
+CREATE TRIGGER transcript_turns_ad AFTER DELETE ON transcript_turns BEGIN
+        INSERT INTO transcript_turns_fts(transcript_turns_fts, rowid, user_text, final_text, mid_text)
+        VALUES ('delete', old.turn_rowid, old.user_text, old.final_text, old.mid_text);
+      END;
+CREATE TRIGGER transcript_turns_au AFTER UPDATE ON transcript_turns BEGIN
+        INSERT INTO transcript_turns_fts(transcript_turns_fts, rowid, user_text, final_text, mid_text)
+        VALUES ('delete', old.turn_rowid, old.user_text, old.final_text, old.mid_text);
+        INSERT INTO transcript_turns_fts(rowid, user_text, final_text, mid_text)
+        VALUES (new.turn_rowid, new.user_text, new.final_text, new.mid_text);
+      END;",
+    )?;
+    Ok(())
+}

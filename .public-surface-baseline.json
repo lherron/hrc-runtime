@@ -4455,14 +4455,6 @@
     },
     {
       "package": "hrc-core",
-      "symbol": "RuntimePruneDeleteCounts",
-      "kind": "type",
-      "file": "packages/hrc-core/src/http-contracts-runtime.ts",
-      "hash": "hrc-core|RuntimePruneDeleteCounts|type",
-      "count": 1
-    },
-    {
-      "package": "hrc-core",
       "symbol": "RuntimeSeatResponse",
       "kind": "type",
       "file": "packages/hrc-core/src/http-contracts-surfaces.ts",
@@ -6571,14 +6563,6 @@
       "kind": "value",
       "file": "packages/hrc-sdk/src/project-placement.ts",
       "hash": "hrc-sdk|toResolvedPaths|value",
-      "count": 1
-    },
-    {
-      "package": "hrc-sdk",
-      "symbol": "TranscriptIndexRebuildResponse",
-      "kind": "type",
-      "file": "packages/hrc-sdk/src/types.ts",
-      "hash": "hrc-sdk|TranscriptIndexRebuildResponse|type",
       "count": 1
     },
     {

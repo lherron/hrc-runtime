@@ -34,6 +34,7 @@ export type TranscriptSearchHit = {
   project?: string | undefined
   task?: string | undefined
   scopeRef?: string | undefined
+  laneRef?: string | undefined
   generation?: number | undefined
   scopeGenerationCount: number
   seqFrom: number
@@ -46,6 +47,10 @@ export type TranscriptSearchHit = {
   userText: string
   finalText: string
   midText: string
+  /** HRC kept this turn but no longer holds its events; the transcript is in the lake. */
+  eventsGone?: true | undefined
+  /** With `eventsGone`: the node that held this invocation, for the lake lookup. */
+  nodeId?: string | undefined
   score: number
   snippet: string
 }
@@ -75,11 +80,6 @@ export type TranscriptSearchRequest = {
 export type TranscriptSearchResponse = {
   mode: 'discovery' | 'within_runtime'
   hits: TranscriptSearchHit[]
-  index: TranscriptIndexStats
-}
-
-export type TranscriptIndexRebuildResponse = {
-  accepted: true
   index: TranscriptIndexStats
 }
 

@@ -21,6 +21,13 @@ pub const ALPHABET: [&str; 7] = [
 /// TRANSCRIPT_BM25_WEIGHTS: user prose, final assistant prose, mid-turn prose.
 const BM25_WEIGHTS: &str = "1, 1, 0.6";
 
+/// The turns a prune may delete (T-16753, Lance's 64K ruling): every other one
+/// is kept for good. `idx_transcript_turns_prunable` covers exactly these rows.
+pub const PRUNABLE_TURN: &str = "length(user_text) + length(final_text) >= 65536";
+/// HRC no longer holds the broker events of turn `t`, so its row is the only copy.
+const EVENTS_GONE: &str =
+    "NOT EXISTS (SELECT 1 FROM broker_invocation_events e WHERE e.invocation_id = t.invocation_id)";
+
 /// One broker ledger row in the transcript alphabet.
 #[derive(Debug, Clone)]
 pub struct LedgerEvent {
@@ -42,6 +49,7 @@ pub struct Turn {
     pub project: Option<String>,
     pub task: Option<String>,
     pub scope_ref: Option<String>,
+    pub lane_ref: Option<String>,
     pub generation: Option<i64>,
     pub seq_from: i64,
     pub seq_to: i64,
@@ -213,11 +221,10 @@ pub fn terminal_seqs(conn: &Connection, invocation: &str) -> Result<Vec<i64>> {
     .collect())
 }
 
-/// The runtime facets a turn is filed under: (scopeRef, generation, identity).
-pub fn runtime_facets(
-    conn: &Connection,
-    runtime: &str,
-) -> Result<Option<(String, i64, Option<Value>)>> {
+/// (scopeRef, laneRef, generation, identity).
+pub type Facets = (String, String, i64, Option<Value>);
+/// The runtime facets a turn is filed under.
+pub fn runtime_facets(conn: &Connection, runtime: &str) -> Result<Option<Facets>> {
     let Some((scope, lane, generation)) = conn
         .query_row(
             "SELECT scope_ref, lane_ref, generation FROM runtimes WHERE runtime_id = ?",
@@ -235,24 +242,27 @@ pub fn runtime_facets(
             super::identity_row,
         )
         .optional()?;
-    Ok(Some((scope, generation, identity)))
+    Ok(Some((scope, lane, generation, identity)))
 }
 
-pub fn upsert(conn: &Connection, t: &Turn) -> Result<()> {
-    conn.execute(
+/// File one turn under the event that ended it: a turn already there keeps its
+/// row id, and a new one gets `rowid` or a fresh id.
+fn write(conn: &Connection, t: &Turn, rowid: Option<i64>) -> Result<()> {
+    conn.prepare_cached(
         "INSERT INTO transcript_turns (
-           invocation_id, runtime_id, agent, project, task, scope_ref, generation,
+           turn_rowid, invocation_id, runtime_id, agent, project, task, scope_ref, lane_ref, generation,
            seq_from, seq_to, started_at, completed_at, terminal_status, message_count,
            truncated, user_text, final_text, mid_text
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(invocation_id, seq_from) DO UPDATE SET
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(invocation_id, seq_to) DO UPDATE SET
            runtime_id = excluded.runtime_id,
            agent = excluded.agent,
            project = excluded.project,
            task = excluded.task,
            scope_ref = excluded.scope_ref,
+           lane_ref = excluded.lane_ref,
            generation = excluded.generation,
-           seq_to = excluded.seq_to,
+           seq_from = excluded.seq_from,
            started_at = excluded.started_at,
            completed_at = excluded.completed_at,
            terminal_status = excluded.terminal_status,
@@ -261,35 +271,140 @@ pub fn upsert(conn: &Connection, t: &Turn) -> Result<()> {
            user_text = excluded.user_text,
            final_text = excluded.final_text,
            mid_text = excluded.mid_text",
-        params![
-            t.invocation_id,
-            t.runtime_id,
-            t.agent,
-            t.project,
-            t.task,
-            t.scope_ref,
-            t.generation,
-            t.seq_from,
-            t.seq_to,
-            t.started_at,
-            t.completed_at,
-            t.terminal_status,
-            t.message_count,
-            i64::from(t.truncated),
-            t.user_text,
-            t.final_text,
-            t.mid_text
-        ],
+    )?
+    .execute(params![
+        rowid,
+        t.invocation_id,
+        t.runtime_id,
+        t.agent,
+        t.project,
+        t.task,
+        t.scope_ref,
+        t.lane_ref,
+        t.generation,
+        t.seq_from,
+        t.seq_to,
+        t.started_at,
+        t.completed_at,
+        t.terminal_status,
+        t.message_count,
+        i64::from(t.truncated),
+        t.user_text,
+        t.final_text,
+        t.mid_text
+    ])?;
+    Ok(())
+}
+
+pub fn upsert(conn: &Connection, t: &Turn) -> Result<()> {
+    write(conn, t, None)
+}
+
+/// Drop the invocation's turns that end at none of `endings`.
+pub fn delete_other_endings(conn: &Connection, invocation: &str, endings: &[i64]) -> Result<()> {
+    conn.execute(
+        "DELETE FROM transcript_turns WHERE invocation_id = ?
+         AND seq_to NOT IN (SELECT value FROM json_each(?))",
+        params![invocation, serde_json::to_string(endings)?],
     )?;
     Ok(())
 }
 
-pub fn delete_invocation(conn: &Connection, invocation: &str) -> Result<()> {
-    conn.execute(
-        "DELETE FROM transcript_turns WHERE invocation_id = ?",
-        [invocation],
-    )?;
-    Ok(())
+/// HRC still holds broker events of this invocation.
+pub fn has_events(conn: &Connection, invocation: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM broker_invocation_events WHERE invocation_id = ?)",
+        )?
+        .query_row([invocation], |r| r.get(0))?)
+}
+
+/// What loading one turn did, or would do without `write`.
+pub enum Load {
+    /// Stored under this row id; none yet on a preview of a turn without one.
+    Loaded(Option<i64>),
+    AlreadyThere(i64),
+    /// The row id is another turn's: (invocation, last sequence).
+    RowIdTaken(String, i64),
+    InvocationPresent,
+    OverLimit,
+}
+
+/// Bring back one turn HRC pruned before kept turns existed (T-16753).
+pub fn load(conn: &Connection, t: &Turn, rowid: Option<i64>, write_it: bool) -> Result<Load> {
+    let prunable: bool = conn
+        .prepare_cached(&format!(
+            "SELECT {PRUNABLE_TURN} FROM (SELECT ? AS user_text, ? AS final_text)"
+        ))?
+        .query_row([&t.user_text, &t.final_text], |r| r.get(0))?;
+    if prunable {
+        return Ok(Load::OverLimit);
+    }
+    let filed = |conn: &Connection| {
+        conn.prepare_cached(
+            "SELECT turn_rowid FROM transcript_turns WHERE invocation_id = ? AND seq_to = ?",
+        )?
+        .query_row(params![t.invocation_id, t.seq_to], |r| r.get::<_, i64>(0))
+        .optional()
+    };
+    if let Some(there) = filed(conn)? {
+        return Ok(Load::AlreadyThere(there));
+    }
+    if has_events(conn, &t.invocation_id)? {
+        return Ok(Load::InvocationPresent);
+    }
+    if let Some((invocation, seq_to)) = conn
+        .prepare_cached("SELECT invocation_id, seq_to FROM transcript_turns WHERE turn_rowid = ?")?
+        .query_row([rowid], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?
+    {
+        return Ok(Load::RowIdTaken(invocation, seq_to));
+    }
+    if !write_it {
+        return Ok(Load::Loaded(rowid));
+    }
+    write(conn, t, rowid)?;
+    Ok(Load::Loaded(filed(conn)?))
+}
+
+/// Where a page ended: (started_at, turn_rowid).
+pub type Position = (String, i64);
+
+/// One page of a seat and lane's kept turns whose events are gone, oldest
+/// first, after `(started_at, turn_rowid)`. `from` is inclusive, `to` is not.
+/// A page ends at `limit` turns or `max_bytes` of text, and holds at least one.
+/// Returns the turns and the position to continue from, if any remain.
+pub fn kept_turns(
+    conn: &Connection,
+    seat: (&str, &str),
+    window: (&str, Option<&str>),
+    after: Option<(&str, i64)>,
+    limit: usize,
+    max_bytes: usize,
+) -> Result<(Vec<Value>, Option<Position>)> {
+    let (since, rowid) = after.unwrap_or((window.0, 0));
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT t.* FROM transcript_turns t INDEXED BY idx_transcript_turns_seat_time
+         WHERE t.scope_ref = ?1 AND t.lane_ref = ?2
+           AND t.started_at >= ?3 AND (t.started_at, t.turn_rowid) > (?3, ?4)
+           AND (?5 IS NULL OR t.started_at < ?5) AND {EVENTS_GONE}
+         ORDER BY t.started_at, t.turn_rowid"
+    ))?;
+    let mut rows = stmt.query(params![seat.0, seat.1, since, rowid, window.1])?;
+    let (mut turns, mut bytes, mut last) = (Vec::new(), 0, None);
+    while let Some(row) = rows.next()? {
+        if turns.len() >= limit || (bytes >= max_bytes && !turns.is_empty()) {
+            return Ok((turns, last));
+        }
+        let turn = Value::Object(turn_fields(row)?);
+        bytes += ["userText", "finalText", "midText"]
+            .iter()
+            .map(|key| turn[key].as_str().map_or(0, str::len))
+            .sum::<usize>();
+        last = Some((row.get("started_at")?, row.get("turn_rowid")?));
+        turns.push(turn);
+    }
+    Ok((turns, None))
 }
 
 pub fn cursor(conn: &Connection) -> Result<i64> {
@@ -348,13 +463,6 @@ pub fn stats(conn: &Connection) -> Result<(i64, i64)> {
     Ok((turns, cursor(conn)?))
 }
 
-/// Empty the projection; the caller holds an immediate transaction.
-pub fn truncate(conn: &Connection, at: &str) -> Result<()> {
-    conn.execute("DELETE FROM transcript_turns", [])?;
-    conn.execute("DELETE FROM transcript_index_invocations", [])?;
-    set_cursor(conn, 0, at)
-}
-
 /// BM25 search over the projection. `per_runtime_cap` selects discovery
 /// ranking (score order, capped per runtime); otherwise hits come in seq order.
 /// Hits are serialized in TranscriptSearchHit key order.
@@ -406,12 +514,13 @@ pub fn search(
         return Ok(Vec::new());
     }
     // snippet() needs the MATCH context; a rowid-pinned match is one lookup.
-    let mut document = conn.prepare(
-        "SELECT t.*, snippet(transcript_turns_fts, -1, '[', ']', '…', 12) AS snippet
+    let mut document = conn.prepare(&format!(
+        "SELECT t.*, snippet(transcript_turns_fts, -1, '[', ']', '…', 12) AS snippet,
+                {EVENTS_GONE} AS events_gone
          FROM transcript_turns_fts
          JOIN transcript_turns t ON t.turn_rowid = transcript_turns_fts.rowid
-         WHERE transcript_turns_fts MATCH ?1 AND transcript_turns_fts.rowid = ?2",
-    )?;
+         WHERE transcript_turns_fts MATCH ?1 AND transcript_turns_fts.rowid = ?2"
+    ))?;
     let mut hits = Vec::with_capacity(survivors.len());
     for (rowid, score) in survivors {
         if let Some(found) = document
@@ -449,7 +558,8 @@ pub fn search(
     Ok(hits)
 }
 
-fn hit(r: &rusqlite::Row<'_>, score: f64) -> rusqlite::Result<Value> {
+/// One stored turn, in TranscriptSearchHit key order.
+fn turn_fields(r: &rusqlite::Row<'_>) -> rusqlite::Result<Map<String, Value>> {
     let mut m = Map::new();
     m.insert("turnRowid".into(), r.get::<_, i64>("turn_rowid")?.into());
     m.insert(
@@ -462,6 +572,7 @@ fn hit(r: &rusqlite::Row<'_>, score: f64) -> rusqlite::Result<Value> {
         ("project", "project"),
         ("task", "task"),
         ("scope_ref", "scopeRef"),
+        ("lane_ref", "laneRef"),
     ] {
         if let Some(v) = r.get::<_, Option<String>>(column)? {
             m.insert(key.into(), v.into());
@@ -493,6 +604,15 @@ fn hit(r: &rusqlite::Row<'_>, score: f64) -> rusqlite::Result<Value> {
         ("mid_text", "midText"),
     ] {
         m.insert(key.into(), r.get::<_, String>(column)?.into());
+    }
+    Ok(m)
+}
+
+fn hit(r: &rusqlite::Row<'_>, score: f64) -> rusqlite::Result<Value> {
+    let mut m = turn_fields(r)?;
+    // The transcript behind this turn is in the lake, not in HRC.
+    if r.get::<_, bool>("events_gone")? {
+        m.insert("eventsGone".into(), true.into());
     }
     m.insert("score".into(), score.into());
     m.insert("snippet".into(), r.get::<_, String>("snippet")?.into());

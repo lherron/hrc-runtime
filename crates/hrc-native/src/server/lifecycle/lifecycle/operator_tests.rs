@@ -220,6 +220,7 @@ async fn unexposed_operator_routes_keep_legacy_admission() -> anyhow::Result<()>
             "/v1/federation/retire" => {
                 json!({"scopeRef":"agent:test:project:fixture:task:absent","reason":"fixture"})
             }
+            "/v1/runtimes/prune" => json!({"markGated":true,"dryRun":true}),
             _ => json!({"dryRun":true}),
         };
         let (status, value) = call(&server, path, body, headers).await?;

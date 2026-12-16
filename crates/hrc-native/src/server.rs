@@ -85,6 +85,8 @@ mod evidence;
 mod forensics;
 #[path = "server/projection/input_presentation.rs"]
 mod input_presentation;
+#[path = "server/projection/kept_turns.rs"]
+mod kept_turns;
 #[path = "server/projection/kernel/mod.rs"]
 mod kernel;
 #[path = "server/projection/ledger.rs"]
@@ -555,6 +557,13 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         forensics::handle(server, &query)
     } else if method == Method::POST && uri.path() == "/v1/transcript-search" {
         transcript::search(server, &body)
+    } else if method == Method::GET && uri.path() == "/v1/transcript-turns" {
+        kept_turns::page(server, &query)
+    } else if method == Method::POST && uri.path() == "/v1/transcript-turns" {
+        match parse_body(&body) {
+            Ok(value) => kept_turns::load(server, value).await,
+            Err(error) => Err(error),
+        }
     } else if method == Method::GET
         && (uri.path() == "/v1/events/bounded-stream"
             || uri.path() == "/v1/broker-events"
@@ -897,6 +906,7 @@ fn implemented(method: &Method, path: &str) -> bool {
                 "/v1/federation/runtimes",
                 "/v1/runtime-diagnostics",
                 "/v1/broker-forensics",
+                "/v1/transcript-turns",
             ]
             .contains(&path)
                 || path.starts_with("/v1/sessions/by-host/")
@@ -953,6 +963,7 @@ fn implemented(method: &Method, path: &str) -> bool {
                 "/v1/declarations/resolve",
                 "/v1/transcript-search",
                 "/v1/recovered-prompts",
+                "/v1/transcript-turns",
             ]
             .contains(&path))
         || (path == "/v1/sessions/work" && (*method == Method::GET || *method == Method::PUT))

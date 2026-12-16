@@ -40,7 +40,10 @@ def fixture(root):
             stamp = '2026-11-01T00:00:00.000Z'
             db.execute('INSERT OR IGNORE INTO sessions(host_session_id,scope_ref,lane_ref,generation,status,created_at,updated_at) VALUES (?,?,?,1,?,?,?)', ('hsid-' + runtime, scope, 'main', 'idle', stamp, stamp))
             db.execute("INSERT OR IGNORE INTO runtimes(runtime_id,host_session_id,scope_ref,lane_ref,generation,transport,status,supports_inflight_input,created_at,updated_at) VALUES (?,?,?,?,?,'hrc-pty','terminated',0,?,?)", (runtime, 'hsid-' + runtime, scope, 'main', gen, stamp, stamp))
-            db.execute('INSERT INTO transcript_turns VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', (i + 1, 'inv-' + runtime, runtime, agent, 'hrc-runtime', 'T-13053', scope, gen, i * 10 + 1, i * 10 + 9, stamp, f'2026-11-01T01:0{i}:00.000Z', ['completed', 'failed', 'interrupted', 'completed'][i], 2, 0, 'kestrel question', 'kestrel \t answer\n ' + str(i), 'mid'))
+            db.execute('INSERT INTO transcript_turns(turn_rowid,invocation_id,runtime_id,agent,project,task,scope_ref,generation,seq_from,seq_to,started_at,completed_at,terminal_status,message_count,truncated,user_text,final_text,mid_text) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', (i + 1, 'inv-' + runtime, runtime, agent, 'hrc-runtime', 'T-13053', scope, gen, i * 10 + 1, i * 10 + 9, stamp, f'2026-11-01T01:0{i}:00.000Z', ['completed', 'failed', 'interrupted', 'completed'][i], 2, 0, 'kestrel question', 'kestrel \t answer\n ' + str(i), 'mid'))
+        # A turn without events is a kept one (T-16753), which prints differently.
+        for inv, runtime in [(f'inv-{r}', r) for r in ('rt-a', 'rt-b', 'rt-c')] + [(f'inv-filler-{i}', 'rt-old') for i in range(1000)]:
+            db.execute("INSERT INTO broker_invocation_events(invocation_id,seq,time,type,runtime_id,broker_event_json,created_at) VALUES (?,1,'2020-01-01','tool.call.started',?,'{}','2020-01-01')", (inv, runtime))
         for i in range(1000):
             db.execute("INSERT INTO transcript_turns(invocation_id,runtime_id,seq_from,seq_to,started_at,completed_at,terminal_status,message_count,user_text,final_text,mid_text) VALUES (?, 'rt-old',1,2,'2020-01-01','2020-01-01','completed',1,'filler','filler','')", ('inv-filler-' + str(i),))
 

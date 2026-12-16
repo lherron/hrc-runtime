@@ -19,9 +19,7 @@ struct Request {
     age: Option<String>,
     scope: Option<String>,
     dry: bool,
-    yes: bool,
     drop: Option<bool>,
-    ids: Option<Vec<String>>,
 }
 fn bad(message: impl Into<String>, detail: Value) -> ApiError {
     ApiError::bad(message, Some(detail))
@@ -73,7 +71,7 @@ fn text(v: &Value, key: &str) -> std::result::Result<Option<String>, ApiError> {
         })
         .transpose()
 }
-fn parse(v: &Value, prune: bool) -> std::result::Result<Request, ApiError> {
+fn parse(v: &Value) -> std::result::Result<Request, ApiError> {
     if !v.is_object() && !v.is_array() {
         return Err(bad("request body must be an object", json!({})));
     }
@@ -95,59 +93,17 @@ fn parse(v: &Value, prune: bool) -> std::result::Result<Request, ApiError> {
     let statuses = strings(v, "status")?;
     let age = text(v, "olderThan")?;
     let scope = text(v, "scope")?;
-    // Bun's sweep parser reads this field ahead of dryRun/yes; prune ignores it.
-    let drop = if prune {
-        None
-    } else {
-        boolean(v, "dropContinuation")?
-    };
-    let ids = if prune {
-        strings(v, "runtimeIds")?
-    } else {
-        None
-    };
-    if let Some(ids) = &ids {
-        if ids.is_empty() {
-            return Err(bad(
-                "runtimeIds must not be empty",
-                json!({"field":"runtimeIds"}),
-            ));
-        }
-        if ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len() {
-            return Err(bad(
-                "runtimeIds must not contain duplicates",
-                json!({"field":"runtimeIds"}),
-            ));
-        }
-    }
+    // Bun's sweep parser reads this field ahead of dryRun/yes.
+    let drop = boolean(v, "dropContinuation")?;
     let dry = boolean(v, "dryRun")?.unwrap_or(false);
-    let yes = boolean(v, "yes")?.unwrap_or(false);
-    if prune {
-        let ledgers = boolean(v, "includeLedgers")?.unwrap_or(false);
-        if ids.is_some() != ledgers {
-            return Err(bad(
-                "runtimeIds and includeLedgers:true must be supplied together",
-                json!({"fields":["runtimeIds","includeLedgers"]}),
-            ));
-        }
-        if ids.is_some()
-            && (transport.is_some() || age.is_some() || statuses.is_some() || scope.is_some())
-        {
-            return Err(bad(
-                "runtimeIds manifest mode does not accept transport, olderThan, status, or scope filters",
-                json!({"field":"runtimeIds"}),
-            ));
-        }
-    }
+    boolean(v, "yes")?;
     Ok(Request {
         transport,
         statuses,
         age,
         scope,
         dry,
-        yes,
         drop,
-        ids,
     })
 }
 pub(super) fn duration(raw: &str) -> std::result::Result<f64, ApiError> {
@@ -193,11 +149,11 @@ fn selected(r: &Value, q: &Request, cutoff: f64, statuses: &[String]) -> bool {
 fn base(r: &Value) -> Value {
     json!({"type":"runtime","runtimeId":r["runtimeId"],"hostSessionId":r["hostSessionId"],"transport":r["transport"]})
 }
-fn finish(results: Vec<Value>, prune: bool) -> Value {
+fn finish(results: Vec<Value>, dispose: bool) -> Value {
     let count = |s: &str| results.iter().filter(|r| r["status"] == s).count();
     let mut summary = json!({"type":"summary","matched":results.len()});
-    if prune {
-        summary["pruned"] = count("pruned").into()
+    if dispose {
+        summary["disposed"] = count("disposed").into()
     } else {
         summary["stale"] = count("stale").into();
         summary["terminated"] = 0.into();
@@ -451,28 +407,6 @@ async fn hrcpty_lease_guard(r: &Value) -> Option<&'static str> {
     super::lease::hrcpty_lease_guard(&rt).await
 }
 
-pub(super) async fn prune_guard(
-    server: &Server,
-    r: &Value,
-    facts: &Value,
-) -> Result<Option<String>> {
-    if hrc_store::external_lifecycle(&r["runtimeStateJson"]) {
-        return Ok(Some("external_lifecycle_owner".into()));
-    }
-    if held(r, facts) {
-        return Ok(Some("offline_evidence_held".into()));
-    }
-    if !hrc_store::status::UNAVAILABLE
-        .iter()
-        .any(|s| r["status"] == *s)
-    {
-        return Ok(Some(format!(
-            "status_not_prunable:{}",
-            r["status"].as_str().unwrap_or("")
-        )));
-    }
-    liveness(server, r, facts).await
-}
 pub(super) struct PruneClass {
     pub external_terminal: bool,
     pub evidence_release_gone: bool,
@@ -614,95 +548,6 @@ pub(super) fn still_matches(
     Ok(store.runtime(id)?.as_ref() == Some(runtime) && store.maintenance_facts(runtime)? == *facts)
 }
 
-async fn manifest(
-    server: &Server,
-    q: &Request,
-    all: &[Value],
-) -> std::result::Result<Response, ApiError> {
-    let ids = q.ids.as_ref().unwrap();
-    let mut matched = Vec::new();
-    let mut failures = Vec::new();
-    let allow = [
-        "agent:mneme:project:signal-pipeline:task:signal-cluster",
-        "agent:mneme:project:signal-pipeline:task:signal-summarize",
-        "agent:mneme:project:signal-pipeline:task:signal-score",
-    ];
-    for id in ids {
-        let Some(r) = all.iter().find(|r| r["runtimeId"] == *id) else {
-            failures.push(json!({"runtimeId":id,"reasons":["unknown_runtime"]}));
-            continue;
-        };
-        let mut reasons = Vec::new();
-        if !allow.iter().any(|s| r["scopeRef"] == *s) {
-            reasons.push("scope_not_allowlisted".to_owned());
-        }
-        let facts = server.read()?.maintenance_facts(r);
-        let disposition = match &facts {
-            Ok(f) => prune_guard(server, r, f).await,
-            Err(e) => Err(anyhow::anyhow!(e.to_string())),
-        };
-        match disposition {
-            Ok(Some(reason)) => reasons.push(reason),
-            Ok(None) => {}
-            Err(e) => reasons.push(format!("safety_gate_error:{e}")),
-        }
-        if reasons.is_empty() {
-            matched.push((r, facts?));
-        } else {
-            failures.push(json!({"runtimeId":id,"scopeRef":r["scopeRef"],"reasons":reasons}));
-        }
-    }
-    if !failures.is_empty() {
-        return Err(ApiError::domain(
-            StatusCode::CONFLICT,
-            "stale_context",
-            format!(
-                "ledger-inclusive runtime prune refused: {} of {} manifest runtimes failed the all-or-nothing safety gate",
-                failures.len(),
-                ids.len()
-            ),
-            Some(
-                json!({"manifestCount":ids.len(),"failureCount":failures.len(),"failures":failures}),
-            ),
-        ));
-    }
-    let counts = server.read()?.runtime_prune_counts(ids)?;
-    if !q.dry && q.yes {
-        let removed = server.write(|db| -> Result<_> {
-            for (runtime, facts) in &matched {
-                if !still_matches(db, runtime, facts)? {
-                    return Ok(0);
-                }
-            }
-            db.prune_runtime_manifest(ids)
-        })?;
-        if removed != matched.len() {
-            return Err(ApiError::domain(
-                StatusCode::CONFLICT,
-                "stale_context",
-                format!(
-                    "ledger-inclusive runtime prune lost runtimes during apply: expected {}, removed {removed}",
-                    matched.len()
-                ),
-                Some(json!({"expected":matched.len(),"removed":removed})),
-            ));
-        }
-    }
-    let results = matched
-        .iter()
-        .map(|(r, _)| {
-            let mut b = base(r);
-            b["status"] = "pruned".into();
-            if q.dry || !q.yes {
-                b["reason"] = "dry_run".into();
-            }
-            b
-        })
-        .collect();
-    let mut response = finish(results, true);
-    response["deleteCounts"] = counts;
-    Ok(Json(response).into_response())
-}
 async fn dispose(server: &Server, body: &Value) -> std::result::Result<Response, ApiError> {
     let reason = body["reason"].as_str().unwrap_or("").trim();
     if reason.is_empty() {
@@ -717,7 +562,7 @@ async fn dispose(server: &Server, body: &Value) -> std::result::Result<Response,
         .as_array()
         .map(|v| v.iter().filter_map(Value::as_str).collect::<Vec<_>>())
         .unwrap_or_default();
-    if ids.len() != 1 || body["includeLedgers"] == true {
+    if ids.len() != 1 {
         return Err(bad(
             "retained-evidence disposition takes exactly one runtimeId",
             json!({"runtimeIds":ids}),
@@ -773,17 +618,18 @@ async fn dispose(server: &Server, body: &Value) -> std::result::Result<Response,
             }
             Ok(None) => {
                 let by = nonempty(&body["by"]).unwrap_or("operator");
-                let removed = server.write(|db| -> Result<_> {
+                let disposed = server.write(|db| -> Result<_> {
                     if !still_matches(db, &runtime, &facts)? {
                         return Ok(false);
                     }
-                    db.dispose_retained_runtime(id, by, reason)
+                    db.dispose_retained_runtime(id, by, reason)?;
+                    Ok(true)
                 })?;
-                result["status"] = if removed { "pruned" } else { "skipped" }.into();
-                result["reason"] = if removed {
+                result["status"] = if disposed { "disposed" } else { "skipped" }.into();
+                result["reason"] = if disposed {
                     "operator_disposed"
                 } else {
-                    "already_absent"
+                    "runtime_changed"
                 }
                 .into();
             }
@@ -796,18 +642,21 @@ pub async fn handle(
     body: Value,
     prune: bool,
 ) -> std::result::Result<Response, ApiError> {
-    if prune && body["disposeRetainedEvidence"] == true {
-        return dispose(server, &body).await;
+    if prune {
+        return if body["disposeRetainedEvidence"] == true {
+            dispose(server, &body).await
+        } else if body["markGated"] == true {
+            super::ledger_prune::handle(server, &body).await
+        } else {
+            // One way to delete a runtime and its history: behind the lake's mark (T-16753).
+            Err(bad(
+                "a runtime is deleted only by the mark-gated prune: send markGated:true, or disposeRetainedEvidence:true to release held evidence",
+                json!({"fields":["markGated","disposeRetainedEvidence"]}),
+            ))
+        };
     }
-    if prune && body["markGated"] == true {
-        return super::ledger_prune::handle(server, &body).await;
-    }
-    let q = parse(&body, prune)?;
-    if q.ids.is_some() {
-        let all = server.read()?.runtimes()?;
-        return manifest(server, &q, &all).await;
-    }
-    Ok(Json(run(server, &q, prune, "runtime_sweep", None).await?).into_response())
+    let q = parse(&body)?;
+    Ok(Json(run(server, &q, "runtime_sweep", None).await?).into_response())
 }
 
 /// runTmuxAgingOnce: the runtime sweep over tmux ready/busy seats past the
@@ -819,12 +668,10 @@ pub async fn tmux_aging(server: &Server) -> std::result::Result<Value, ApiError>
         age: None,
         scope: None,
         dry: false,
-        yes: false,
         drop: None,
-        ids: None,
     };
     let reader = server.open_reader()?;
-    let response = run(server, &q, false, "runtime_tmux_aging", Some(reader)).await?;
+    let response = run(server, &q, "runtime_tmux_aging", Some(reader)).await?;
     super::stderr_json(
         "info",
         "sweep",
@@ -923,19 +770,14 @@ pub async fn hrcpty_aging(server: &super::Shared) -> std::result::Result<Value, 
     Ok(json!({"ok":true,"summary":summary}))
 }
 
-/// runRuntimeAging (and the prune pass): the selected runtimes judged and moved.
+/// runRuntimeAging: the selected runtimes judged and moved.
 async fn run(
     server: &Server,
     q: &Request,
-    prune: bool,
     reason: &str,
     tmux_reader: Option<hrc_store::Store>,
 ) -> std::result::Result<Value, ApiError> {
-    let defaults = if prune {
-        vec!["stale".into()]
-    } else {
-        vec!["ready".into(), "busy".into()]
-    };
+    let defaults = vec!["ready".into(), "busy".into()];
     let statuses = q.statuses.as_ref().unwrap_or(&defaults);
     // `selected` stays the authority; SQL only skips rows it would reject.
     let status_filter = format!("status IN ({})", vec!["?"; statuses.len()].join(","));
@@ -950,8 +792,6 @@ async fn run(
     };
     let age = if let Some(age) = &q.age {
         duration(age)?
-    } else if prune {
-        86_400_000.
     } else {
         runtimes::stale_threshold_sec() as f64 * 1000.
     };
@@ -960,21 +800,13 @@ async fn run(
     let mut first_host = None;
     for r in all.into_iter().filter(|r| selected(r, q, cutoff, statuses)) {
         let mut result = base(&r);
-        if !prune {
-            result["droppedContinuation"] = false.into();
-        }
+        result["droppedContinuation"] = false.into();
         let facts = match tmux_reader.as_ref() {
             Some(reader) => reader.maintenance_facts(&r),
             None => server.read()?.maintenance_facts(&r),
         };
         let disposition = match &facts {
-            Ok(f) => {
-                if prune {
-                    prune_guard(server, &r, f).await
-                } else {
-                    aging(&r, f).await
-                }
-            }
+            Ok(f) => aging(&r, f).await,
             Err(e) => Err(anyhow::anyhow!(e.to_string())),
         };
         match disposition {
@@ -982,26 +814,6 @@ async fn run(
             Ok(Some(reason)) => {
                 result["status"] = "skipped".into();
                 result["reason"] = reason.into();
-            }
-            Ok(None) if prune => {
-                if q.dry || !q.yes {
-                    result["status"] = "pruned".into();
-                    result["reason"] = "dry_run".into();
-                } else {
-                    match server.write(|db| -> Result<_> {
-                        if !still_matches(db, &r, &facts?)? {
-                            return Ok(false);
-                        }
-                        db.prune_runtime(r["runtimeId"].as_str().unwrap_or(""))
-                    }) {
-                        Ok(true) => result["status"] = "pruned".into(),
-                        Ok(false) => {
-                            result["status"] = "skipped".into();
-                            result["reason"] = "already_absent".into();
-                        }
-                        Err(e) => error(&mut result, &e),
-                    }
-                }
             }
             Ok(None) if q.dry => result["status"] = "stale".into(),
             Ok(None) => {
@@ -1034,25 +846,23 @@ async fn run(
                 }
             }
         }
-        if !prune {
-            // sweep-handlers.ts emits status before droppedContinuation on
-            // success, skips and errors; optional reason/error facts follow.
-            result = hrc_store::ordered(
-                result,
-                &[
-                    "type",
-                    "runtimeId",
-                    "hostSessionId",
-                    "transport",
-                    "status",
-                    "droppedContinuation",
-                ],
-            );
-        }
+        // sweep-handlers.ts emits status before droppedContinuation on
+        // success, skips and errors; optional reason/error facts follow.
+        result = hrc_store::ordered(
+            result,
+            &[
+                "type",
+                "runtimeId",
+                "hostSessionId",
+                "transport",
+                "status",
+                "droppedContinuation",
+            ],
+        );
         results.push(result);
     }
-    let response = finish(results, prune);
-    if !prune && !q.dry && tmux_reader.is_none() {
+    let response = finish(results, false);
+    if !q.dry && tmux_reader.is_none() {
         server.write(|db| db.runtime_sweep_summary(&response["summary"], first_host.as_deref()))?;
     }
     Ok(response)

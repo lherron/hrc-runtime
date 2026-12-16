@@ -36,6 +36,7 @@ fn seed(conn: &mut Connection, n: usize, runtimes: usize, scopes: usize, long: b
             project: Some(format!("proj{}", scope % 4)),
             task: None,
             scope_ref: (i % 7 != 0).then(|| format!("agent:a{scope}:project:p")),
+            lane_ref: (i % 5 != 0).then(|| "main".into()),
             generation: (i % 11 != 0).then_some((runtime / scopes) as i64 % 5),
             seq_from: i as i64 * 2,
             seq_to: i as i64 * 2 + 1,
@@ -109,6 +110,7 @@ fn oracle(
             ("project", "project"),
             ("task", "task"),
             ("scope_ref", "scopeRef"),
+            ("lane_ref", "laneRef"),
         ] {
             if let Some(v) = r.get::<_, Option<String>>(column)? {
                 m.insert(key.into(), v.into());
@@ -141,6 +143,8 @@ fn oracle(
         ] {
             m.insert(key.into(), r.get::<_, String>(column)?.into());
         }
+        // The seed writes no broker events, so every hit is a kept turn's.
+        m.insert("eventsGone".into(), true.into());
         m.insert("score".into(), r.get::<_, f64>("score")?.into());
         m.insert("snippet".into(), r.get::<_, String>("snippet")?.into());
         m.insert(

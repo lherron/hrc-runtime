@@ -1,5 +1,8 @@
 //! Runtime maintenance transactions. Process/terminal probes belong to the caller.
-use crate::{Store, append_event_at, participants::raw_row, session_row, timestamp};
+use crate::{
+    Store, append_event_at, participants::raw_row, session_row, timestamp,
+    transcript_index::PRUNABLE_TURN,
+};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -121,13 +124,6 @@ fn settle_absorbed_where(
     }
     Ok(())
 }
-fn prune(db: &Connection, id: &str) -> Result<bool> {
-    settle_absorbed(db, id, true, &timestamp())?;
-    db.execute("DELETE FROM runtime_buffers WHERE runtime_id=? OR run_id IN (SELECT run_id FROM runs WHERE runtime_id=?)",params![id,id])?;
-    db.execute("DELETE FROM surface_bindings WHERE runtime_id=?", [id])?;
-    db.execute("DELETE FROM runs WHERE runtime_id=?", [id])?;
-    Ok(db.execute("DELETE FROM runtimes WHERE runtime_id=?", [id])? > 0)
-}
 fn runtime_event(
     db: &Connection,
     session: &Value,
@@ -176,12 +172,6 @@ impl Store {
         Ok(
             json!({"nonterminalRun":nonterminal,"invocations":invocations,"invocation":invocation,"unsettledAbsorbed":unsettled}),
         )
-    }
-    pub fn prune_runtime(&mut self, id: &str) -> Result<bool> {
-        let tx = self.sqlite.transaction()?;
-        let removed = prune(&tx, id)?;
-        tx.commit()?;
-        Ok(removed)
     }
     /// The liveness probes are advisory until this compare-and-set wins.
     pub fn age_runtime(
@@ -297,6 +287,15 @@ fn ledger_predicate(table: &str) -> &'static str {
         _ => "runtime_id IN (SELECT runtime_id FROM selected)",
     }
 }
+/// What every read and delete of a table's rows here also requires: the prune
+/// and its sweep never see a kept turn (T-16753).
+fn prunable(table: &str) -> &'static str {
+    if table == "transcript_turns" {
+        PRUNABLE_TURN
+    } else {
+        "TRUE"
+    }
+}
 fn table_exists(db: &Connection, table: &str) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
@@ -318,21 +317,6 @@ const CASCADE: &[&str] = &[
     "tool_result_blobs",
     "runtime_operations",
     "payload_refs",
-    "runtime_buffers",
-    "surface_bindings",
-    "runs",
-    "runtimes",
-];
-const COUNTS: &[&str] = &[
-    "broker_projection_dispositions",
-    "broker_invocation_events",
-    "hrc_events",
-    "broker_invocations",
-    "runtime_operations",
-    "runtime_first_turn_watch",
-    "runtime_artifacts",
-    "tool_result_blob_parts",
-    "tool_result_blobs",
     "runtime_buffers",
     "surface_bindings",
     "runs",
@@ -394,13 +378,14 @@ fn orphan_fence(table: &str) -> String {
     format!("(julianday({time}) < julianday(?2)) IS NOT TRUE{key}")
 }
 
-fn cascade_predicate(table: &str, orphan: bool) -> &'static str {
-    if orphan && table == "runtime_buffers" {
+fn cascade_predicate(table: &str, orphan: bool) -> String {
+    let owned = if orphan && table == "runtime_buffers" {
         // A run reference cannot make a different runtime's row an orphan.
         "runtime_id IN (SELECT runtime_id FROM selected)"
     } else {
         ledger_predicate(table)
-    }
+    };
+    format!("({owned}) AND {}", prunable(table))
 }
 
 fn delete_cascade(
@@ -446,7 +431,8 @@ fn eligible_orphans(
         let fence = orphan_fence(table);
         let mut stmt = db.prepare(&format!(
             "SELECT DISTINCT {runtime} FROM {source}
-             WHERE {runtime} IN (SELECT CAST(value AS TEXT) FROM json_each(?1)) AND ({fence})"
+             WHERE {runtime} IN (SELECT CAST(value AS TEXT) FROM json_each(?1)) AND ({fence}) AND {}",
+            prunable(table)
         ))?;
         let parameters = params![selected, reconciled_at, anchors[0], anchors[1]];
         for id in stmt.query_map(&parameters[..stmt.parameter_count()], |row| row.get(0))? {
@@ -461,21 +447,14 @@ fn eligible_orphans(
 }
 
 impl Store {
-    pub fn runtime_prune_counts(&self, ids: &[String]) -> Result<Value> {
-        let selected = serde_json::to_string(ids)?;
-        let mut counts = json!({});
-        for table in COUNTS {
-            let n: i64 = if table_exists(&self.sqlite, table)? {
-                self.sqlite.query_row(&format!("WITH selected AS (SELECT CAST(value AS TEXT) AS runtime_id FROM json_each(?)) SELECT COUNT(*) FROM {table} WHERE {}",ledger_predicate(table)),[&selected],|r|r.get(0))?
-            } else {
-                0
-            };
-            counts[*table] = n.into();
-        }
-        Ok(counts)
-    }
-    pub fn prune_runtime_manifest(&mut self, ids: &[String]) -> Result<usize> {
-        Ok(self.prune_runtime_batch(ids)?.0)
+    /// The turns of `ids` the cascade keeps for good.
+    pub fn kept_turn_count(&self, ids: &[String]) -> Result<usize> {
+        let n: i64 = self.sqlite.query_row(
+            &format!("SELECT COUNT(*) FROM transcript_turns WHERE runtime_id IN (SELECT CAST(value AS TEXT) FROM json_each(?)) AND NOT ({PRUNABLE_TURN})"),
+            [serde_json::to_string(ids)?],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
     }
     /// One transaction: every cascade table's rows for `ids`, or none. Returns
     /// the runtimes removed and the rows deleted per table.
@@ -512,8 +491,9 @@ impl Store {
                 continue;
             }
             let mut stmt = self.sqlite.prepare(&format!(
-                "SELECT DISTINCT runtime_id FROM {table} WHERE runtime_id IS NOT NULL
-                 EXCEPT SELECT runtime_id FROM runtimes"
+                "SELECT DISTINCT runtime_id FROM {table} WHERE runtime_id IS NOT NULL AND {}
+                 EXCEPT SELECT runtime_id FROM runtimes",
+                prunable(table)
             ))?;
             for id in stmt.query_map([], |row| row.get::<_, String>(0))? {
                 ids.insert(id?);
@@ -615,7 +595,10 @@ impl Store {
             .query_map(params![after, statuses, cutoff, limit as i64], crate::runtime_row)?
             .collect::<rusqlite::Result<_>>()?)
     }
-    pub fn dispose_retained_runtime(&mut self, id: &str, by: &str, reason: &str) -> Result<bool> {
+    /// Record the operator's disposition of each open invocation. This ends the
+    /// evidence hold and deletes nothing: the mark-gated prune deletes the
+    /// runtime later, like any other (T-16753).
+    pub fn dispose_retained_runtime(&mut self, id: &str, by: &str, reason: &str) -> Result<()> {
         let tx = self.sqlite.transaction()?;
         let now = timestamp();
         for row in rows(
@@ -636,9 +619,8 @@ impl Store {
             let detail = json!({"schema":"hrc.offline-evidence/v1","outcome":"operator_disposed","class":"disposed","trigger":"operator","disposition":{"by":by,"reason":reason,"at":now,"priorOutcome":row["outcome"].as_str().unwrap_or("not_attempted")}});
             tx.execute("INSERT INTO retained_evidence_outcomes(runtime_id,invocation_id,recorded_at,outcome,outcome_class,trigger,attempts,detail_json) VALUES (?,?,?,'operator_disposed','disposed','operator',?,?)",params![id,row["invocation_id"].as_str(),now,row["attempts"].as_i64().unwrap_or(0),detail.to_string()])?;
         }
-        let removed = prune(&tx, id)?;
         tx.commit()?;
-        Ok(removed)
+        Ok(())
     }
 }
 
