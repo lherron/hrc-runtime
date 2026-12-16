@@ -89,7 +89,7 @@ source:
   - crates/hrc-native/src/server/projection/streams.rs
   - wrkq:T-12362
   - wrkq:T-12257
-  - docs/proposals/praesidium-kernel.md
+  - wrkq:ATT-00785
   - wrkq:T-10418
   - wrkq:T-06801
   - architecture/contracts/federated-input-interrupt.yaml

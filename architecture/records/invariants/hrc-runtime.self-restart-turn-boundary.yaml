@@ -26,7 +26,7 @@ predicate: >
 authority: Lance approved campaign M1 (wrkq:T-12248), 2026-11-02; Lance request and explicit scope exclusions, 2026-09-28; Daedalus approval of wrkq:T-09872 revision 2, 2026-09-28
 source:
   - wrkq:T-12248
-  - docs/proposals/praesidium-document.md
+  - wrkq:ATT-00784
   - wrkq:T-09872
   - architecture/records/invariants/hrc-runtime.harness-broker-committed-observation-control.yaml
   - architecture/records/invariants/hrc-runtime.continuation-history-resume.yaml

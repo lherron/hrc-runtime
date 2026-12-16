@@ -58,8 +58,8 @@ source:
   - crates/hrc-native/src/main.rs
   - scripts/check-rust-crate-edges.py
   - justfile
-  - docs/proposals/hrc-rust-migration.md
-  - docs/proposals/praesidium-kernel.md
+  - wrkq:ATT-00786
+  - wrkq:ATT-00785
   - crates/hrc-native/Cargo.toml
   - wrkq:T-12360
   - wrkq:T-13588

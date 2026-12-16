@@ -67,10 +67,6 @@ machine-checked records and how to regenerate their summaries.
 | [Active invariants](../architecture/INVARIANTS.md) | record | | |
 | [Accepted risks](../architecture/RISKS.md) | record | | |
 | [Agent enablement ledger](agent-enablement-changelog.md) | record | | |
-| [Rust migration adoption](proposals/hrc-rust-migration.md) | record | | |
-| [Praesidium data taxonomy](proposals/praesidium-document.md) | record | | |
-| [Praesidium kernel separation](proposals/praesidium-kernel.md) | record | | |
-| [Seat asks design and revisions](proposals/seat-asks.md) | record | | |
 
 ## Diagrams
 

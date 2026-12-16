@@ -109,7 +109,7 @@ source:
   - architecture/records/invariants/hrc-runtime.federated-session-read.yaml
   - architecture/records/invariants/hrc-runtime.rust-crate-edges.yaml
   - crates/hrc-store/src/metadata.rs
-  - docs/proposals/praesidium-kernel.md
+  - wrkq:ATT-00785
   - wrkq:T-12360
   - crates/hrc-domain/src/declarations.rs
   - crates/hrc-native/src/server/projection/kernel/mod.rs

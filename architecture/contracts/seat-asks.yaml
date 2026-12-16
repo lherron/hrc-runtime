@@ -7,8 +7,8 @@ predicate: >
   A seat's open questions occupy one seat-scoped annotation with ns hrc,
   kind asks and id open, under hrc-runtime.seat-annotations. HRC owns the
   schema; the namespace grants no writer authority or per-kind admission.
-  The body is v 1 with questions in the row grammar of section 3 of
-  docs/proposals/seat-asks.md r1.3 at 683f6921. Row ids are stable across
+  The body is v 1 with questions in the grammar of this record's
+  row_grammar block, which includes problem. Row ids are stable across
   edits and unique within the record. Readers retain valid rows and drop
   invalid rows; an invalid recommended option is dropped independently.
   The seat owns question content and row removal, a reviewer owns review
@@ -35,11 +35,11 @@ predicate: >
   Lance. Each uses its own exact scope and lane with the existing annotation
   admission and updatedAt CAS. Workflow-specific fields belong in the
   workflow's own annotations, not in this body.
-  The prae seat asks get operation reads the owner, including updatedAt
-  and updatedBy. create maps to a create-only annotation put, using the
-  existing expect.updatedAt null fence; update maps to annotation put
-  with --if-match carrying the existing updatedAt value. These writes
-  have reconciliation class fenced. prae seat ext act maps to the
+  prae ext get on the record key reads the owner, including updatedAt
+  and updatedBy. prae ext put maps to annotation put with --expect
+  '{"updatedAt": ...}' carrying the existing updatedAt value; the first
+  write uses '{"updatedAt": null}', the existing create-only fence. These
+  writes have reconciliation class fenced. prae ext act maps to the
   existing annotation action append with row action attributes; its
   class is unkeyed and it does not mutate the annotation. The kernel
   forwards caller identity and the fence without granting new authority.
@@ -65,6 +65,36 @@ predicate: >
   optional problem string, seat-owned question content kept through
   whole-record rewrites like the seat's other fields. A row without it
   stays valid. HRC changes no code; the body remains opaque to it.
+  Amendment 2026-12-15 (seat-asks r1.7, T-16714): other stays valid in a
+  row and readers ignore it. Every question takes a free-text answer
+  except a thread's Ready to complete row. HRC changes no code.
+row_grammar: |
+  Section 3 of seat-asks.md r1.7 in full (wrkq:ATT-00783, T-12239).
+
+  key:  {subject: "seat", ns: "hrc", kind: "asks", id: "open"}
+  body: {v: 1, questions: [row, …]}            // ≤ 64 KB serialized (annotation cap)
+
+  row:  {
+    id:          string,                          // unique within the record; stable across edits
+    ask:         string,                          // non-empty; the question, in the seat's words
+    options:     [{label: string, text?: string}],// ≥ 1; labels unique within the row; text defaults to label
+    recommended?: string,                         // one option label; dropped by readers if it names none
+    problem?:    string,                          // one or two plain sentences: what is happening and what is held up (T-12675)
+    why?:        string,                          // one sentence: the reason for the recommendation
+    task?:       "T-…",                           // the task the question belongs to; readers group by it
+    other?:      true,                            // accepted and ignored: Lance can answer every question in free text (c2 card contract §4)
+    dependsOn?:  "<sessionRef>#<rowId>",          // this row waits on another seat's row; never delivered on its own
+    review?:     {by: principal, verdict: "agree"|"disagree", why: string, recommend?: string, at: iso},
+    sent?:       {by: principal, runId?: string, at: iso, text: string}   # runId absent when HRC accepted the delivery without a run (controller-independence, T-12239 D7)
+  }
+
+  `problem` is the situation and `why` is the reason for the recommendation. A row without `problem` stays valid, because rows written before it must keep rendering.
+
+  Row validity (readers apply it; HRC does not): `id` unique, `ask` non-empty, `options` non-empty with unique labels. A reader keeps the valid rows and drops the rest; a record with no valid row reads as empty. The option shape is the T-12235 question shape so an existing `questions[]` renderer renders a row unchanged.
+
+  **Lifecycle, per row.** The seat adds a row when a question for its human arises, edits it while it is open, and removes it when answered (by any client) or moot. `sent` is stamped by whoever delivered the answer (`text` is what went to the seat, with the question in it, e.g. `1. Let Stella run the four live sends? — Approve.`); a sent row is shown greyed and leaves when the seat removes it on its next turn. Nobody else removes a seat's row. A row with `dependsOn` is folded under the row it names and is never delivered by itself. Partial answers: answered rows get `sent`, the rest stay open.
+
+  **Record-level.** An empty `questions` array is the "no open questions" state. **The seat never deletes the record:** it is created once (on the seat's first question, or as an empty record to answer a backstop ping) and persists until HRC retires it with the seat (`live_until`), so a reader comparing against its `updatedAt` always has a value; an absent record means "never created" and reads as `updatedAt = epoch` (Daedalus F1). `updatedAt` moves only when the seat, a reviewer or a deliverer writes; a turn that changes nothing writes nothing. Rotation changes nothing: the next generation reads its own open rows.
 authority: >
   Daedalus approval of the HRC-side seat-asks r1.2 at 7b76e6b7,
   resubmitted in EN-40748 on T-12239, 2026-11-02 UTC. Resolves F1 from
@@ -81,14 +111,18 @@ authority: >
   Daedalus approval EN-72075 of T-15354 specification etag 4 on 2026-12-03
   adopts the thread-member scope exception from product ruling R-00991
   (EN-71814 and implementation go EN-71857).
+  Lance's 2026-12-15 direction on T-16714 (wrkq:C-48646), that he can answer
+  any question in his own words, governs the other amendment.
 source:
   - wrkq:T-12239
+  - wrkq:T-16714
+  - wrkq:C-48646
   - wrkc:EN-40695
   - wrkc:EN-40748
   - wrkc:EN-40786
   - wrkc:EN-40871
-  - docs/proposals/seat-asks.md
-  - docs/proposals/praesidium-kernel.md
+  - wrkq:ATT-00783
+  - wrkq:ATT-00785
   - architecture/contracts/seat-annotations.yaml
   - crates/hrc-store/src/annotations.rs
   - wrkq:T-12360
@@ -98,7 +132,8 @@ source:
   - crates/hrc-domain/src/declarations.rs
   - crates/hrc-native/src/server/projection/kernel/mod.rs
 validation_scope: >
-  Requester owns section 8's real-facility round trip and stale CAS
+  Requester owns the real-facility round trip of section 8 of
+  wrkq:ATT-00783 and its stale CAS
   refusal, rotation stability, and two-client rendering and answer
   readback. T-12239's product gate 2 covers the F1 answered, emptied,
   later-question rearm sequence with the record continuously present.

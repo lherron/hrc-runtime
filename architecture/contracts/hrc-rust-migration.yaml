@@ -15,7 +15,7 @@ explicitly_unsupported_routes:
 approved_source:
   revision: d04a6f9d
   draft: r3.3 (facade-first ruling, seat.summon, and scoped preview and seat.restart amendments)
-  proposal: docs/proposals/hrc-rust-migration.md
+  proposal: wrkq:ATT-00786 (hrc-rust-migration.md)
   task: T-11441
   task_slug: rust-stage1-kernel-projector
   cardo_revision: 12bd05d758a936d12288bc0f102bb2833ecfa924
@@ -55,7 +55,7 @@ kernel_fold_amendment:
   task: T-12067
   task_slug: hrc-kernel-fold
   revision: 1e5109af
-  proposal: docs/proposals/hrc-rust-migration.md section 8.1
+  proposal: wrkq:ATT-00786 (hrc-rust-migration.md) section 8.1
   status: design approved by Daedalus 2026-10-29 in EN-38698; implementation and activation unverified
   authority: Lance's 2026-10-29 ruling that HRC embeds its kernel (no single-process cardo platform)
   boundary: kernel runs inside the owner rusthrc; hrc-kernel process, crate and install gate retire; brokers, aspc and injector unmoved
@@ -473,7 +473,7 @@ source:
   - commit:d5f9c555
   - wrkq:T-11527
   - wrkc:EN-33680
-  - docs/proposals/hrc-rust-migration.md
+  - wrkq:ATT-00786
   - commit:e159381c1524a40921893601f9e858fc8645843e
   - wrkq:T-11441
   - wrkc:EN-32623

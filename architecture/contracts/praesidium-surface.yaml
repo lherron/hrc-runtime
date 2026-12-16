@@ -150,8 +150,8 @@ source:
   - wrkc:EN-45079
   - wrkc:EN-47473
   - wrkc:EN-47477
-  - docs/proposals/praesidium-kernel.md
-  - docs/proposals/praesidium-document.md
+  - wrkq:ATT-00785
+  - wrkq:ATT-00784
   - architecture/contracts/seat-asks.yaml
   - architecture/contracts/seat-streams.yaml
   - architecture/contracts/seat-annotations.yaml
