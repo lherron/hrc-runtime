@@ -563,6 +563,11 @@ export type HrcSteerFence = {
  * `keyLookup: 'miss'` says the seat's home holds no earlier attempt under this
  * idempotency key for the expected host session; a refusal made before the
  * home looked the key up omits it.
+ *
+ * A `not_written` error frees the key, so the same key can be retried and
+ * delivers once. Every other result keeps it. `reason:
+ * 'steer_delivery_indeterminate'` answers a repeat whose earlier attempt HRC
+ * cannot settle; further repeats answer the same and never send.
  */
 export type HrcSteerRefusalDetail = {
   deliveryEvidence?: 'not_written' | undefined

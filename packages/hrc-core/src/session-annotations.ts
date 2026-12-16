@@ -58,6 +58,7 @@ export type ReadSessionAnnotationPresenceRequest = {
   laneRef?: string | undefined
   /** Scopes examined per page. Defaults to 1000, the maximum. */
   limit?: number | undefined
+  /** Valid only with the ns, laneRef and includeMembership that produced it. */
   cursor?: string | undefined
   /** Include compact entry-node membership for every scope examined. */
   includeMembership?: boolean | undefined
