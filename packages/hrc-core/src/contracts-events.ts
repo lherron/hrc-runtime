@@ -71,6 +71,13 @@ export type HrcEventCategory =
 /** `'hrcpty'`: a seat hosted by its hrc-pty supervisor, no tmux (T-12046). */
 export type HrcLifecycleTransport = 'sdk' | 'tmux' | 'headless' | 'hrcpty'
 
+/**
+ * The opt-in view of how to show each prompt (`inputPresentation=v1`). It needs
+ * an exact scope, lane, host session and generation. The event itself never
+ * changes. An older node omits the field: do not treat its rows as presented.
+ * After `partial` coverage or an `input_presentation_incomplete` gap, rebuild
+ * from a confirmed view.
+ */
 export type HrcInputPresentationVersion = 'v1'
 
 export type HrcInputPresentationCoverage = {
@@ -100,6 +107,12 @@ type InputPresentationIdentity = {
   runId: string
 }
 
+/**
+ * `admission`: the input as HRC admitted it. `executed` and `absorbed`: the
+ * prompt moved to the turn that carried it, with the original row in `source`.
+ * `startup`: the prompt a Claude launch started with. `startup_echo`: the
+ * harness's own copy of that prompt.
+ */
 export type HrcInputPresentation = InputPresentationIdentity &
   (
     | ({ kind: 'admission'; inputId: string } & HrcInputPresentationContext)
@@ -200,9 +213,12 @@ export type HrcBoundedEventStreamRecord =
     }
 
 export type HrcEventTail = {
+  /** Oldest first, although the page is selected newest first. */
   events: HrcLifecycleEvent[]
   ledgerIncarnationId: string
+  /** The whole ledger's head, not this page's edge. */
   headHrcSeq: number
+  /** Older rows that match the filters exist before this page. */
   truncated: boolean
   inputPresentation?: HrcInputPresentationCoverage | undefined
 }

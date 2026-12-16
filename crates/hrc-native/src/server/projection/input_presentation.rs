@@ -667,6 +667,8 @@ fn absorbed(
     let Some((rank, proof)) = absorption_index(&rows, input) else {
         return Ok(Decoration::Plain);
     };
+    // The producer events can arrive in either order. Only the milestone whose
+    // count matches the proof's place in the raw rows is sure to follow it.
     let count = milestone_count(db, event, run_id, run, input, "handed_to_harness")?;
     if count != rank {
         return Ok(Decoration::Plain);

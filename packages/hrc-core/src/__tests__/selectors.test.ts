@@ -1,10 +1,6 @@
 /**
  * RED/GREEN TDD tests for HRC selector parsing and normalization (T-00949)
  *
- * Spec reference: docs/target-handles.md (handle/scope-ref grammar) and
- * docs/monitor-spec.md §5 (monitor selectors). The original plan doc is gone
- * — see wrkq T-00946.
- *
  * Selectors identify sessions for HRC operations. Two kinds:
  *   - Stable selectors: { sessionRef } — used for mutating APIs (resolve, ensure, dispatch, clear-context)
  *   - Concrete selectors: { hostSessionId } — allowed only for interrupt, terminate, capture, attach
@@ -182,7 +178,7 @@ describe('Selector kind guards (T-00949)', () => {
 })
 
 // ===================================================================
-// Monitor selector grammar (T-01285 / docs/monitor-spec.md §5)
+// Monitor selector grammar (T-01285)
 // ===================================================================
 
 const monitorSelectorCases = [

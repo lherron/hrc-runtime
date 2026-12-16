@@ -52,5 +52,5 @@ since T-12756: `hrc index status|rebuild`, `hrc admin runtime`, `hrc capture rel
   path. When a Gotcha stops being true, delete it, or say which commit ended it.
 - Re-drive a feature after any change to its code. Put the evidence under your task's `artifact_dir` in
   [SKILL.md](../SKILL.md)'s layout and update the file's last lines.
-- `docs/` (cli-surface, cli-reference, lifecycle-event-tail, atomic-install, isolated-daemon-smoke-recipe)
-  says what was specified. These files say what the installed build does and how to watch it do it.
+- `docs/` (cli-reference, atomic-install, isolated-daemon-smoke-recipe) and the architecture records
+  say what was specified. These files say what the installed build does and how to watch it do it.

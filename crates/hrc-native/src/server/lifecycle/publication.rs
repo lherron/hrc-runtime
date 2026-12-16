@@ -1,4 +1,20 @@
 //! Detached, durable publication observers. No lifecycle projection writes.
+//!
+//! Posts `session.*`, `turn.*` and `server.*` facts to wrkq project timelines
+//! (`wrkp log <project> --type 'session.*'`). Rules for changing one:
+//!
+//! - The first part of a type names the subject, never the producer. wrkq
+//!   would accept `hrc.session_started`, so only review catches it.
+//! - Consumers rely on the type and attribute names. Add one; never rename or
+//!   reuse one. Consumers treat an unknown `cause` as some other door.
+//! - Attribute order is what a person reads first in `wrkp log`. Don't sort it.
+//! - No prompt, message or tool text is published, and no transport on a birth:
+//!   no runtime exists yet, so it would be a guess.
+//! - A failed post never fails the birth or turn it describes.
+//!
+//! One session can have several runtimes, so `started` and `ended` repeat. A
+//! consumer keeps the latest fact per `session`. A cold one takes
+//! `wrkp cursor <project>` first, lists sessions, then replays from the cursor.
 use super::{Shared, stderr_json};
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -254,6 +270,8 @@ fn birth_fact(server: &Shared, e: &Value, node: &str) -> Result<Option<Value>> {
         return Ok(None);
     };
     let p = &e["payload"];
+    // The door this session came through. Mail and a person both summon, and
+    // nothing here tells them apart. A remote `assignment` reports `summon`.
     let cause =
         if s.get("priorHostSessionId").is_some() || s["generation"].as_i64().unwrap_or(0) > 1 {
             "rotation"
@@ -452,6 +470,9 @@ fn turn_fact(
         line,
     ))
 }
+/// Post to the task's timeline, or to the project's when wrkq can't resolve the
+/// task. wrkq refuses a task and project that disagree, so never send both. The
+/// full selector always survives in `seat`.
 async fn post_session(server: &Shared, mut fact: Value) -> Result<()> {
     let project = fact.as_object_mut().unwrap().remove("project").unwrap();
     let task = fact["attributes"]["task"].as_str().map(str::to_owned);

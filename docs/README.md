@@ -10,7 +10,6 @@ machine-checked records and how to regenerate their summaries.
 | --- | --- | --- | --- |
 | [Architecture boundaries](architecture-overview.md) | guide | | |
 | [CLI workflows](cli-reference.md) | guide | | |
-| [Target handles](target-handles.md) | spec | `crates/hrc-common/src/scope.rs`, `crates/hrc-cli/src/selectors.rs`, `crates/hrc-cli/src/monitor/selector.rs` | `crates/hrc-cli/e2e/differential.py` |
 | [Development workflow](development-workflow.md) | guide | | |
 | [Operations runbook](operations-runbook.md) | guide | | |
 | [Fleet deployment](fleet-deployment.md) | guide | | |
@@ -38,9 +37,6 @@ machine-checked records and how to regenerate their summaries.
 | Document | Kind | Code | Grader |
 | --- | --- | --- | --- |
 | [Host participant lifecycle](../architecture/contracts/host-participant-lifecycle.md) | spec | `crates/hrc-native/src/server/broker/participants/**`, `crates/hrc-store/src/participants.rs`, `crates/hrc-native/src/server/placement/runtime_views.rs` | `crates/hrc-native/e2e/participant_*.py`, `crates/hrc-native/e2e/participants.py` |
-| [Session and turn project events](../architecture/contracts/session-project-events.md) | spec | `crates/hrc-native/src/server/lifecycle/publication.rs` | `crates/hrc-native/e2e/n3_publication.py` |
-| [Lifecycle event tail](lifecycle-event-tail.md) | spec | `crates/hrc-native/src/server/projection/lifecycle_events.rs`, `crates/hrc-store/src/events.rs` | `crates/hrc-native/e2e/n3_events.py`, `crates/hrc-native/e2e/events_kind_filter.py` |
-| [Monitor contract](monitor-spec.md) | spec | `crates/hrc-cli/src/monitor/**`, `crates/hrc-store/src/monitor_read.rs` | `crates/hrc-cli/e2e/monitor_idle.py`, `crates/hrc-cli/e2e/differential.py` |
 | [Federated input and interrupt](../architecture/contracts/federated-input-interrupt.yaml) | record | | |
 | [Invocation payload storage](../architecture/contracts/invocation-payload-storage.yaml) | record | | |
 | [Member continuity read](../architecture/contracts/member-continuity-read.yaml) | record | | |

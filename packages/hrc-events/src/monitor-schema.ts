@@ -1,9 +1,8 @@
 /**
  * Monitor-domain event schema.
  *
- * Defines the shape of stdout lines emitted by `hrc monitor` (§10 of
- * docs/monitor-spec.md) and the result / failure-kind discriminators
- * mandated by FROZEN answers Q2 and Q5.
+ * Defines the shape of stdout lines emitted by `hrc monitor` and the result /
+ * failure-kind discriminators.
  *
  * These are the *monitor output* types, distinct from the hook-derived
  * session events in events.ts / schemas.ts. Hook-derived events flow
@@ -60,8 +59,8 @@ export const MonitorResultSchema = z.enum(MonitorResult)
  * the monitor final event also carries a `failureKind` to classify the
  * root cause — when determinable.
  *
- * `unknown` is emitted when the harness does not provide enough signal
- * to classify. We never guess success.
+ * Today's native CLI writes only `runtime`, and only on stream events: a
+ * wait's final event carries no failureKind. We never guess success.
  */
 export const MonitorFailureKind = [
   'model',
@@ -97,7 +96,7 @@ export type ContextChangedReason = (typeof ContextChangedReason)[number]
 export const ContextChangedReasonSchema = z.enum(ContextChangedReason)
 
 // ============================================================================
-// Monitor event names  (§10 stable set)
+// Monitor event names
 // ============================================================================
 
 /**
@@ -146,7 +145,7 @@ const isoTimestampSchema = z.string().refine(
 )
 
 // ============================================================================
-// Monitor event envelope  (§10 JSON line shape)
+// Monitor event envelope
 // ============================================================================
 
 /**

@@ -15,7 +15,8 @@ retired — GET `/v1/surfaces`, `/v1/transcript-index/status`; POST `/v1/runtime
 annotation routes (6 of them, the seat-handoffs and sessions/work routes, are prae-rev1's; 3 are kernel-module doors). This feature drives the
 observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`dispatch_inner`,
 `implemented`), `server/projection/{lifecycle_events,streams}.rs`, `server/placement/federation/routing.rs`,
-`server/front/proxy.rs`, `crates/hrc-store/src/events.rs`. Contract: `docs/lifecycle-event-tail.md`.
+`server/front/proxy.rs`, `crates/hrc-store/src/events.rs`. Contract: the
+`bounded-lifecycle-event-observation` record and the hrc-core event types.
 
 ## Sub-features
 

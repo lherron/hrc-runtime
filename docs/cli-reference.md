@@ -15,6 +15,25 @@ Use `hrc` for the operator and daemon surfaces. `hrc <command> --help`
 shows the options supported by the installed CLI. `hrc info` explains the
 agent and human views, and `hrc admin --help` lists maintenance commands.
 
+## Address a seat
+
+A handle is `agent[@project[:task][/role]][~lane]`, for example
+`cody@agent-spaces:T-123/reviewer~repair`. HRC stores and prints it as a
+session ref: `agent:cody:project:agent-spaces:task:T-123:role:reviewer/lane:repair`.
+Neither form names the node a seat lives on.
+
+- **Task and lane:** an omitted task is `ASP_DEFAULT_TASK`, or `primary`. An
+  omitted lane is `main`.
+- **Project:** `run`, `start` and `attach` fill in an omitted project from
+  `--project-id`, then `ASP_PROJECT`, then the current directory. At a
+  terminal, the current directory wins over `ASP_PROJECT`, with a note on
+  stderr.
+- **Monitor commands never fill in the project.** There, `clod` is a seat with
+  no project, so write `clod@hrc-runtime`.
+- **Other selectors:** monitor commands read a bare string as a handle. For
+  anything else use a prefix: `runtime:`, `host:`, `scope:`, `session:`,
+  `msg:` or `seq:`.
+
 ## Start and attach
 
 From a real terminal, `hrc run cody@agent-spaces` starts or reuses the
@@ -52,8 +71,7 @@ An already live runtime reports
 `initialPrompt.delivered: false`. See
 `crates/hrc-native/src/server/broker/start.rs#Claim.start`.
 
-The [target handle contract](/docs/hrc-runtime/target-handles) describes scope and lane
-identity. The [operations runbook](/docs/hrc-runtime/operations-runbook#viewer-and-mail-delivery-ownership)
+The [operations runbook](/docs/hrc-runtime/operations-runbook#viewer-and-mail-delivery-ownership)
 describes the viewer and mail owners.
 
 ### Place a viewer tab
@@ -96,8 +114,19 @@ the observer subscribes.
 Use `hrc monitor events <invocationId> --seq 20..80 --ndjson` for
 post-mortem evidence, including retired runtimes. These sequences belong to
 the broker invocation. Monitor conditions use the HRC lifecycle ledger's
-`hrcSeq`. The monitor contract in `docs/monitor-spec.md` defines condition
-and exit semantics.
+`hrcSeq`.
+
+`hrc monitor wait --help` lists the conditions and exit codes. Four rules are
+easy to miss:
+
+- A wait reports success only when it saw the evidence. Silence ends as a
+  timeout, a stall or a dead runtime, never as success.
+- `--since` with a duration can reach back to an earlier attempt and match its
+  old ending. Scripts should pass an exact `hrcSeq`.
+- `--stall-after` watches the whole ledger, so other seats' events keep it from
+  firing. Use `--timeout` to bound a wait on one seat.
+- `show` and `watch` on a handle without a role include that seat's role
+  children. A wait needs one runtime, and refuses if several match.
 
 ## Session continuity
 
