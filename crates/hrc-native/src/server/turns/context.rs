@@ -349,7 +349,7 @@ pub(super) async fn rotate_checked(
         .ok_or_else(|| ApiError::missing_host(&next))?;
         // The successor host is new: the only runtime it can hold is a
         // concurrent successor birth, which this start reuses (T-12418).
-        super::attached::start(server, next_session, intent, false, None).await?;
+        super::attached::start(server, next_session, intent, None).await?;
     }
     Ok(json!({"hostSessionId":next,"generation":generation + 1,"priorHostSessionId":host}))
 }

@@ -14,7 +14,7 @@ use super::{
 };
 use axum::{
     Json,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use rusqlite::OptionalExtension;
@@ -138,12 +138,77 @@ pub async fn start(
     server: &Shared,
     session: Value,
     intent: Value,
-    fresh_pty: bool,
     gate: Option<&Mutex<Option<broker::AttachGate>>>,
 ) -> Result<Value, ApiError> {
-    start_carrying(server, session, intent, fresh_pty, gate, None)
+    start_carrying(server, session, intent, gate, None)
         .await
         .map(|(started, _)| started)
+}
+
+/// The host session's newest runtime, after its liveness is settled, when a
+/// start would select it.
+async fn live_runtime(server: &Shared, host: &str) -> Result<Option<db::Rt>, ApiError> {
+    let newest = || -> Result<Option<db::Rt>, ApiError> {
+        let db = server.read()?;
+        let id: Option<String> = db
+            .sqlite
+            .query_row(
+                "SELECT runtime_id FROM runtimes WHERE host_session_id=? ORDER BY created_at DESC, runtime_id DESC LIMIT 1",
+                [host],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(anyhow::Error::from)?;
+        Ok(match id {
+            Some(id) => db::runtime(&db.sqlite, &id)?,
+            None => None,
+        })
+    };
+    let Some(rt) = newest()? else {
+        return Ok(None);
+    };
+    lease::reconcile_liveness(server, &rt.runtime_id).await?;
+    Ok(newest()?.filter(|r| {
+        r.controller_kind.as_deref() == Some("harness-broker")
+            && r.status != "failed"
+            && !lease::unavailable(&r.status)
+    }))
+}
+
+/// `fresh_pty` (`--force-restart`): end the live runtime and keep its
+/// conversation, so the start that follows births a runtime that resumes it.
+/// ASP admits the selection first: a start it would refuse leaves the live
+/// seat alone. The caller needs the terminate door's authority over the
+/// runtime it ends. Returns the session as the retirement left it.
+pub async fn replace_live(
+    server: &Shared,
+    headers: &HeaderMap,
+    session: Value,
+    intent: &Value,
+) -> Result<Value, ApiError> {
+    let host = session["hostSessionId"].as_str().unwrap_or("").to_owned();
+    let _seat = broker::session_gate(server, &session).await;
+    broker::require_active_host(server, &session)?;
+    let Some(rt) = live_runtime(server, &host).await? else {
+        return Ok(session);
+    };
+    super::lifecycle::authorize_operator(
+        server,
+        headers,
+        "replace a live runtime",
+        Some(&rt.runtime_id),
+    )?;
+    let current = || -> Result<Value, ApiError> {
+        server
+            .read()?
+            .session(&host)?
+            .ok_or_else(|| ApiError::missing_host(&host))
+    };
+    let session = current()?;
+    let seed = super::revival::effective_seed(&server.read()?.sqlite, &session)?;
+    broker::admit_selection(server, &session, intent, &seed).await?;
+    super::control::retire(server, &rt, "replaced by a forced restart", "force-restart").await?;
+    current()
 }
 
 /// A caller prompt and its minted run (T-14472, claim-and-start coldBirth).
@@ -319,7 +384,6 @@ pub async fn start_successor(
         server,
         session,
         intent,
-        false,
         None,
         carry,
         SelectionCheck::Successor(successor),
@@ -331,7 +395,6 @@ pub async fn start_claim(
     server: &Shared,
     session: Value,
     intent: Value,
-    fresh_pty: bool,
     carry: Option<Carry<'_>>,
 ) -> Result<(Value, Option<Value>), ApiError> {
     let directives = super::compile::summon_directives(&intent).unwrap_or(Value::Null);
@@ -343,7 +406,7 @@ pub async fn start_claim(
     } else {
         SelectionCheck::None
     };
-    start_selected(server, session, intent, fresh_pty, None, carry, check).await
+    start_selected(server, session, intent, None, carry, check).await
 }
 
 enum SelectionCheck<'a> {
@@ -360,27 +423,16 @@ pub async fn start_carrying(
     server: &Shared,
     session: Value,
     intent: Value,
-    fresh_pty: bool,
     gate: Option<&Mutex<Option<broker::AttachGate>>>,
     carry: Option<Carry<'_>>,
 ) -> Result<(Value, Option<Value>), ApiError> {
-    start_selected(
-        server,
-        session,
-        intent,
-        fresh_pty,
-        gate,
-        carry,
-        SelectionCheck::None,
-    )
-    .await
+    start_selected(server, session, intent, gate, carry, SelectionCheck::None).await
 }
 
 async fn start_selected(
     server: &Shared,
     mut session: Value,
     intent: Value,
-    fresh_pty: bool,
     gate: Option<&Mutex<Option<broker::AttachGate>>>,
     carry: Option<Carry<'_>>,
     check: SelectionCheck<'_>,
@@ -414,36 +466,7 @@ async fn start_selected(
         }
         session = current;
     }
-    let existing = {
-        let db = server.read()?;
-        let id: Option<String> = db
-            .sqlite
-            .query_row(
-                "SELECT runtime_id FROM runtimes WHERE host_session_id=? ORDER BY created_at DESC, runtime_id DESC LIMIT 1",
-                [&host],
-                |r| r.get(0),
-            )
-            .ok();
-        match id {
-            Some(id) => db::runtime(&db.sqlite, &id)?,
-            None => None,
-        }
-    };
-    if let Some(rt) = &existing {
-        lease::reconcile_liveness(server, &rt.runtime_id).await?;
-    }
-    let live = match existing {
-        Some(rt) => {
-            let db = server.read()?;
-            db::runtime(&db.sqlite, &rt.runtime_id)?.filter(|r| {
-                r.controller_kind.as_deref() == Some("harness-broker")
-                    && r.status != "failed"
-                    && !lease::unavailable(&r.status)
-            })
-        }
-        None => None,
-    };
-    if let Some(rt) = live.filter(|_| !fresh_pty) {
+    if let Some(rt) = live_runtime(server, &host).await? {
         if let Some(successor) = successor {
             successor.check_live(server, &session, &rt, None)?;
             if carry.is_some() {
@@ -536,7 +559,11 @@ fn result_runtime(result: &Value) -> Option<String> {
     result["runtimeId"].as_str().map(str::to_owned)
 }
 
-pub async fn prepare(server: &Shared, body: Value) -> Result<Response, ApiError> {
+pub async fn prepare(
+    server: &Shared,
+    headers: &HeaderMap,
+    body: Value,
+) -> Result<Response, ApiError> {
     let req = request(&body)?;
     let session = {
         let db = server.read()?;
@@ -546,6 +573,11 @@ pub async fn prepare(server: &Shared, body: Value) -> Result<Response, ApiError>
     let session = if req.prompt.is_none() {
         super::context::auto_rotate(server, session, req.allow_stale, "prepare-attached-run")
             .await?
+    } else {
+        session
+    };
+    let session = if req.fresh_pty {
+        replace_live(server, headers, session, &req.intent).await?
     } else {
         session
     };
@@ -575,7 +607,7 @@ pub async fn prepare(server: &Shared, body: Value) -> Result<Response, ApiError>
                     )
                     .await
                 }
-                None => start(&server, session, req.intent, req.fresh_pty, Some(&gate)).await,
+                None => start(&server, session, req.intent, Some(&gate)).await,
             }
         })
     };

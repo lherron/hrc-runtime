@@ -587,7 +587,7 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         }
     } else if method == Method::POST && uri.path() == "/v1/runtimes/start" {
         match parse_body(&body) {
-            Ok(value) => start::handle(server, value).await,
+            Ok(value) => start::handle(server, &headers, value).await,
             Err(e) => Err(e),
         }
     } else if method == Method::POST && uri.path() == "/v1/runtimes/inspect" {
@@ -709,7 +709,7 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
     {
         match parse_body(&body) {
             Ok(value) if uri.path() == "/v1/runs/prepare-attached" => {
-                attached::prepare(server, value).await
+                attached::prepare(server, &headers, value).await
             }
             Ok(value) => attached::resume(server, value).await,
             Err(e) => Err(e),

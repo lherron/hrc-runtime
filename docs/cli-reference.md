@@ -30,8 +30,9 @@ with the presentation it already has: a conflicting `start` flag exits 0 and
 returns the same `runtimeId`. Read `transport` in the output to see what is
 running. `run` on a live headless runtime fails with `runtime_unavailable`
 ("attach is only available for interactive runtimes") and leaves the runtime
-intact. To change the presentation and keep the conversation, run
-`hrc runtime terminate <runtimeId> --no-drop-continuation`, then start again.
+intact. To change the presentation and keep the conversation, add
+`--force-restart`. It ends the live runtime, even in the middle of a turn, and
+starts a new one that resumes the conversation.
 
 For a fresh roster claim, use `start --on-conflict suffix` to choose the
 next free slot or `--on-conflict reject` to claim one exact scope. Read the

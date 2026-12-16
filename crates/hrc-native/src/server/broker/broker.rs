@@ -1471,7 +1471,7 @@ mod seat_gate_tests {
         let next = crate::server::context::session(&server, &next).unwrap();
         require_active_host(&server, &next).expect("the successor host is live");
         // The attached/start door (red-fault1's door) refuses before any compile.
-        let error = crate::server::attached::start(&server, old, intent(), false, None)
+        let error = crate::server::attached::start(&server, old, intent(), None)
             .await
             .unwrap_err();
         assert_retired(error, &host);
@@ -1499,7 +1499,7 @@ mod seat_gate_tests {
         let second = {
             let (server, session) = (server.clone(), session.clone());
             tokio::spawn(async move {
-                crate::server::attached::start(&server, session, intent(), false, None).await
+                crate::server::attached::start(&server, session, intent(), None).await
             })
         };
         tokio::time::sleep(Duration::from_millis(200)).await;

@@ -16,7 +16,7 @@ use super::{
 };
 use axum::{
     Json,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -85,12 +85,16 @@ fn required(body: &Value, field: &str, message: String) -> Result<String, ApiErr
         .ok_or_else(|| ApiError::bad(message, Some(json!({"field":field}))))
 }
 
-pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> {
+pub async fn handle(
+    server: &Shared,
+    headers: &HeaderMap,
+    body: Value,
+) -> Result<Response, ApiError> {
     if !body.is_object() {
         return Err(ApiError::bad("request body must be an object", None));
     }
     let policy = match body.get("conflictPolicy") {
-        None => return ensure(server, &body).await,
+        None => return ensure(server, headers, &body).await,
         Some(v) if v == "reject" => "reject",
         Some(v) if v == "suffix" => "suffix",
         Some(v) if v == "confirm" => "confirm",
@@ -199,7 +203,7 @@ fn cold_birth(body: &Value, intent: &Value) -> Result<bool, ApiError> {
 
 /// The ensure shape (parseEnsureRuntimeRequest): auto-rotate a stale session,
 /// then startRuntimeForSession.
-async fn ensure(server: &Shared, body: &Value) -> Result<Response, ApiError> {
+async fn ensure(server: &Shared, headers: &HeaderMap, body: &Value) -> Result<Response, ApiError> {
     let host = required(body, "hostSessionId", "hostSessionId is required".into())?;
     if !body["intent"].is_object() {
         return Err(missing_intent("intent is required"));
@@ -226,8 +230,12 @@ async fn ensure(server: &Shared, body: &Value) -> Result<Response, ApiError> {
         return Err(prompt_unported());
     }
     let session = context::auto_rotate(server, session, allow_stale, "runtime-start").await?;
-    let started =
-        attached::start(server, session, intent, style == Some("fresh_pty"), None).await?;
+    let session = if style == Some("fresh_pty") {
+        attached::replace_live(server, headers, session, &intent).await?
+    } else {
+        session
+    };
+    let started = attached::start(server, session, intent, None).await?;
     Ok(Json(with_identity(server, started)?).into_response())
 }
 
@@ -377,7 +385,6 @@ struct Claim {
     scope: Scope,
     intent: Value,
     key: String,
-    restart: Option<&'static str>,
     summon_intent: Option<&'static str>,
     hash: String,
     /// coldBirth append-to-priming: deliver initialPrompt on the call that births.
@@ -506,7 +513,6 @@ impl Claim {
             scope,
             intent,
             key,
-            restart,
             summon_intent,
             hash,
             cold_birth,
@@ -683,20 +689,13 @@ impl Claim {
             prompt: self.intent["initialPrompt"].as_str().unwrap_or(""),
             run_id: &run_id,
         });
+        // A claim meets a live runtime only on a keyed replay or a lost race.
+        // Either returns that runtime, whatever restartStyle asks.
         let started = match successor {
             Some(successor) => {
                 attached::start_successor(server, session.clone(), intent, carry, successor).await
             }
-            None => {
-                attached::start_claim(
-                    server,
-                    session.clone(),
-                    intent,
-                    self.restart == Some("fresh_pty"),
-                    carry,
-                )
-                .await
-            }
+            None => attached::start_claim(server, session.clone(), intent, carry).await,
         };
         STARTING.lock().unwrap().remove(&host);
         let started = match started {

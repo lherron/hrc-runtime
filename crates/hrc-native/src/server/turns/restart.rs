@@ -575,8 +575,8 @@ async fn rotate_and_launch(
         .filter(|v| !v.is_null())
         .cloned()
         .unwrap_or(intent);
-    // Reuse, not fresh_pty: a runtime on the new successor host can only be a
-    // concurrent successor birth (T-12418).
+    // A runtime already on the new successor host can only be a concurrent
+    // successor birth (T-12418): the start reuses it.
     let run_id = format!("run-{}", uuid::Uuid::new_v4());
     let carry = first_turn.map(|prompt| attached::Carry {
         prompt,
@@ -595,15 +595,7 @@ async fn rotate_and_launch(
             .await
         }
         None => {
-            attached::start_carrying(
-                server,
-                successor.clone(),
-                successor_intent,
-                false,
-                None,
-                carry,
-            )
-            .await
+            attached::start_carrying(server, successor.clone(), successor_intent, None, carry).await
         }
     };
     let launch = match started {

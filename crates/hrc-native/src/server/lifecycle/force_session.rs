@@ -420,7 +420,7 @@ async fn create(
     body["runtimeIntent"] = intent;
     let started = match match guard.as_ref() {
         Some(guard) => start::force_claim(server, body, guard).await,
-        None => start::handle(server, body).await,
+        None => start::handle(server, &HeaderMap::new(), body).await,
     } {
         Ok(response) => {
             let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
