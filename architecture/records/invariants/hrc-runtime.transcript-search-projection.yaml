@@ -78,17 +78,21 @@ required_tests:
   - T-16753 prune contract gates 6, 7 and 9 for mark-gated retention, one-time refill, and terminal-key migration and reindex
   - T-08015 installed max3 background-backfill and live-transcript round-trip
 last_verified: >
+  2026-12-16 T-16753 at 6f673aaf. kept_turns.py runs contract gates 6, 7 and 9
+  on a copy of max3's ledger, 37 checks. The refill then loaded 111,078 turns
+  on max3, 3,054 on svc and 1,011 on hrcdev, and each stored row was compared
+  with its line in the lake's file. The lake's own count, contract gate 8,
+  follows the next nightly reconcile.
   2026-12-16 T-16741 private-daemon evidence in recovered_prompts.py and
   result.txt verifies recovery from copied incident events, placement in
   a terminated segment, open-turn indexing on terminal, and replay through
-  reindex. Installed node recovery evidence remains pending. Prior
-  verification was the 2026-09-04 design approval.
+  reindex. 183 messages were then recovered and read back on max3 and
+  alphawin. Prior verification was the 2026-09-04 design approval.
 design_review: >
   2026-12-16 approval of T-16753 etag 6. Source review confirmed terminal
   sequence identifies the ending across late prose. The submitted SQLite
   probe on copied max3 rows covers early prose, a split, ID allocation
-  after deletion and FTS integrity. Implementation and installed refill
-  evidence are pending.
+  after deletion and FTS integrity.
 reopen_when: Source-ledger authority or retention, the terminal alphabet, invocation-sequence segmentation or repair, turn key or row ID stability, kept-turn eligibility or refill, prose extraction or finality, cursor freshness, score normalization or aggregation, pointer identity or facets, package and daemon ownership, deletion coupling, or the local trust boundary changes.
 supersedes: []
 superseded_by: []

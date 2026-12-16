@@ -298,7 +298,8 @@ design_review: >
   Standing disposition compaction keeps its existing owner, age and cursor
   predicates. The mark-gated cascade supersedes the explicit ledger-inclusive
   and age-based deletion forms, and disposition releases a hold by recording
-  an outcome. Implementation and installed evidence are pending.
+  an outcome. Its acceptance at 6f673aaf records a disposition that deletes
+  nothing, then the marked prune taking that runtime.
   2026-12-16 Daedalus approved T-16741 etag 4 answering EN-89777.
   Source review verified the live echo and stop/drain exclusions.
   The task artifact records private-daemon recovery against copied

@@ -42,12 +42,15 @@ required_tests:
   - T-12855 prune contract gates 1, 2 and 5 on a real ledger copy and a scratch daemon
   - T-07598 store transaction, threshold-parity, dedupe, hydration, and missing-blob gates
   - T-07598 bounded raw-row federation, multipart retry, identity-isolation, and hrcdev round-trip gates
-last_verified: 2026-08-26 design approval; implementation gates pending
+last_verified: >
+  2026-12-16 T-16753 at 6f673aaf. On a copy of max3's ledger the marked prune
+  and sweep removed the ledgers of 887 runtimes and kept their turns under the
+  limit, and both retired prune forms were refused without deleting a runtime.
+  The T-07598 storage gates date from the 2026-08-26 design approval.
 design_review: >
   2026-12-16 approval of T-16753 etag 6 verified the distinction between
   mark-gated history purge and independent nightly metadata retention.
   The two former runtime prune forms are retired by the approved design.
-  Implementation and installed evidence are pending.
 reopen_when: Ledger retention, spill threshold, carrier authority, hydration visibility, blob identity, federation ordering or retry semantics, or deletion authority changes.
 supersedes: []
 superseded_by: []
