@@ -44,21 +44,22 @@ predicate: >
   against the frozen selected execution; an absent allocator, socket, pane, or
   dispatch binding refuses rather than silently degrading the viewer. A
   terminal/tmux surface retains terminal-pane allocation, and a nonterminal
-  websocket-unix/tmux surface retains observer-pane allocation. Before a producer-selected
-  public start returns or delivers into a live harness-broker runtime, HRC
-  checks the explicit presentation against its durable live presentation and
-  refuses a mismatch without mutation. Concrete-harness tmux-tui and observer
-  retain their existing routes. For operator none, HRC
+  websocket-unix/tmux surface retains observer-pane allocation. An explicit
+  presentation constrains a birth. A public start that selects a live
+  harness-broker runtime returns or delivers into it with the presentation it
+  was born with. Concrete-harness tmux-tui and observer retain their existing
+  routes. For operator none, HRC
   admits only a producer-selected false value with compile-request provenance
   and an execution without a required terminal, terminal host, or presentation
   surface. presentationFulfillment remains a producer recipe-capability label;
   attachable without a surface is valid and never causes HRC to allocate a
   presentation. Any mismatch refuses before P, allocation, worker effect, or
   body write; HRC never removes a terminal or viewer from the producer result.
-  Retry and launch reread the frozen constraint and selected execution. An explicit
-  presentation mismatch never mutates or silently replaces a live runtime,
-  while omission reuses its established birth variant when ordinary lifecycle
-  admission permits it. This is a clean v2 cutover. HRC neither accepts nor
+  Retry and launch reread the frozen constraint and selected execution. A start
+  never mutates or replaces a live runtime because of its presentation. An
+  explicit forced restart retires the selected live runtime under the terminate
+  door's authority, keeps the continuation, and follows ordinary start
+  admission. This is a clean v2 cutover. HRC neither accepts nor
   translates v1 selection
   fields, plural profiles, profile hashes, route choices, aliases or driver
   requests. Existing v1 harness-broker prepared operations are cancelled or
@@ -111,6 +112,7 @@ source:
   - wrkq:T-08207
   - wrkq:T-08690
   - wrkq:T-09274
+  - wrkq:T-16730
   - wrkq:T-08542
   - wrkq:T-01862
   - architecture/records/invariants/hrc-runtime.asp-toolchain-selection.yaml
@@ -136,19 +138,26 @@ required_tests:
   - isolated A-to-B acceptance records the rollback pair before first v2 persistence, proves HRC B rejects ASP A/v1 compile before P, observes selected and running ASP B identities, then proves a fresh v2 birth and dead-seat v2 reprovision using old continuation
   - corrupted frozen execution release, unavailable aspd before boundary P, and post-boundary release/worker mismatch refuse without fallback or reprepare
   - T-09274 freezes requested false before P, admits the published false compile-request nonterminal no-surface Codex plan even when static fulfillment is attachable, and rejects selected-true, wrong-provenance, terminal, or surfaced responses before allocation; omitted/default and explicit viewer controls remain unchanged
-  - T-09274 neutral v2 tmux-tui freezes requested true before P and uses the producer-selected hosting/surface through both public start and turn doors; selected-true/compile-request terminal tmux hosting with a present terminal/tmux or websocket-unix/tmux surface is required before effects, including the published Codex viewer plan; terminal-required websocket-unix/tmux hosting freezes one observer socket in paths and worker argv, allocates the viewer pane rather than the terminal-only pane, and passes the same socket to renderer dispatch, with missing or mismatched binding refused; public-start reuse checks live presentation before return, and it never reaches legacy Claude classification, while concrete-harness tmux-tui and observer controls retain their existing routes
+  - T-09274 neutral v2 tmux-tui freezes requested true before P and uses the producer-selected hosting/surface through both public start and turn doors; selected-true/compile-request terminal tmux hosting with a present terminal/tmux or websocket-unix/tmux surface is required before effects, including the published Codex viewer plan; terminal-required websocket-unix/tmux hosting freezes one observer socket in paths and worker argv, allocates the viewer pane rather than the terminal-only pane, and passes the same socket to renderer dispatch, with missing or mismatched binding refused; public-start reuse returns the live runtime with the presentation it was born with, and it never reaches legacy Claude classification, while concrete-harness tmux-tui and observer controls retain their existing routes
 last_verified: final ASP v2 installed acceptance proved 9/9 harness/presentation/default cases, 8/8 invalid-wire refusals, four accepted identities, and agent-harness default against source 631e7b246aaede313ee6e0aacd71e766f26ae07c / tuple 0.1.1-dev.20260921215301 / release asp-631e7b246aae-20260922T025351Z-01f30b; HRC implementation, activation preflight and coordinated installed acceptance pending
 reopen_when:
   - ASP v2 compile request/response, selected execution, release identity, or hosting declaration changes
   - boundary-P persistence ordering, retry, replay, dispatch, worker release validation, or frozen execution-format selection changes
   - the persisted execution-format response echo or confirmation-before-consumer-reuse rule changes
   - reuse, presentation mismatch, startup reattachment, opaque v1 attach-fence, continuation, or external participant disposition changes
-  - explicit operator-presentation compile constraint, neutral-v2 tmux-tui route or producer-answer condition, no-viewer producer-answer fence, public-start presentation reuse fence, or presentation persistence/retry law changes
+  - explicit operator-presentation compile constraint, neutral-v2 tmux-tui route or producer-answer condition, no-viewer producer-answer fence, public-start reuse of a live presentation, or presentation persistence/retry law changes
   - activation preflight, matched HRC/ASP ordering, rollback boundary, or fix-forward law changes
   - any fallback, v1 selector adapter, profile/target resolution, driver exception, or old-plan parser is introduced
 supersedes: []
 superseded_by: []
 design_review: >
+  2026-12-16 Daedalus approved T-16730 etag 4 in reply to EN-89668.
+  Explicit presentation constrains birth, and live reuse keeps the
+  presentation selected at birth. Forced restart uses terminate authority
+  with continuation kept, followed by ordinary start admission.
+  T-16730 isolated acceptance passed 14 cases, and the control on 51afcde2
+  reproduced the two-live-runtime defect. T-16728 isolated acceptance on
+  51afcde2 observed live reuse with a different requested presentation.
   2026-11-30 Daedalus approved T-14923 etag 5 in reply to EN-67003, retiring
   the declared launch exception to compiled preparation.
   2026-11-12 Daedalus APPROVE of T-13434 rev 3 in reply to EN-52514.
