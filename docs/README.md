@@ -43,6 +43,8 @@ machine-checked records and how to regenerate their summaries.
 | [Lifecycle event tail](lifecycle-event-tail.md) | spec | `crates/hrc-native/src/server/projection/lifecycle_events.rs`, `crates/hrc-store/src/events.rs` | `crates/hrc-native/e2e/n3_events.py`, `crates/hrc-native/e2e/events_kind_filter.py` |
 | [Monitor contract](monitor-spec.md) | spec | `crates/hrc-cli/src/monitor/**`, `crates/hrc-store/src/monitor_read.rs` | `crates/hrc-cli/e2e/monitor_idle.py`, `crates/hrc-cli/e2e/differential.py` |
 | [Federated input and interrupt](../architecture/contracts/federated-input-interrupt.yaml) | record | | |
+| [Invocation payload storage](../architecture/contracts/invocation-payload-storage.yaml) | record | | |
+| [Member continuity read](../architecture/contracts/member-continuity-read.yaml) | record | | |
 | [Native Rust ownership and migration](../architecture/contracts/hrc-rust-migration.yaml) | record | | |
 | [Participant host requests](../architecture/contracts/participant-host-requested.yaml) | record | | |
 | [Praesidium surface](../architecture/contracts/praesidium-surface.yaml) | record | | |
@@ -53,6 +55,7 @@ machine-checked records and how to regenerate their summaries.
 | [Member continuity discovery](federation-peer-protocol.md#exact-member-continuity-discovery) | spec | `crates/hrc-native/src/server/projection/member_continuities.rs`, `packages/hrc-sdk/src/client-runtime.ts` | T-15354 private owner and SDK driver |
 | [Seat asks](../architecture/contracts/seat-asks.yaml) | record | | |
 | [Seat streams](../architecture/contracts/seat-streams.yaml) | record | | |
+| [Self-brokered seat launch (retired)](../architecture/contracts/self-brokered-seat-launch.md) | record | | |
 | [Turn attention](../architecture/contracts/turn-attention.yaml) | record | | |
 
 ## Decisions and retained citations
