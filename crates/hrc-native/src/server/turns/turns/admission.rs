@@ -1174,10 +1174,19 @@ pub(crate) mod tests {
 
     /// A generation past the stale threshold stays put while a live
     /// interactive runtime holds it, whether that seat is tmux or hrcpty
-    /// (T-12174: a card answer to a day-old hrcpty seat disposed the live seat).
+    /// (T-12174: a card answer to a day-old hrcpty seat disposed the live seat),
+    /// or while a participant does: rotating would evict a process HRC does not own.
     #[tokio::test]
     async fn auto_rotate_spares_a_live_interactive_seat() -> anyhow::Result<()> {
-        for transport in ["tmux", "hrcpty"] {
+        for (transport, state) in [
+            ("tmux", "{}"),
+            ("hrcpty", "{}"),
+            ("headless", r#"{"lifecycleOwner":"external"}"#),
+            (
+                "headless",
+                r#"{"participant":{"lifecycleOwner":"externally-owned"}}"#,
+            ),
+        ] {
             let (_scratch, server) = server("off", false)?;
             let host = server.write(|store| -> anyhow::Result<_> {
                 let session = store
@@ -1185,7 +1194,7 @@ pub(crate) mod tests {
                     .0;
                 let host = session["hostSessionId"].as_str().unwrap_or("").to_owned();
                 store.sqlite.execute("UPDATE sessions SET created_at='2026-01-01T00:00:00.000Z' WHERE host_session_id=?", [&host])?;
-                store.sqlite.execute("INSERT INTO runtimes(runtime_id,host_session_id,scope_ref,lane_ref,generation,transport,status,supports_inflight_input,controller_kind,created_at,updated_at) VALUES('rt',?,?,'main',1,?,'ready',0,'harness-broker','now','now')", rusqlite::params![host, session["scopeRef"].as_str(), transport])?;
+                store.sqlite.execute("INSERT INTO runtimes(runtime_id,host_session_id,scope_ref,lane_ref,generation,transport,status,supports_inflight_input,controller_kind,runtime_state_json,created_at,updated_at) VALUES('rt',?,?,'main',1,?,'ready',0,'harness-broker',?,'now','now')", rusqlite::params![host, session["scopeRef"].as_str(), transport, state])?;
                 Ok(host)
             })?;
             let aged = server.read()?.session(&host)?.expect("session");

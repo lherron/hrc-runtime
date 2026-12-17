@@ -125,3 +125,43 @@ async fn participant_registration_refuses_foreign_scope_and_preserves_unbound() 
     assert_eq!(registered["status"], "registered");
     Ok(())
 }
+
+/// A rotation seats a successor, so it needs the same authority as a birth: a
+/// scope this node retired belongs to another home.
+#[tokio::test]
+async fn rotation_refuses_a_retired_scope() -> anyhow::Result<()> {
+    let scope = "agent:test:project:fixture";
+    let (_scratch, server) = server("enforce", true)?;
+    let session = server.write(|db| db.create_session(scope, "main"))?.0;
+    let host = session["hostSessionId"].as_str().unwrap().to_owned();
+    binding(&server, scope, "test-node", true)?;
+    let (status, refused) = call(
+        &server,
+        "POST",
+        "/v1/clear-context",
+        json!({"hostSessionId":host}),
+    )
+    .await;
+    assert_eq!(status, 409, "{refused}");
+    assert!(
+        refused.to_string().contains("permanently retired"),
+        "{refused}"
+    );
+
+    server.write(|db| {
+        db.sqlite.execute(
+            "UPDATE sessions SET created_at='2026-01-01T00:00:00.000Z' WHERE host_session_id=?",
+            [&host],
+        )
+    })?;
+    let aged = server.read()?.session(&host)?.expect("session");
+    let rotated = crate::server::context::auto_rotate(&server, aged, false, "test").await;
+    assert!(rotated.is_err(), "auto-rotated a retired scope");
+    let sessions: i64 = server.read()?.sqlite.query_row(
+        "SELECT COUNT(*) FROM sessions WHERE scope_ref=?",
+        [scope],
+        |r| r.get(0),
+    )?;
+    assert_eq!(sessions, 1);
+    Ok(())
+}

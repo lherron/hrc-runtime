@@ -85,7 +85,7 @@ pub async fn clear_context(server: &Shared, body: Value) -> Result<Response, Api
         db.session(&host)?
     }
     .ok_or_else(|| ApiError::missing_host(&host))?;
-    // The retired-scope fence (assertScopeNotRetired) is N4.
+    refuse_retired(server, &session).await?;
     Ok(Json(rotate(server, &session, rotation).await?).into_response())
 }
 
@@ -362,9 +362,16 @@ pub fn session(server: &Shared, rotation: &Value) -> Result<Value, ApiError> {
         .ok_or_else(|| ApiError::missing_host(host))
 }
 
+/// A rotation seats a successor on this node, so it needs what a birth needs:
+/// a scope this node retired lives elsewhere.
+async fn refuse_retired(server: &Shared, session: &Value) -> Result<(), ApiError> {
+    let scope = session["scopeRef"].as_str().unwrap_or("");
+    super::federation::summon::assert_scope_not_retired(server, scope, "resolve-session").await
+}
+
 /// maybeAutoRotateStaleSession: a generation past the stale threshold rotates
-/// into a successor, unless a live interactive runtime (tmux or hrcpty) still
-/// holds it.
+/// into a successor, unless a live interactive runtime (tmux or hrcpty) or a
+/// live participant, whose process HRC does not own, still holds it.
 pub async fn auto_rotate(
     server: &Shared,
     session: Value,
@@ -374,10 +381,12 @@ pub async fn auto_rotate(
     let Some((age, threshold)) = super::turns::admission::stale_age(&session, allow_stale) else {
         return Ok(session);
     };
+    refuse_retired(server, &session).await?;
     let host = session["hostSessionId"].as_str().unwrap_or("").to_owned();
-    let live_interactive: Option<String> = {
+    let holder: Option<(String, &str)> = {
         let db = server.read()?;
-        db.sqlite
+        let interactive = db
+            .sqlite
             .query_row(
                 "SELECT runtime_id, status FROM runtimes WHERE host_session_id=? AND transport IN ('tmux','hrcpty') ORDER BY created_at DESC, runtime_id DESC LIMIT 1",
                 [&host],
@@ -386,12 +395,24 @@ pub async fn auto_rotate(
             .optional()
             .map_err(anyhow::Error::from)?
             .filter(|(_, status)| !lease::unavailable(status))
-            .map(|(id, _)| id)
+            .map(|(id, _)| (id, "live-interactive-runtime"));
+        match interactive {
+            Some(holder) => Some(holder),
+            None => db
+                .runtimes_where("host_session_id=?", [&host])?
+                .into_iter()
+                .find(|r| {
+                    hrc_store::external_lifecycle(&r["runtimeStateJson"])
+                        && !lease::unavailable(r["status"].as_str().unwrap_or(""))
+                })
+                .and_then(|r| r["runtimeId"].as_str().map(str::to_owned))
+                .map(|id| (id, "live-participant")),
+        }
     };
     let fields = json!({"scopeRef":session["scopeRef"],"laneRef":session["laneRef"],"hostSessionId":host,"generation":session["generation"],"ageSec":age,"thresholdSec":threshold,"trigger":trigger});
-    if let Some(runtime) = live_interactive {
+    if let Some((runtime, reason)) = holder {
         let mut data = fields;
-        data["reason"] = "live-interactive-runtime".into();
+        data["reason"] = reason.into();
         data["runtimeId"] = runtime.into();
         super::stderr_json(
             "info",
