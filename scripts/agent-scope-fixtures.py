@@ -2,8 +2,7 @@
 """Copy or check the agent-scope conformance fixtures (T-12973).
 
 The canonical files live in the sibling agent-spaces checkout at
-contracts/agent-scope/conformance/ (contract: agent-spaces
-architecture/contracts/scope-env-conformance.md, "Distribution and adoption").
+contracts/agent-scope/conformance/ (its README.md, "Adoption").
 This repo carries byte copies under conformance/agent-scope/, which the cargo
 tests load.
 

@@ -33,7 +33,8 @@ impl<'a> WriterInputs<'a> {
 
 /// buildManagedBrokerDispatchEnv over buildHrcCorrelationEnv + the launch
 /// config, in Bun's key order: steps 1 and 2 of the managed composition
-/// (agent-spaces architecture/contracts/scope-env-conformance.md).
+/// (agent-spaces contracts/agent-scope/conformance/README.md, "Env composition
+/// and case kinds").
 pub(super) fn dispatch_environment(
     session: &Value,
     intent: &Value,
