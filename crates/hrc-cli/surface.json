@@ -3433,8 +3433,8 @@
       "aliases": [],
       "usage": "[options] [command]",
       "allowExcessArguments": false,
-      "help": "Usage: hrc admin [options] [command]\n\nadministrative maintenance commands\n\nOptions:\n  -h, --help                 display help for command\n\nCommands:\n  status [options]           show effective ASP child toolchain selection and\n                             observed handshakes\n  runs [options]             repair run records (sweep zombies, reconcile\n                             active)\n  worktrees [options]        audit and prune completed-task linked worktrees\n  surface [options]          manage surface bindings\n  broker-verify [options]    verify broker capture and projection\n  events [options]           recover HRC event ledgers\n  metrics [options]          inspect local HRC performance metrics\n  participants [options]     manage participant addresses\n  load-turns [options]       bring back turns HRC pruned before it kept\n                             them, from the file the lake publishes\n  recover-prompts [options]  add user messages HRC never recorded to its history\n  help [command]             display help for command\n",
-      "humanHelp": "Usage: hrc admin [options] [command]\n\nadministrative maintenance commands\n\nOptions:\n  -h, --help                 display help for command\n\nCommands:\n  status [options]           show effective ASP child toolchain selection and\n                             observed handshakes\n  runs [options]             repair run records (sweep zombies, reconcile\n                             active)\n  worktrees [options]        audit and prune completed-task linked worktrees\n  surface [options]          manage surface bindings\n  broker-verify [options]    verify broker capture and projection\n  events [options]           recover HRC event ledgers\n  metrics [options]          inspect local HRC performance metrics\n  participants [options]     manage participant addresses\n  load-turns [options]       bring back turns HRC pruned before it kept\n                             them, from the file the lake publishes\n  recover-prompts [options]  add user messages HRC never recorded to its history\n  help [command]             display help for command\n",
+      "help": "Usage: hrc admin [options] [command]\n\nadministrative maintenance commands\n\nOptions:\n  -h, --help                 display help for command\n\nCommands:\n  status [options]           show effective ASP child toolchain selection and\n                             observed handshakes\n  runs [options]             repair run records (sweep zombies, reconcile\n                             active)\n  worktrees [options]        audit and prune completed-task linked worktrees\n  surface [options]          manage surface bindings\n  broker-verify [options]    verify broker capture and projection\n  metrics [options]          inspect local HRC performance metrics\n  participants [options]     manage participant addresses\n  load-turns [options]       bring back turns HRC pruned before it kept\n                             them, from the file the lake publishes\n  recover-prompts [options]  add user messages HRC never recorded to its history\n  help [command]             display help for command\n",
+      "humanHelp": "Usage: hrc admin [options] [command]\n\nadministrative maintenance commands\n\nOptions:\n  -h, --help                 display help for command\n\nCommands:\n  status [options]           show effective ASP child toolchain selection and\n                             observed handshakes\n  runs [options]             repair run records (sweep zombies, reconcile\n                             active)\n  worktrees [options]        audit and prune completed-task linked worktrees\n  surface [options]          manage surface bindings\n  broker-verify [options]    verify broker capture and projection\n  metrics [options]          inspect local HRC performance metrics\n  participants [options]     manage participant addresses\n  load-turns [options]       bring back turns HRC pruned before it kept\n                             them, from the file the lake publishes\n  recover-prompts [options]  add user messages HRC never recorded to its history\n  help [command]             display help for command\n",
       "arguments": [],
       "options": [
         {
@@ -4114,122 +4114,6 @@
                 }
               ],
               "options": [
-                {
-                  "flags": "--json",
-                  "long": "--json",
-                  "required": false,
-                  "optional": false,
-                  "mandatory": false,
-                  "negate": false
-                },
-                {
-                  "flags": "--output <format>",
-                  "long": "--output",
-                  "required": true,
-                  "optional": false,
-                  "mandatory": false,
-                  "negate": false,
-                  "hidden": true,
-                  "choices": [
-                    "json"
-                  ]
-                },
-                {
-                  "flags": "--agent",
-                  "long": "--agent",
-                  "required": false,
-                  "optional": false,
-                  "mandatory": false,
-                  "negate": false,
-                  "hidden": true
-                },
-                {
-                  "flags": "--human",
-                  "long": "--human",
-                  "required": false,
-                  "optional": false,
-                  "mandatory": false,
-                  "negate": false,
-                  "hidden": true
-                }
-              ],
-              "children": []
-            }
-          ]
-        },
-        {
-          "path": [
-            "admin",
-            "events"
-          ],
-          "name": "events",
-          "aliases": [],
-          "usage": "[options] [command]",
-          "allowExcessArguments": false,
-          "help": "Usage: hrc admin events [options] [command]\n\nrecover HRC event ledgers\n\nOptions:\n  -h, --help                      display help for command\n\nCommands:\n  drain [options] <state.sqlite>  push a dead container ledger's unforwarded\n                                  tails into host HRC\n  help [command]                  display help for command\n",
-          "humanHelp": "Usage: hrc admin events [options] [command]\n\nrecover HRC event ledgers\n\nOptions:\n  -h, --help                      display help for command\n\nCommands:\n  drain [options] <state.sqlite>  push a dead container ledger's unforwarded\n                                  tails into host HRC\n  help [command]                  display help for command\n",
-          "arguments": [],
-          "options": [
-            {
-              "flags": "--output <format>",
-              "long": "--output",
-              "required": true,
-              "optional": false,
-              "mandatory": false,
-              "negate": false,
-              "hidden": true,
-              "choices": [
-                "json"
-              ]
-            },
-            {
-              "flags": "--agent",
-              "long": "--agent",
-              "required": false,
-              "optional": false,
-              "mandatory": false,
-              "negate": false,
-              "hidden": true
-            },
-            {
-              "flags": "--human",
-              "long": "--human",
-              "required": false,
-              "optional": false,
-              "mandatory": false,
-              "negate": false,
-              "hidden": true
-            }
-          ],
-          "children": [
-            {
-              "path": [
-                "admin",
-                "events",
-                "drain"
-              ],
-              "name": "drain",
-              "aliases": [],
-              "usage": "[options] <state.sqlite>",
-              "allowExcessArguments": false,
-              "help": "Usage: hrc admin events drain [options] <state.sqlite>\n\npush a dead container ledger's unforwarded tails into host HRC\n\nArguments:\n  state.sqlite        path to the dead container HRC state database\n\nOptions:\n  --source-ref <ref>  exact claimed source_ref for attribution and dedup\n  --json              output as JSON\n  -h, --help          display help for command\n",
-              "humanHelp": "Usage: hrc admin events drain [options] <state.sqlite>\n\npush a dead container ledger's unforwarded tails into host HRC\n\nArguments:\n  state.sqlite        path to the dead container HRC state database\n\nOptions:\n  --source-ref <ref>  exact claimed source_ref for attribution and dedup\n  --json              output as JSON\n  -h, --help          display help for command\n",
-              "arguments": [
-                {
-                  "name": "state.sqlite",
-                  "required": true,
-                  "variadic": false
-                }
-              ],
-              "options": [
-                {
-                  "flags": "--source-ref <ref>",
-                  "long": "--source-ref",
-                  "required": true,
-                  "optional": false,
-                  "mandatory": true,
-                  "negate": false
-                },
                 {
                   "flags": "--json",
                   "long": "--json",

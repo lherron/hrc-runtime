@@ -6,10 +6,6 @@ is hand-maintained source, including complete help text, footnotes, options,
 arguments and native-only declarations. Edit it directly when changing the
 CLI contract; every group and leaf parses and runs natively, with no Bun exec.
 
-`admin events drain` never migrates a dead ledger. It reports the Rust runner's
-`store_below_baseline` or `store_ahead` refusal for unsupported sets. For pending
-forward migrations, run `rusthrc store migrate <path>` first, then drain again.
-
 Run the byte/exit comparator:
 
 ```

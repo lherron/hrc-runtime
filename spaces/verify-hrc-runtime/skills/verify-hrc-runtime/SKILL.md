@@ -83,9 +83,7 @@ Scratch or live:
   signed fixed exe (`~/praesidium/var/hrc-owner/bin/rusthrc`, a re-signed copy of the owner current release's bin,
   since the plist switch seen 2026-11-16; feature 6) and the CLI is `rusthrc`. Every CLI verb, its help and grammar errors are native; the hand-maintained
   `crates/hrc-cli/surface.json` owns the grammar. The CLI has no Bun fallback.
-  `admin events drain` refuses incompatible ledgers without migrating: unsupported
-  baseline/ahead sets name the runner's refusal, and pending forward migrations
-  require `rusthrc store migrate <path>` before draining again. To tell
+  To tell
   which daemon answered a socket read, read the serve log's `server.listening` line (`owner: "rusthrc"`) or the
   per-request `http.request … servedBy: "native"`; `.api.listenSocketPath == .api.socketPath` is hard-coded
   on native and proves nothing (feature 1).

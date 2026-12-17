@@ -35,10 +35,7 @@ async function inputDigest(root: string): Promise<string> {
   }
   for (const dir of [
     'crates',
-    // The one file outside crates/ a Rust build reads (include_str! in
-    // crates/hrc-cli/src/admin/events_drain.rs), and the checked-in contract
-    // identity the native suites pin.
-    'packages/hrc-core/package.json',
+    // The checked-in contract identity the native suites pin.
     'contract',
     'conformance',
   ]) {

@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 mod broker_verify;
-mod events_drain;
 mod load_turns;
 mod metrics_report;
 mod recover_prompts;
@@ -20,7 +19,6 @@ pub(crate) fn dispatch(path: &str, args: &Parsed<'_>) -> Option<Result<()>> {
         "admin runs sweep-zombies" => run_repair::command("sweep-zombies"),
         "admin runs reconcile-active" => run_repair::command("reconcile-active"),
         "admin broker-verify candidates" => broker_verify::candidates(args),
-        "admin events drain" => events_drain::command(args),
         "admin load-turns" => load_turns::command(args),
         "admin recover-prompts" => recover_prompts::command(args),
         "admin worktrees audit" => worktrees::command(args, true),
