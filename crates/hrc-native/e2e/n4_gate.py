@@ -51,6 +51,7 @@ def case_scope(phase, name):
 # case -> (status, error code, reason, homeNodeId), read from the case's construction.
 EXPECT = {
     'retired': (409, 'stale_context', 'scope-retired', None),
+    'moved': (409, 'stale_context', 'scope-retired', 'n4b'),  # retired here, established on n4b since: a start forwards there
     'ledger-foreign': (409, 'stale_context', 'bound-elsewhere', 'n4b'),
     'ledger-local': (409, 'stale_context', HERE, 'n4a'),
     'registry-foreign': (409, 'stale_context', 'bound-elsewhere', 'n4b'),
@@ -97,9 +98,9 @@ def check(obs, artifacts, now):
     designation = obs['enforce:designated-there']['body']['error']['detail'].get('birthDesignation') or {}
     if (designation.get('homeNodeId'), designation.get('state')) != ('n4b', 'live'):
         failures.append(('designation detail', designation))
-    seeded_registry = [{'scope_ref': scope('hunter', t), 'home_node_id': h} for t, h in (('registry-foreign', 'n4b'), ('registry-local', 'n4a'))]
+    seeded_registry = [{'scope_ref': scope('hunter', t), 'home_node_id': h} for t, h in (('moved', 'n4b'), ('registry-foreign', 'n4b'), ('registry-local', 'n4a'))]
     seeded_ledger = [(scope('hunter', 'ledger-foreign'), 'n4b', 'active'), (scope('hunter', 'ledger-local'), 'n4a', 'active'),
-                     (scope('hunter', 'retired'), 'n4a', 'retired')]
+                     (scope('hunter', 'moved'), 'n4a', 'retired'), (scope('hunter', 'retired'), 'n4a', 'retired')]
     for phase in ('enforce', 'advisory'):
         rows = obs[f'{phase}:rows']['body']
         if rows['registry'] != seeded_registry or [(r['scope_ref'], r['home_node_id'], r['state']) for r in rows['ledger']] != seeded_ledger:
@@ -162,9 +163,12 @@ def main():
         assert registry_path.is_file(), 'owner did not create the binding registry'
         ledger = [(LEDGER_ACTIVE, (scope('hunter', 'retired'), 'n4a', now, now)),
                   (LEDGER_RETIRE, (now, 'n4 fixture', now, scope('hunter', 'retired'), 'n4a')),
+                  (LEDGER_ACTIVE, (scope('hunter', 'moved'), 'n4a', now, now)),
+                  (LEDGER_RETIRE, (now, 'n4 fixture', now, scope('hunter', 'moved'), 'n4a')),
                   (LEDGER_ACTIVE, (scope('hunter', 'ledger-foreign'), 'n4b', now, now)),
                   (LEDGER_ACTIVE, (scope('hunter', 'ledger-local'), 'n4a', now, now))]
-        registry = [(REGISTRY_ESTABLISH, (scope('hunter', 'registry-foreign'), 'n4b', now, now)),
+        registry = [(REGISTRY_ESTABLISH, (scope('hunter', 'moved'), 'n4b', now, now)),
+                    (REGISTRY_ESTABLISH, (scope('hunter', 'registry-foreign'), 'n4b', now, now)),
                     (REGISTRY_ESTABLISH, (scope('hunter', 'registry-local'), 'n4a', now, now)),
                     (REGISTRY_DESIGNATE, (scope('hunter', 'designated-here'), 'n4a', 'default_home_node(sender)', 'EN-g1', scope('hunter', 'sender'), now)),
                     (REGISTRY_DESIGNATE, (scope('hunter', 'designated-there'), 'n4b', 'default_home_node(sender)', 'EN-g2', scope('hunter', 'sender'), now))]
@@ -195,6 +199,7 @@ def main():
             proc = s.up(args.owner, 'gate-' + phase)
             t = lambda name: f'{phase}-{name}'
             ensure(phase, 'retired', scope('hunter', 'retired'))
+            ensure(phase, 'moved', scope('hunter', 'moved'))
             ensure(phase, 'ledger-foreign', scope('hunter', 'ledger-foreign'))
             ensure(phase, 'ledger-local', scope('hunter', 'ledger-local'))
             ensure(phase, 'registry-foreign', scope('hunter', 'registry-foreign'))

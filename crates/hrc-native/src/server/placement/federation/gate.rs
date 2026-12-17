@@ -430,6 +430,22 @@ async fn decide(server: &Shared, request: &Request<'_>) -> Evaluation {
         }
     };
     if row.as_ref().is_some_and(|r| r.state == "retired") {
+        // Retirement bars this node only. Name the home the scope moved to, so
+        // that a start can go there.
+        if let Ok(Some(bound)) = node.consult(scope).await
+            && bound.home != local
+        {
+            return Evaluation {
+                home: Some(bound.home.clone()),
+                ..refuse(
+                    "scope-retired",
+                    format!(
+                        "{scope} is permanently retired on {local} and now lives on {}. Summon it there.",
+                        bound.home
+                    ),
+                )
+            };
+        }
         return refuse(
             "scope-retired",
             format!(
