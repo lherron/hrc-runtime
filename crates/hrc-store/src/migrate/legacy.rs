@@ -1,7 +1,7 @@
 //! The 109 TypeScript migration ids the baseline stands for, frozen in their
 //! declaration order. Never edited: the baseline is the schema they built, and
 //! a store must hold exactly this set before any forward migration applies.
-pub const LEGACY_IDS: &[&str] = &[
+pub const LEGACY_IDS: &[&str; 109] = &[
     "0001_phase1_schema",
     "0002_phase4_surface_bindings",
     "0003_phase5_app_sessions_and_bridges",
