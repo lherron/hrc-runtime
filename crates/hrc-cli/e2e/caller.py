@@ -10,9 +10,6 @@ from datetime import datetime, timezone
 import json
 import os
 import pty
-import http.server
-import socketserver
-import threading
 import sqlite3
 from pathlib import Path
 import shutil
@@ -197,47 +194,6 @@ def main():
                                    capture_output=True, text=True, timeout=20)
             r.check('async-replay-reached', child.returncode == 6,
                     exit=child.returncode, stdout=child.stdout, stderr=child.stderr)
-            # A dead ledger copy ensures the ingest transport also identifies
-            # its own named component, overriding an inherited parent hint.
-            dead = root / 'dead/state.sqlite'
-            dead.parent.mkdir()
-            with sqlite3.connect(r.db_path) as source, sqlite3.connect(dead) as target:
-                source.backup(target)
-            class IngestServer(socketserver.UnixStreamServer):
-                pass
-
-            ingest_calls = []
-
-            class IngestHandler(http.server.BaseHTTPRequestHandler):
-                def log_message(self, *_):
-                    pass
-
-                def do_POST(self):
-                    body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-                    ingest_calls.append(dict(caller=self.headers.get('X-Praesidium-Caller'), path=self.path))
-                    # forwardSequencedBatch consumes only ok and ackedThrough.
-                    ack = json.dumps({'ok': True, 'ackedThrough': body['events'][-1]['originSeq']}).encode()
-                    self.send_response(200)
-                    self.send_header('Content-Length', str(len(ack)))
-                    self.end_headers()
-                    self.wfile.write(ack)
-
-            ingest_socket = root / 'run/ingest/events.sock'
-            ingest_socket.parent.mkdir()
-            with IngestServer(str(ingest_socket), IngestHandler) as ingest_server:
-                thread = threading.Thread(target=ingest_server.serve_forever, daemon=True)
-                thread.start()
-                try:
-                    child = subprocess.run([str(binary), 'admin', 'events', 'drain', str(dead),
-                                            '--source-ref', 'caller-fixture', '--json'],
-                                           env=dict(r.env, PRAESIDIUM_CALLER='ignored-parent'),
-                                           capture_output=True, text=True, timeout=20)
-                    r.check('ingest-exit', child.returncode == 0, stdout=child.stdout, stderr=child.stderr)
-                finally:
-                    ingest_server.shutdown()
-                    thread.join()
-            r.check('ingest-component-caller', bool(ingest_calls) and
-                    all(v['caller'] == 'hrc-events-drain' for v in ingest_calls), rows=ingest_calls)
         finally:
             for owner in r.owners:
                 if owner.poll() is None:

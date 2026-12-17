@@ -22,3 +22,4 @@ How to work in this repository is in [AGENTS.md](../AGENTS.md).
 - Sessions, messages, collective history, mail rows and seat annotations are never deleted by age. The one exception is the stop-refusal counters of terminated runtimes, after 14 days.
 - Clearing, dropping or ending a conversation keeps its continuation key and only turns off automatic reuse.
 - Never edit or reorder a shipped migration: add a step. Name the columns in SQL on `runs` and `broker_invocation_events`, because their order differs between nodes.
+- HRC picks no default harness, model, provider or effort: agent-spaces does, and HRC passes on only what the caller named or what a resumed conversation ran with. HRC never drives Ghostty windows: hrc-viewer does.
