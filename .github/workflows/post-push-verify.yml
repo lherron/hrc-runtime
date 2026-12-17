@@ -31,6 +31,7 @@ jobs:
       CANON: /Users/lherron/praesidium/${{ github.event.repository.name }}
       WORKTREE: /Users/lherron/praesidium/var/postpush/${{ github.event.repository.name }}-postpush
       LOCK: /Users/lherron/praesidium/var/state/postpush/verify.lock
+      GREEN: /Users/lherron/praesidium/var/state/postpush/${{ github.event.repository.name }}.green
       # A launchd job cannot write mini's wrkq-artifacts (an external volume);
       # e2e run records go to the internal disk instead.
       FOUNDRY_ARTIFACTS: /Users/lherron/praesidium/var/postpush/art
@@ -86,10 +87,18 @@ jobs:
       # session: when a newer push cancels this run, the trap SIGKILLs that
       # session before wrkp can post, so a superseded run never reads as red.
       # A hang past 45 min gets TERM instead, which wrkp posts as a failure.
+      #
+      # The scope runs from the last commit that verified green, not from this
+      # push's own start: a newer push cancels an older run, so a docs-only push
+      # would otherwise go green over Rust changes nothing has tested. With no
+      # green commit recorded, BEFORE is empty and every leg runs.
       - name: Verify
         working-directory: ${{ env.WORKTREE }}
         run: |
           mkdir -p "$(dirname "$LOCK")"
+          BEFORE=$(cat "$GREEN" 2>/dev/null || true)
+          export BEFORE
+          echo "verify scope: ${BEFORE:-everything}..$SHA"
           if ! lockf -t 0 "$LOCK" true; then
             echo "$(date -u +%FT%TZ) verify lock held by another run; waiting"
           fi
@@ -101,6 +110,7 @@ jobs:
           trap 'echo "$(date -u +%FT%TZ) run cancelled; dropping its verify unposted"; kill -KILL -- -"$verify" "$watchdog" 2>/dev/null; exit 1' INT TERM
           rc=0; wait "$verify" || rc=$?
           kill "$watchdog" 2>/dev/null || true
+          if [ "$rc" = 0 ]; then echo "$SHA" > "$GREEN"; fi
           exit "$rc"
 
       - name: Record the run
