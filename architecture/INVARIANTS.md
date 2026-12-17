@@ -4,13 +4,13 @@ Rules that still bind and that code, types, tests and the guides do not show. On
 How to work in this repository is in [AGENTS.md](../AGENTS.md).
 
 - `hrc.sock` has no authentication but its 0600 mode. A lifecycle credential is proof because HRC issued it. `x-hrc-principal-ref`, `origin` and `onBehalfOf` are only what a caller says about itself.
-- Stopping or restarting a daemon and releasing a participant's address need a verified lifecycle credential. The retire, seat-restart, force-new-session and recap-revival doors each serve one kernel module, which owns the policy. HRC checks safety and acts, and has no idle-seat sweep of its own.
+- The retire, seat-restart, force-new-session and recap-revival doors each serve one kernel module, which owns the policy. HRC checks safety and acts, and has no idle-seat sweep of its own.
 - The `match` in `peer_listener.rs` is the whole list of what another node may do here, and a new arm gives it to every peer. A forwarded request is never forwarded again. Federation listeners bind only to tailnet addresses.
-- A node creates, lists or deletes registry bindings only for itself and never overwrites one. Retirement fences the old home's ledger before it releases the binding, and no door seats that scope there again.
+- Retirement fences the old home's ledger before it releases the binding, and no door seats that scope there again.
 - When the registry, a ledger or wrkq cannot be read, a birth is refused and a read says it is incomplete. Never fall back to this node, and never report empty.
 - Never start an HRC runtime on an address a participant holds. Never signal, stop or send lifecycle calls to a participant's process: HRC only drops its own connection.
 - Claiming an existing scope drops its old conversation, so a new owner never sees the last one's. One request key makes one seat.
-- An agent may interrupt only a turn that carries its own submission. Keystrokes from a read-only or screen stream never reach the terminal.
+- Keystrokes from a read-only or screen stream never reach the terminal.
 - A seat gets the path of the wrkqd token file, never the token. Token and credential files are 0600, and status never shows a token.
 - Only positive evidence proves a seat or broker dead, such as its recorded process being gone. A timeout or silence never does, and HRC kills only a process it has identified.
 - A submission without an answer may have landed. Never resend it under a new key, and free its key only on proof that it was not written.

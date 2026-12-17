@@ -1,6 +1,6 @@
 # Native workflow tests
 
-`just cargo-check` runs `kernel_fold.py`, `runtime_created.py`,
+`just cargo-check` runs `kernel_fold.py`, `runtime_created.py`, `authority.py`,
 `kernel_fd_cost.py`, `foundation.py`, `store_migration.py`,
 `lifecycle_publication.py` and `command_runs.py`, plus the CLI differential.
 Rust tests create stores through the library migrator; Python drivers use

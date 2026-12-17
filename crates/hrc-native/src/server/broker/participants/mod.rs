@@ -320,8 +320,12 @@ async fn join(
     }
     let home = participant_home(server);
     let joined = server.write(|db| -> Result<_, ApiError> {
-        // An existing local reservation remains authoritative during an outage.
-        if authority["state"] == "unknown" && !db.participant_scope_reserved(scope)? {
+        // As for any birth, an unread home refuses only under an enforcing gate.
+        // A reservation this node already holds stays usable during an outage.
+        if authority["state"] == "unknown"
+            && server.federation.config.gate_mode == "enforce"
+            && !db.participant_scope_reserved(scope)?
+        {
             return Err(ApiError::domain(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "session_home_unknown",
@@ -458,6 +462,55 @@ fn continuation_agreement(attempt: &Value, supplied: Option<&Value>) -> Result<(
     }
     Ok(())
 }
+/// Whether the conversation chosen at registration may still be resumed. A
+/// replay of a frozen descriptor need not match a later conversation.
+fn selection_still_usable(
+    db: &hrc_store::Store,
+    reg: &Value,
+    attempt: &Value,
+    supplied: Option<&Value>,
+) -> anyhow::Result<bool> {
+    let Some(selected) = supplied else {
+        return Ok(true);
+    };
+    let id = attempt["attempt_id"].as_str().unwrap();
+    if db
+        .participant_attempt(id)?
+        .is_none_or(|current| current["state"] != "IDENTITY_MINTED")
+    {
+        return Ok(true);
+    }
+    let host = reg["host_session_id"].as_str().unwrap();
+    let usable = db.sqlite.query_row(
+        "SELECT continuation_reuse_disabled=0 AND continuation_json IS NOT NULL FROM sessions WHERE host_session_id=?",
+        [host],
+        |row| row.get::<_, bool>(0),
+    )?;
+    Ok(usable
+        && db
+            .session(host)?
+            .is_some_and(|s| s["continuation"] == *selected))
+}
+/// Freezes the descriptor, or refuses when the conversation it resumes has been
+/// dropped since registration. Both happen under one store lock.
+fn freeze(
+    server: &super::Shared,
+    reg: &Value,
+    attempt: &Value,
+    body: &Value,
+    supplied: Option<&Value>,
+) -> Result<Result<bool, Answer>, ApiError> {
+    server.write(|db| {
+        if !selection_still_usable(db, reg, attempt, supplied)? {
+            return Ok(Err(Answer::refused(
+                "rejected",
+                "participant_continuation_mismatch",
+                "the selected continuation is no longer available",
+            )));
+        }
+        Ok(Ok(db.freeze_participant_descriptor(reg, attempt, body)?))
+    })
+}
 async fn attach_core(server: &super::Shared, body: Value) -> Result<Answer, ApiError> {
     let body = parse_attach(body)?;
     let reg_id = body["registrationId"].as_str().unwrap();
@@ -570,30 +623,9 @@ async fn attach_core(server: &super::Shared, body: Value) -> Result<Answer, ApiE
             reg["scope_ref"].as_str().unwrap(),
         )?;
     }
-    // Serialize the last check with drop-continuation and freeze. A replay
-    // of an already frozen descriptor need not match a later conversation.
-    let prepared = server.write(|db| -> anyhow::Result<_> {
-        if let Some(selected) = supplied
-            && db.participant_attempt(attempt["attempt_id"].as_str().unwrap())?
-                .is_some_and(|current| current["state"] == "IDENTITY_MINTED")
-        {
-            let host = reg["host_session_id"].as_str().unwrap();
-            let usable = db.sqlite.query_row(
-                "SELECT continuation_reuse_disabled=0 AND continuation_json IS NOT NULL FROM sessions WHERE host_session_id=?",
-                [host], |row| row.get::<_, bool>(0),
-            )?;
-            if !usable || db.session(host)?.is_none_or(|s| s["continuation"] != *selected) {
-                return Ok(None);
-            }
-        }
-        db.freeze_participant_descriptor(&reg, &attempt, &body).map(Some)
-    })?;
-    let Some(prepared) = prepared else {
-        return Ok(Answer::refused(
-            "rejected",
-            "participant_continuation_mismatch",
-            "the selected continuation is no longer available",
-        ));
+    let prepared = match freeze(server, &reg, &attempt, &body, supplied)? {
+        Ok(prepared) => prepared,
+        Err(refused) => return Ok(refused),
     };
     let persisted = server
         .read()?
