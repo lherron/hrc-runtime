@@ -366,6 +366,9 @@ pub async fn restart(
     req: Request,
     first_turn: Option<&str>,
 ) -> Result<Value, ApiError> {
+    let _admission = first_turn
+        .map(|_| crate::server::lifecycle::admission_lease(server))
+        .transpose()?;
     let (session, intent) = admit(server, &req).await?;
     if !req.force {
         assert_idle(server, &req.host).await?;

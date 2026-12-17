@@ -662,6 +662,10 @@ pub async fn post(server: &Shared, headers: &HeaderMap, body: Value) -> Result<R
     let task_server = server.clone();
     let job = tokio::spawn(async move {
         let server = &task_server;
+        // Replays have already returned. Cover both mint and retry through launch.
+        let _admission = (body["mode"] == "recap")
+            .then(|| crate::server::lifecycle::admission_lease(server))
+            .transpose()?;
         let _write = server.owner_writes.enter().ok_or_else(|| {
             ApiError::domain(
                 StatusCode::SERVICE_UNAVAILABLE,

@@ -304,7 +304,11 @@ pub async fn unpark(server: &super::Shared, body: Value) -> Result<Response, Api
     Ok(Json(json!({"reservationId":id,"scopeRef":scope,"laneRef":lane,"disposition":null,"dispositionAt":null,"changed":changed})).into_response())
 }
 
-async fn local_scope(server: &super::Shared, scope: &str) -> Result<(), ApiError> {
+async fn join(
+    server: &super::Shared,
+    body: &Value,
+) -> Result<hrc_store::ParticipantJoin, ApiError> {
+    let scope = body["requestedSessionRef"].as_str().unwrap();
     let authority = super::federation::session_home::home(server, scope).await;
     if authority["state"] == "foreign" {
         return Err(ApiError::domain(
@@ -314,15 +318,19 @@ async fn local_scope(server: &super::Shared, scope: &str) -> Result<(), ApiError
             Some(json!({"homeNodeId":authority["nodeId"]})),
         ));
     }
-    Ok(())
-}
-async fn join(
-    server: &super::Shared,
-    body: &Value,
-) -> Result<hrc_store::ParticipantJoin, ApiError> {
-    local_scope(server, body["requestedSessionRef"].as_str().unwrap()).await?;
     let home = participant_home(server);
-    let joined = server.write(|db| db.register_direct_participant(body, &home))?;
+    let joined = server.write(|db| -> Result<_, ApiError> {
+        // An existing local reservation remains authoritative during an outage.
+        if authority["state"] == "unknown" && !db.participant_scope_reserved(scope)? {
+            return Err(ApiError::domain(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session_home_unknown",
+                "the registry could not say where this scope is homed",
+                Some(json!({"scopeRef":scope,"retryable":true})),
+            ));
+        }
+        Ok(db.register_direct_participant(body, &home)?)
+    })?;
     Ok(match joined {
         hrc_store::ParticipantJoin::Succession {
             registration,
@@ -562,7 +570,31 @@ async fn attach_core(server: &super::Shared, body: Value) -> Result<Answer, ApiE
             reg["scope_ref"].as_str().unwrap(),
         )?;
     }
-    let prepared = server.write(|db| db.freeze_participant_descriptor(&reg, &attempt, &body))?;
+    // Serialize the last check with drop-continuation and freeze. A replay
+    // of an already frozen descriptor need not match a later conversation.
+    let prepared = server.write(|db| -> anyhow::Result<_> {
+        if let Some(selected) = supplied
+            && db.participant_attempt(attempt["attempt_id"].as_str().unwrap())?
+                .is_some_and(|current| current["state"] == "IDENTITY_MINTED")
+        {
+            let host = reg["host_session_id"].as_str().unwrap();
+            let usable = db.sqlite.query_row(
+                "SELECT continuation_reuse_disabled=0 AND continuation_json IS NOT NULL FROM sessions WHERE host_session_id=?",
+                [host], |row| row.get::<_, bool>(0),
+            )?;
+            if !usable || db.session(host)?.is_none_or(|s| s["continuation"] != *selected) {
+                return Ok(None);
+            }
+        }
+        db.freeze_participant_descriptor(&reg, &attempt, &body).map(Some)
+    })?;
+    let Some(prepared) = prepared else {
+        return Ok(Answer::refused(
+            "rejected",
+            "participant_continuation_mismatch",
+            "the selected continuation is no longer available",
+        ));
+    };
     let persisted = server
         .read()?
         .participant_attempt(attempt["attempt_id"].as_str().unwrap())?
