@@ -128,7 +128,7 @@ class Node:
                     assert Path(value['binaryPath']).resolve() == Path(binary).resolve()
                     if Path(binary).resolve() == self.binary:
                         check_native_status(value, self.native_provenance)
-                    opened = opened_files(proc.pid, self.root, (self.aspd,))
+                    opened = opened_files(proc.pid, self.root, (self.aspd, binary))
                     (self.artifacts / f'opened-{self.name}-{owner}-{tag}.json').write_text(json.dumps(opened, indent=1) + '\n')
                     step['stateStore'] = opened['stateStore']
                     self.steps.append(step)

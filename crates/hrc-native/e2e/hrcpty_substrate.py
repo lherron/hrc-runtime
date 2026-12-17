@@ -78,6 +78,7 @@ Never touches the live daemon (its socket is refused), the live aspd, or any
 shared service. Every process and root it creates is removed on exit.
 """
 from foundation import daemon_env
+from contextlib import closing
 import argparse
 import base64
 import hashlib
@@ -598,7 +599,7 @@ class Run:
             return res.status, raw
 
     def rows(self, sql, params=()):
-        with sqlite3.connect(f'file:{self.db_path}?mode=ro', uri=True, timeout=30) as db:
+        with closing(sqlite3.connect(f'file:{self.db_path}?mode=ro', uri=True, timeout=30)) as db:
             db.row_factory = sqlite3.Row
             return [dict(r) for r in db.execute(sql, params)]
 

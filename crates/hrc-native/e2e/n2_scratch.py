@@ -1,4 +1,5 @@
 """Isolated native scratch owner, CLI, store and process cleanup."""
+from contextlib import closing
 from foundation import daemon_env
 from http.client import HTTPConnection, HTTPException
 import json
@@ -53,7 +54,8 @@ def opened_files(pid, root, allowed=()):
 
     Returns the readback. Fails on a sqlite file outside `root`, a missing
     `<root>/state/state.sqlite`, or any path under ~/praesidium/var other than
-    the explicitly passed `allowed` paths (the named aspd socket).
+    the explicitly passed `allowed` paths: the named aspd socket and the binary
+    under test, because the CI checkout is itself under ~/praesidium/var.
     """
     root = Path(root).resolve()
     run = subprocess.run(['/usr/sbin/lsof', '-n', '-P', '-a', '-p', str(pid), '-Fn'],
@@ -192,7 +194,7 @@ class Scratch:
                 if status == 200:
                     step = {'name': f'{kind}-up', 'pid': proc.pid}
                     check_native_status(value, self.native_provenance)
-                    opened = opened_files(proc.pid, self.root, (self.aspd_socket,))
+                    opened = opened_files(proc.pid, self.root, (self.aspd_socket, self.binary))
                     (self.artifacts / f'opened-{kind}-{tag}.json').write_text(json.dumps(opened, indent=1) + '\n')
                     step['stateStore'] = opened['stateStore']
                     self.steps.append(step)
@@ -210,7 +212,9 @@ class Scratch:
 
     # -- reads ------------------------------------------------------------
     def rows(self, sql, params=()):
-        with sqlite3.connect(f'file:{self.db_path}?mode=ro', uri=True, timeout=30) as db:
+        # closing(), because a connection's own `with` leaves it open, and a wait
+        # loop here runs a CI process out of its 256 file descriptors.
+        with closing(sqlite3.connect(f'file:{self.db_path}?mode=ro', uri=True, timeout=30)) as db:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute(sql, params)]
 
