@@ -224,7 +224,7 @@ export type HrcEventTail = {
 }
 
 /**
- * `GET /v1/events/page` (hrc-runtime.rust-migration §4.2): an ascending
+ * `GET /v1/events/page`: an ascending
  * covering page of the lifecycle ledger, read in one read transaction.
  *
  * `rows` holds every existing row in `(afterSeq, scannedThrough]`, ascending,

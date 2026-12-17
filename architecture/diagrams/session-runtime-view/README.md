@@ -13,7 +13,7 @@
 > the Loggia leaf, so Claude sees `TERM=xterm-ghostty` directly. The tmux path
 > below still describes `claude-code-tmux` and the codex/pi/muse drivers. The
 > hrcpty design and dispatch route: `~/praesidium/var/wrkq-artifacts/T-12046/spec.md`
-> (REV 5, Daedalus-approved; invariant `hrc-runtime.hrcpty-seat-supervision`).
+> (REV 5, Daedalus-approved).
 
 This is a runtime view of one HRC-managed Claude Code seat on max3 (rusthrc). It
 shows every OS process from the operator's Loggia window down to the HRC ledger

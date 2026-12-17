@@ -126,7 +126,8 @@ pub async fn open(
     open_as(server, request, query, false).await
 }
 /// `GET /v1/federation/stream` on the peer listener: the home answers from
-/// its own seats and never consults placement, so a carry takes one hop.
+/// its own seats and never consults placement, so a carry takes one hop. Any
+/// configured peer may take control of a seat; that is deliberate.
 pub async fn open_for_peer(
     server: &Shared,
     request: Request,

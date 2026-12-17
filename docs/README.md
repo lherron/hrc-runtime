@@ -1,8 +1,8 @@
 # HRC runtime documentation
 
 The [operations runbook](operations-runbook.md) covers the running service.
-The [architecture index](../architecture/README.md) explains the
-machine-checked records and how to regenerate their summaries.
+The [invariants](../architecture/INVARIANTS.md) are the rules that bind and
+that the code does not show.
 
 ## Workflows and operations
 
@@ -16,8 +16,7 @@ machine-checked records and how to regenerate their summaries.
 | [Atomic CLI installs](atomic-install.md) | guide | | |
 | [Verdaccio authority](wave-b-registry.md) | guide | | |
 | [State retention](state-retention.md) | guide | | |
-| [Registry rebuild and cache refresh](federation-binding-registry-rebuild.md) | guide | | |
-| [Ordered registry retirement](federation-registry-retirement.md) | spec | `crates/hrc-native/src/server/placement/federation/retirement.rs`, `crates/hrc-native/src/server/placement/federation/registry_listener.rs` | `crates/hrc-native/e2e/retirement_parity.py`, `crates/hrc-native/e2e/retirement_remote_parity.py` |
+| [Scope retirement and registry rebuild](federation-binding-registry-rebuild.md) | guide | | |
 | [Isolated daemon smoke](isolated-daemon-smoke-recipe.md) | guide | | |
 | [Broker admission smoke](urgent-turn-smoke.md) | guide | | |
 | [Verify the restart-self callback](../crates/hrc-native/e2e/n2_restart_self.md) | guide | | |
@@ -32,34 +31,11 @@ machine-checked records and how to regenerate their summaries.
 | [Test doubles and producer fixtures](test-doubles.md) | guide | | |
 | [Lint and type suppressions](suppression-policy.md) | guide | | |
 
-## Contracts
-
-| Document | Kind | Code | Grader |
-| --- | --- | --- | --- |
-| [Host participant lifecycle](../architecture/contracts/host-participant-lifecycle.md) | spec | `crates/hrc-native/src/server/broker/participants/**`, `crates/hrc-store/src/participants.rs`, `crates/hrc-native/src/server/placement/runtime_views.rs` | `crates/hrc-native/e2e/participant_*.py`, `crates/hrc-native/e2e/participants.py` |
-| [Federated input and interrupt](../architecture/contracts/federated-input-interrupt.yaml) | record | | |
-| [Invocation payload storage](../architecture/contracts/invocation-payload-storage.yaml) | record | | |
-| [Member continuity read](../architecture/contracts/member-continuity-read.yaml) | record | | |
-| [Native Rust ownership and migration](../architecture/contracts/hrc-rust-migration.yaml) | record | | |
-| [Participant host requests](../architecture/contracts/participant-host-requested.yaml) | record | | |
-| [Praesidium surface](../architecture/contracts/praesidium-surface.yaml) | record | | |
-| [Runtime context reading](../architecture/contracts/runtime-context-reading.yaml) | record | | |
-| [Runtime created](../architecture/contracts/runtime-created.yaml) | record | | |
-| [Runtime settled](../architecture/contracts/runtime-settled.yaml) | record | | |
-| [Seat annotations](../architecture/contracts/seat-annotations.yaml) | record | | |
-| [Seat asks](../architecture/contracts/seat-asks.yaml) | record | | |
-| [Seat streams](../architecture/contracts/seat-streams.yaml) | record | | |
-| [Self-brokered seat launch (retired)](../architecture/contracts/self-brokered-seat-launch.md) | record | | |
-| [Turn attention](../architecture/contracts/turn-attention.yaml) | record | | |
-
 ## Decisions and retained citations
 
 | Document | Kind | Code | Grader |
 | --- | --- | --- | --- |
-| [Architecture records](../architecture/README.md) | guide | | |
-| [Adopting durable architecture records](../architecture/adr/0001-adopt-durable-architecture-records.md) | decisions | | |
-| [Active invariants](../architecture/INVARIANTS.md) | record | | |
-| [Accepted risks](../architecture/RISKS.md) | record | | |
+| [Invariants](../architecture/INVARIANTS.md) | decisions | | |
 | [Agent enablement ledger](agent-enablement-changelog.md) | record | | |
 
 ## Diagrams

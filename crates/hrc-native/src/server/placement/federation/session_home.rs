@@ -1,4 +1,9 @@
 //! Session-facing view of the same authority used by federation locate.
+//!
+//! `local`: this node's active ledger row or the registry names this node.
+//! `foreign`: either names another node. `unbound`: neither names a home.
+//! `unknown`: the home could not be read, so never treat it as unbound. The
+//! Praesidium kernel takes a seat as another node's only on `foreign`.
 use super::{Authority, LedgerRow, ledger_row, resolve_home};
 use crate::server::Server;
 use serde_json::{Value, json};

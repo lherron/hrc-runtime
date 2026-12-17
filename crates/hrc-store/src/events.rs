@@ -63,6 +63,9 @@ impl Store {
         let (sql, values) = event_query(query, from, Some(head.saturating_add(1)), None, newest)?;
         self.lifecycle_scan(&sql, &values, true, visit)
     }
+    /// Every row in (after, scannedThrough], never a filtered or partial page:
+    /// the Praesidium kernel does not read back. `head` is the highest seq ever
+    /// allocated, so a prune never lowers it.
     /// Caller holds a read transaction for incarnation, allocated head and rows.
     pub fn event_page(&self, after: i64, limit: i64) -> Result<Value> {
         let head = self.allocated_hrc_seq()?;

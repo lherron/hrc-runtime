@@ -13,11 +13,8 @@
 # question and keep their own classifier in scripts/lib/install-source-scope.ts;
 # widening one is not evidence for widening the other.
 
-# Prose and durable records ABOUT the system rather than inputs to it. No build
-# step reads them, no package packs them, and no installed command changes when
-# they do. `architecture/` holds the invariant and risk records plus their
-# generated INVARIANTS.md and index.jsonl projections; those are graded by the
-# unconditional `architecture-records` hook command, not by the code suites.
+# Prose ABOUT the system rather than inputs to it. No build step reads it, no
+# package packs it, and no installed command changes when it does.
 docs/
 architecture/
 

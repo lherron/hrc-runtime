@@ -2,7 +2,8 @@
 
 HRC owns harness runtime lifecycle, event normalization, session and run state,
 and the `hrc` CLI. Use Bun and the repo's `just` recipes.
-Start with the [docs index](docs/README.md) or [design records](architecture/README.md).
+Start with the [docs index](docs/README.md). Read the
+[invariants](architecture/INVARIANTS.md) before changing behavior.
 
 ## Build & deploy
 

@@ -187,6 +187,7 @@ pub async fn finish(
     if deadline.expired() {
         incomplete(&mut reasons, "shutdown_deadline_expired");
     }
+    // `server.stopped` attests every step above.
     if reasons.is_empty() {
         super::rows::stopped(server)?;
         deadline.finish();

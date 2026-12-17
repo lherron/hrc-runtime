@@ -1,4 +1,4 @@
-//! hrc-runtime.turn-attention §2 store half: idempotency, the completion
+//! The store half of `turn.attention`: idempotency, the completion
 //! freshness fence and the insert share one immediate transaction.
 use super::{EventWrite, Store, append_event, timestamp};
 use anyhow::Result;

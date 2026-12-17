@@ -274,7 +274,9 @@ fn settle(
     }
     Ok(Some(json!({"disposition":disposition,"terminal":t})))
 }
-/// projectSemanticTurnResponse(...).body
+/// projectSemanticTurnResponse(...).body: the last final message, else the
+/// last non-empty one, else the runtime buffer, else the run error.
+/// `projection/transcript.rs` selects its own text and joins it differently.
 pub fn final_message(conn: &rusqlite::Connection, run_id: &str) -> anyhow::Result<String> {
     let mut stmt = conn.prepare("SELECT payload_json FROM hrc_events WHERE run_id=? AND event_kind='turn.message' ORDER BY hrc_seq ASC")?;
     let segments: Vec<(String, bool)> = stmt

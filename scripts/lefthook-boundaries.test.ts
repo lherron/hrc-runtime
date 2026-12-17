@@ -76,10 +76,6 @@ const codeOnlyPreCommitCommands = [
 const unconditionalPreCommitCommands: Record<string, string> = {
   gitleaks: 'gitleaks protect --staged --redact',
   'lock-hygiene': 'bun scripts/check-lock-hygiene.ts',
-  // `.hookignore` excuses `architecture/` from the code suites, which never
-  // graded those records anyway. This is the gate that does, so it cannot sit
-  // behind the scope heuristic that lets those paths through.
-  'architecture-records': 'bun scripts/check-architecture-records.ts',
 }
 const temporaryRoots: string[] = []
 
@@ -261,17 +257,9 @@ describe('lefthook v2 configuration', () => {
       priority: 1,
       run: 'bun scripts/check-lock-hygiene.ts',
     })
-    expect(prePush.commands['architecture-records']).toEqual({
-      priority: 2,
-      run: 'bun scripts/check-architecture-records.ts',
-    })
-    expect(Object.keys(prePush.commands).sort()).toEqual([
-      'architecture-records',
-      'git-push-fact',
-      'lock-hygiene',
-    ])
+    expect(Object.keys(prePush.commands).sort()).toEqual(['git-push-fact', 'lock-hygiene'])
     expect(prePush.commands['git-push-fact']).toEqual({
-      priority: 3,
+      priority: 2,
       use_stdin: true,
       run: 'bun scripts/record-git-push.ts {0}',
     })
@@ -291,23 +279,19 @@ describe('lefthook v2 real pre-commit boundaries', () => {
     expect(await commit(fixture, 'documentation files', files, true)).toEqual(['gitleaks'])
   })
 
-  test('runs only secret scanning for an architecture record and its projections', async () => {
+  test('runs only secret scanning for architecture documents', async () => {
     const fixture = await makeHookFixture()
-    await mkdir(join(fixture.work, 'architecture', 'records', 'invariants'), { recursive: true })
-    const files = [
-      'architecture/records/invariants/hrc-runtime.example.yaml',
-      'architecture/index.jsonl',
-      'architecture/INVARIANTS.md',
-    ]
-    for (const file of files) await writeFile(join(fixture.work, file), 'record: example\n')
+    await mkdir(join(fixture.work, 'architecture', 'diagrams'), { recursive: true })
+    const files = ['architecture/diagrams/example.arris.json', 'architecture/INVARIANTS.md']
+    for (const file of files) await writeFile(join(fixture.work, file), 'example\n')
 
-    expect(await commit(fixture, 'architecture records', files, true)).toEqual(['gitleaks'])
+    expect(await commit(fixture, 'architecture documents', files, true)).toEqual(['gitleaks'])
   })
 
   test('runs code checks when an architecture change is mixed with code', async () => {
     const fixture = await makeHookFixture()
     await mkdir(join(fixture.work, 'architecture'), { recursive: true })
-    await writeFile(join(fixture.work, 'architecture', 'index.jsonl'), '{}\n')
+    await writeFile(join(fixture.work, 'architecture', 'example.json'), '{}\n')
     await writeFile(join(fixture.work, 'src', 'app.ts'), 'export const mixed = true\n')
 
     expect(
@@ -315,7 +299,7 @@ describe('lefthook v2 real pre-commit boundaries', () => {
         await commit(
           fixture,
           'architecture and code',
-          ['architecture/index.jsonl', 'src/app.ts'],
+          ['architecture/example.json', 'src/app.ts'],
           true
         )
       ).sort()
@@ -363,13 +347,10 @@ describe('lefthook v2 real pre-push boundaries', () => {
 
   test('skips an architecture-only push', async () => {
     const fixture = await makeHookFixture()
-    await mkdir(join(fixture.work, 'architecture', 'records', 'invariants'), { recursive: true })
-    const files = [
-      'architecture/records/invariants/hrc-runtime.example.yaml',
-      'architecture/index.jsonl',
-    ]
-    for (const file of files) await writeFile(join(fixture.work, file), 'record: example\n')
-    await commit(fixture, 'architecture records', files)
+    await mkdir(join(fixture.work, 'architecture', 'diagrams'), { recursive: true })
+    const files = ['architecture/diagrams/example.arris.json', 'architecture/INVARIANTS.md']
+    for (const file of files) await writeFile(join(fixture.work, file), 'example\n')
+    await commit(fixture, 'architecture documents', files)
 
     expect(await push(fixture)).toEqual([])
   })
@@ -380,8 +361,8 @@ describe('lefthook v2 real pre-push boundaries', () => {
     // ones still pays — and one documentation commit among code ones still must.
     const fixture = await makeHookFixture()
     await mkdir(join(fixture.work, 'architecture'), { recursive: true })
-    await writeFile(join(fixture.work, 'architecture', 'index.jsonl'), '{}\n')
-    await commit(fixture, 'architecture records', ['architecture/index.jsonl'])
+    await writeFile(join(fixture.work, 'architecture', 'example.json'), '{}\n')
+    await commit(fixture, 'architecture documents', ['architecture/example.json'])
     await writeFile(join(fixture.work, 'src', 'app.ts'), 'export const later = true\n')
     await commit(fixture, 'code update', ['src/app.ts'])
 

@@ -303,7 +303,9 @@ fn table_exists(db: &Connection, table: &str) -> Result<bool> {
         |r| r.get(0),
     )?)
 }
-/// The runtime cascade, children first (prune contract section 2).
+/// The runtime cascade, children first. The lake must hold every table here:
+/// change this with hrc-analytics `docs/prune-contract.md` section 2.
+/// `retained_evidence_outcomes` is left out on purpose and kept for good.
 const CASCADE: &[&str] = &[
     "transcript_turns",
     "transcript_index_invocations",

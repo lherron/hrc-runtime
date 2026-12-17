@@ -8,7 +8,7 @@ adding prose. Where each gate runs: `pre-commit` (lefthook, blocks the commit),
 `just verify-bun`), `test` (`just test`, also inside `just verify-bun`),
 `verify` (`just verify`, which also runs after the push on mini, where it
 catches but does not block). `just verify` runs no Bun suites (Lance ruling
-2026-10-26): it grades architecture records, the Rust crate graph and the
+2026-10-26): it grades the Rust crate graph and the
 agent-scope fixture copies, and runs the cargo leg only when Rust inputs
 changed (`scripts/validation-scope.ts`, `.hookignore-cargo`). The Bun/TS
 suites run only by hand, through `just verify-bun`.
@@ -30,7 +30,6 @@ suites run only by hand, through `just verify-bun`.
 | A lint/type suppression carries `EXCEPTION(T-…)` | `scripts/check-suppressions.ts` | pre-commit, check |
 | No credential-class key in an auto-loaded `.env*` | `scripts/check-env-hygiene.ts` | check |
 | Test files stay under 1000 lines | `scripts/check-test-source-size.ts --enforce` (`check:test-size`, run by `bun run test`) | test |
-| Architecture records are well-formed and projections current | `scripts/check-architecture-records.ts` | pre-commit, pre-push, verify |
 | A Rust crate depends only on the crates its layer allows (leaf, library, binary) | `scripts/check-rust-crate-edges.py` | verify |
 | The agent-scope conformance fixtures under `conformance/agent-scope/` are byte copies of agent-spaces' canonical files | `scripts/agent-scope-fixtures.py check` (passes with a notice when the sibling checkout is absent) | verify |
 | Rust crates are rustfmt- and clippy-clean (`-D warnings`), their tests pass, and the embedded kernel E2Es pass | `just verify` runs `just cargo-check` when a main push touches Rust or shared inputs or the range is ambiguous | post-push verify on mini |
@@ -43,7 +42,6 @@ suites run only by hand, through `just verify-bun`.
 
 | Rule | Why no enforcer yet |
 |---|---|
-| A boundary-moving spec amends every record stating that boundary | `check-architecture-records` grades structure, not shared premises |
 | A missing JSON key is not null; name the full path | operator method; `jq -e` tells absent from null |
 | Grade a turn from `hrc_events`, not the start response | operator method |
 | Snapshot `state.sqlite` with `VACUUM INTO`, never `cp` | operator method |

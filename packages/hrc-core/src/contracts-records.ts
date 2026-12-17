@@ -112,12 +112,10 @@ export type HrcSessionRecord = {
 }
 
 /**
- * Durable viewer-presentation record on a runtime row (T-07594, durable law
- * `hrc-runtime.viewer-presentation-sidecar` §5.1).
+ * Durable viewer-presentation record on a runtime row (T-07594).
  *
  * Additive and nullable: a generation created before the record shipped carries
- * none, and the read model reports its absence rather than inventing a value
- * (§5.5). Only DURABLE facts live here — `operatorAttachPending` is an
+ * none, and the read model reports its absence rather than inventing a value. Only DURABLE facts live here — `operatorAttachPending` is an
  * invocation-local predicate and is deliberately NOT persisted; what is
  * persisted is its cumulative consequence, `viewerRequested`.
  */
@@ -126,7 +124,7 @@ export type HrcRuntimePresentationRecord = {
   operatorAttachable: boolean
   /**
    * MONOTONE within a generation: false → true on the first non-suppressed
-   * start/reuse invocation, never cleared. This is exactly the fact the
+   * start/reuse invocation, cleared only by presentation `none`. This is exactly the fact the
    * in-daemon spawn path acts on — ensure is find-or-create and reap happens
    * only on terminate — so "a pane should exist" ⇔ "at least one non-suppressed
    * invocation has run for this generation".

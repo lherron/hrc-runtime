@@ -18,7 +18,6 @@
     "check": "bun run check:dependency-pins && bun run check:lock-coherence && bun run check:boundaries && bun run check:manifests && bun run check:public-surface && bun run check:suppressions && bun run check:env-hygiene && bun run check:test-size && bun run lint && bun run typecheck && bun run test",
     "check:env-hygiene": "bun scripts/check-env-hygiene.ts",
     "check:boundaries": "bun scripts/check-boundaries.ts",
-    "check:architecture-records": "bun scripts/check-architecture-records.ts",
     "check:manifests": "bun scripts/check-manifest-edges.ts",
     "check:dependency-pins": "bun scripts/check-dependency-pins.ts",
     "check:public-surface": "bun scripts/check-public-surface.ts",

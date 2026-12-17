@@ -5,7 +5,7 @@
  * proof — used to refuse over ANY dirty path. That is broader than the thing
  * they exist to prevent. The proposition an install has to defend is "the bytes
  * being built and published are the bytes someone committed", and a modified
- * `docs/operations-runbook.md` or a half-written architecture record cannot
+ * `docs/operations-runbook.md` or a half-drawn architecture diagram cannot
  * falsify it: no build step reads them, no package packs them, and no installed
  * command changes when they do. The refusal they produced was pure friction —
  * an operator with an open doc edit either stashed unrelated work or reached for
@@ -25,10 +25,8 @@
  */
 
 /**
- * Directories whose entire contents are prose or durable records ABOUT the
- * system rather than inputs to it. `architecture/` holds the invariant/risk
- * records and their generated `index.jsonl` projection; `just verify` grades
- * those, and `just install` never reads them.
+ * Directories whose entire contents are prose or diagrams ABOUT the system
+ * rather than inputs to it. `just install` never reads them.
  */
 const DOCUMENTATION_DIRECTORIES: readonly string[] = ['docs', 'architecture']
 

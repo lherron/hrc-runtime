@@ -664,7 +664,7 @@ export class HrcClientRuntimeMethods extends HrcClientTransport {
    * `node` sends the interrupt to the runtime's home node (one peer hop);
    * `inputId` interrupts only while the executing turn's broker manifest
    * carries that input, and takes precedence over `ownerRunId`
-   * (hrc-runtime.federated-input-interrupt, T-12177).
+   * (T-12177).
    */
   async interrupt(
     runtimeId: string,

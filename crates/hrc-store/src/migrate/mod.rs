@@ -1,7 +1,7 @@
 //! Rust owns HRC schema migration (T-12840 r3). A fresh store gets the
 //! baseline at `0131_runtime_live_indexes`, the 109 legacy ids and every
-//! [`FORWARD`] step; an existing store at the legacy set plus a prefix of
-//! [`FORWARD`] gets the rest of the forward registry. Only the owner at boot
+//! [`FORWARD`] step; an existing store at the legacy set gets every step of
+//! [`FORWARD`] it lacks. Only the owner at boot
 //! and `rusthrc store migrate` call [`own_and_migrate`]; every other open
 //! admits or refuses, never migrates.
 mod forward;

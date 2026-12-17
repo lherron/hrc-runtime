@@ -176,6 +176,8 @@ enum EvidenceHold {
     ReleaseGone,
 }
 
+/// The prune's own statement of the hold in `retained::hold`; it also lets go
+/// when the frozen release is gone. Change both together.
 fn evidence_hold(r: &Value, facts: &Value, mark_gated: bool) -> EvidenceHold {
     if r["controllerKind"] != "harness-broker" {
         return EvidenceHold::None;

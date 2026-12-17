@@ -215,7 +215,7 @@ See [development-workflow.md](https://github.com/lherron/hrc-runtime/blob/main/d
 
 ## Validation and isolation
 
-`just verify` is the landing gate: architecture records, crate-edge checks,
+`just verify` is the landing gate: crate-edge checks, the shared fixtures,
 and the cargo leg when Rust inputs changed. It runs no Bun suites and does not
 provision a Bun daemon. Run `just verify-bun` by hand only for Bun/TypeScript
 changes; that recipe provisions its own ephemeral daemon and fixture homes.
@@ -308,8 +308,7 @@ the viewer. Viewer logs are in
 There is exactly one viewer per GUI user, bound to that user's production
 HRC. Non-production daemons never receive a viewer. HRC publishes durable
 presentation facts; the sidecar alone actuates Ghostty and must not mutate
-runtime lifecycle. The shipped boundary is recorded in
-[the active invariant](https://github.com/lherron/hrc-runtime/blob/main/architecture/records/invariants/hrc-runtime.viewer-presentation-sidecar.yaml).
+runtime lifecycle.
 The completed extraction's approved rev 3 design is preserved on T-07595
 (sidecar build and production validation), attachment ATT-00414; its phase
 plans and historical TS call sites are not current operating instructions.
@@ -327,9 +326,7 @@ state.
 The ASP preparation integration spec and its rollout acceptance records are
 preserved on T-08542 as attachment ATT-00428
 (`prae task attachment get ATT-00428 --output-file <path>`); its Codex opt-in
-rollout instructions are not current routing policy. The shipped law is the
-`hrc-runtime.aspd-prepared-execution-release` and
-`hrc-runtime.asp-toolchain-selection` invariants. The active producer
+rollout instructions are not current routing policy. The active producer
 chooses execution preparation. Read back `.api.aspd.release` independently
 of HRC's package tuple. Frozen workers/preparations retain their release
 binding across aspd activation; retain any release they still reference.
@@ -338,6 +335,53 @@ Harness runtimes execute through the broker in the selected ASP preparation
 release. Native HRC owns execution/lifecycle and consumes broker events. Use
 `hrc monitor` and the durable `turn.message` / `turn.completed` events for
 turn evidence; an accepted start response does not prove completion.
+
+### Join a seat from an external host
+
+A host that runs its own harness and broker, such as a desktop app, can hold an
+HRC seat as a participant. The host owns its process. HRC owns the address, the
+session and the delivery of input. All of these are `POST` routes on the local
+socket, and the parser in
+`crates/hrc-native/src/server/broker/participants/mod.rs` lists every field.
+
+1. **`/v1/participants/register`** reserves the address. Send
+   `registrationMode: "direct"`, the scope as `requestedSessionRef`, and a
+   `hostIncarnationId` that names this run of the host. Repeating the same
+   request is safe.
+2. **`/v1/participants/attach`** hands over the broker. Send the
+   `registrationId`, `attemptId` and `attachEpoch` that registration returned,
+   the broker `descriptor`, and its `socketPath` if registration did not have it.
+
+HTTP 200 with `status: "pending"` means try again later. HTTP 409 with
+`status: "rejected"` means this request can never work. `reason` says why in
+both cases. `foreign_scope` (409) means that the scope lives on another node:
+send the same request to the node in `error.detail.homeNodeId`.
+
+**The conversation.** `continuation` is `continue` (the default) or `fresh`. The
+descriptor must carry exactly the continuation HRC returned, or none when HRC
+returned none. A host that cannot resume it sends `resumeUnsupported: true` and
+a `reason` instead of a descriptor. HRC then keeps the conversation, and input
+for the seat waits.
+
+**Replacing a host.** To take over from an attached host, register the new
+incarnation with `expectedPredecessor` (its `hostIncarnationId`, `runtimeId` and
+`generation`). HRC first tries the old broker. If it answers, the request fails
+with `host_binding_conflict`. If HRC cannot tell, it stays pending with
+`host_retirement_unproven`. Once an attempt has a descriptor, a different one
+also needs a new registration.
+
+**Losing a host.** The address stays reserved when the host disconnects, exits
+or is evicted, and HRC starts nothing of its own there. Eviction ends the HRC
+runtime and leaves the host's process alone, but that attempt can never attach
+again. Only a Mable primary can free the address, with
+`/v1/participants/release`.
+
+**Being asked to come back.** When input arrives for a held address with no
+host serving it, HRC refuses it and appends `participant.host_requested` to the
+event stream, at most once in 30 seconds for each address. Its payload has
+`scopeRef`, `laneRef`, `reservationId`, `door` and `requestedAt`. It is a hint
+and promises nothing. `parked` only changes what is displayed. It clears when a
+new attempt starts or the host calls `/v1/participants/unpark`.
 
 ### Exhausted participant establishment
 

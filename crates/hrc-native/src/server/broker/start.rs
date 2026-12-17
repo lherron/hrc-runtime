@@ -130,8 +130,7 @@ async fn claim_start(
     route: Route,
 ) -> Result<Response, ApiError> {
     let claim = Claim::parse(body, policy)?;
-    // hrc-runtime.submission-admission-pipeline: caller text bound for a
-    // harness holds the admission lease from door entry, before replay, claim
+    // Caller text bound for a harness holds the admission lease from door entry, before replay, claim
     // or any claim effect, through the birth's routing. A promptless claim
     // (no coldBirth) takes none, as before.
     let _admission = match claim.cold_birth {

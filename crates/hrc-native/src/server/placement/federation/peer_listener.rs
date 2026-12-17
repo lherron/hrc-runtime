@@ -19,6 +19,8 @@ use axum::{
 use hrc_store::timestamp;
 use serde_json::{Map, Value, json};
 
+/// Labels for metrics and the capability test only. The `match` in
+/// `route_request` decides what a peer is served.
 pub const ROUTE_KEYS: [&str; 33] = [
     "GET /v1/federation/health",
     "POST /v1/runtimes/read",

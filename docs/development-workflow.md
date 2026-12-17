@@ -17,14 +17,10 @@ when each rule is broken: [rule-enforcers.md](rule-enforcers.md). Day-to-day com
   skips the pre-commit Bun suites; anything else pays. The list is an explicit
   allowance, so a new top-level directory is code until someone adds it.
   `.hookignore-cargo` is the inverse allowance for the cargo leg, which runs in
-  `just verify` and in post-push verify on mini, not in a local hook. `architecture-records`
-  runs unconditionally in pre-commit and pre-push because it is the only gate
-  that grades `architecture/`.
-- A spec change that moves a boundary must amend EVERY active record that states
-  it. Grep `architecture/records/` for the old premise before submitting to
-  Daedalus: the aspd route boundary lived in two invariants
-  (`aspd-prepared-execution-release` and `asp-toolchain-selection`), and
-  amending only one drew a rejection (T-08554 F1).
+  `just verify` and in post-push verify on mini, not in a local hook.
+- A change that moves a boundary also changes the line about it in
+  [INVARIANTS.md](../architecture/INVARIANTS.md). That file takes a rule only
+  when code, types, tests and the guides do not show it, and stays at 25 lines.
 
 Every HRC owner-surface change must state in its delivery evidence:
 "projected in the praesidium kernel or declared human-only" (the Coverage rule
@@ -63,7 +59,7 @@ stale sibling `dist/*.d.ts` declarations can produce the same errors.
 | Entry point | Coverage |
 | --- | --- |
 | `bun run test:fast` | Script, unit, and contract tiers of the Bun packages |
-| `just verify` | Architecture records, plus the cargo leg when Rust inputs changed; no Bun suites |
+| `just verify` | Crate graph and shared fixtures, plus the cargo leg when Rust inputs changed; no Bun suites |
 | `just verify-bun` | By hand, only for Bun/TS changes: ephemeral environment, structural checks, lint, typecheck and all test tiers |
 
 Bun writes test results and its final summary to **stderr**; capturing stdout

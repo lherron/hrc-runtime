@@ -37,9 +37,9 @@ describe('hook scope ignore syntax', () => {
   test('anchors a pattern that contains a slash', () => {
     const ignore = parseHookScopeIgnore('architecture/**\n')
 
-    expect(ignore.ignores('architecture/index.jsonl')).toBeTrue()
-    expect(ignore.ignores('architecture/records/invariants/a.yaml')).toBeTrue()
-    expect(ignore.ignores('packages/x/architecture/index.jsonl')).toBeFalse()
+    expect(ignore.ignores('architecture/example.jsonl')).toBeTrue()
+    expect(ignore.ignores('architecture/diagrams/example/a.yaml')).toBeTrue()
+    expect(ignore.ignores('packages/x/architecture/example.jsonl')).toBeFalse()
   })
 
   test('matches without regard to case', () => {
@@ -52,7 +52,7 @@ describe('hook scope ignore syntax', () => {
 
   test('lets a later rule win, so negation re-includes and breadth re-covers', () => {
     const reincluded = parseHookScopeIgnore('architecture/\n!architecture/tooling/*.ts\n')
-    expect(reincluded.ignores('architecture/index.jsonl')).toBeTrue()
+    expect(reincluded.ignores('architecture/example.jsonl')).toBeTrue()
     expect(reincluded.ignores('architecture/tooling/build.ts')).toBeFalse()
 
     const recovered = parseHookScopeIgnore('!architecture/tooling/*.ts\narchitecture/\n')
@@ -116,13 +116,11 @@ describe('hook scope ignore fails closed', () => {
 })
 
 describe("this repository's hook scope ignore list", () => {
-  test('excuses documentation and architecture records but nothing that builds', () => {
+  test('excuses documentation but nothing that builds', () => {
     const ignore = loadHookScopeIgnore(repoRoot)
 
     expect(ignore.ruleCount).toBeGreaterThan(0)
-    // The change that bought a full pre-push suite for nothing.
-    expect(ignore.ignores('architecture/records/invariants/a.yaml')).toBeTrue()
-    expect(ignore.ignores('architecture/index.jsonl')).toBeTrue()
+    expect(ignore.ignores('architecture/diagrams/example.arris.json')).toBeTrue()
     expect(ignore.ignores('architecture/INVARIANTS.md')).toBeTrue()
     expect(ignore.ignores('docs/operations-runbook.md')).toBeTrue()
     expect(ignore.ignores('packages/hrc-sdk/src/wrkq/notes.md')).toBeTrue()

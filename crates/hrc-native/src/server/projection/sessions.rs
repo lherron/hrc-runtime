@@ -623,6 +623,7 @@ fn attention(server: &Server, query: &HashMap<String, String>) -> Result<Respons
 }
 
 /// The request principal, as every session write records it (`updatedBy`).
+/// The caller asserts it; nothing authenticates it.
 fn principal(headers: &HeaderMap) -> &str {
     headers
         .get("x-hrc-principal-ref")

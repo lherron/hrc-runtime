@@ -59,8 +59,7 @@ substituted; hosting, presentation and driver blocks are the producer's bytes.
      the broker as invocation.interrupt {scope turn, runId}, answers ok, and
      the held turn ends cancelled (T-12177; the pre-fix binary answers
      `no_child: no pty` and the turn runs on)
-  C8 explicit-node, input-guarded interrupt (T-12177 A2, contract
-     hrc-runtime.federated-input-interrupt): an inputId the executing turn's
+  C8 explicit-node, input-guarded interrupt (T-12177 A2): an inputId the executing turn's
      broker manifest does not carry skips with a warning and the turn runs on;
      an unknown node is 404 unknown_node; an unreachable peer is 503
      runtime_unavailable {targetNode, retryable}; a configured peer (`loop`,

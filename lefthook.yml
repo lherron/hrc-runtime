@@ -14,13 +14,6 @@ pre-commit:
     # changed-scope heuristic to decide whether to look (T-07412).
     lock-hygiene:
       run: bun scripts/check-lock-hygiene.ts
-    # Unconditional, and deliberately not wrapped: it costs ~20ms, and it is the
-    # ONLY gate that grades `architecture/` — `test:fast` never loads a record
-    # and Biome parses neither .yaml nor .jsonl. Those paths are in `.hookignore`
-    # precisely so they stop buying the code suites, so the check that does apply
-    # to them must not sit behind the same scope heuristic that skips those.
-    architecture-records:
-      run: bun scripts/check-architecture-records.ts
     lint:
       run: bun scripts/run-if-code-changed.ts pre-commit -- bun run lint
       stage_fixed: true
@@ -47,14 +40,9 @@ pre-push:
     lock-hygiene:
       priority: 1
       run: bun scripts/check-lock-hygiene.ts
-    # Same reasoning as pre-commit: the gate that actually applies to the paths
-    # `.hookignore` excuses runs on every push, ahead of the suites it replaces.
-    architecture-records:
-      priority: 2
-      run: bun scripts/check-architecture-records.ts
     # The Cargo leg runs in post-push verify on mini. Report the ref updates.
     git-push-fact:
-      priority: 3
+      priority: 2
       use_stdin: true
       run: bun scripts/record-git-push.ts {0}
 

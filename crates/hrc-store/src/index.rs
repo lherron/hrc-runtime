@@ -1,4 +1,4 @@
-//! The current-generation session index is maintained by Bun's SQL triggers.
+//! The current-generation session index is maintained by SQL triggers.
 //! Native readers query it with the same filtering and keyset traversal.
 use super::{Store, canonical_lane, fields};
 use anyhow::Result;

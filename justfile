@@ -42,7 +42,7 @@ info:
     @echo "  just build     - Build all packages"
     @echo "  just test      - Run tests"
     @echo "  just lint      - Run biome linter"
-    @echo "  just verify    - Landing gate: architecture records + cargo leg (no Bun suites)"
+    @echo "  just verify    - Landing gate: crate graph + cargo leg (no Bun suites)"
     @echo "  just verify-bun - Bun/TS suites, by hand only: env-up + check + lint + typecheck + test"
     @echo "  just install-dev - Development install: build and publish only the isolated worktree tag"
     @echo "  just install   - Select a local committed release; run just publish after push for Verdaccio"
@@ -111,22 +111,18 @@ check:
 doctor *args:
     bun scripts/workspace-doctor.ts {{args}}
 
-# Validate durable architecture records and generated projections
-architecture-records *args:
-    bun scripts/check-architecture-records.ts {{args}}
-
 # `verify` runs no Bun suites (Lance ruling 2026-10-26): HRC is Rust-owned now,
-# so the landing gate is architecture records plus the path-scoped cargo leg.
+# so the landing gate is the crate graph, the shared fixtures and the
+# path-scoped cargo leg.
 # The Bun leg moved to `verify-bun`, which nothing calls on its own: not this
 # recipe, not a hook, not the post-push runner. Run it by hand when a TS change
 # needs it.
 
-# Landing gate: architecture records + the cargo leg when Rust inputs changed
+# Landing gate: crate graph, shared fixtures, and the cargo leg when Rust inputs changed
 verify:
     #!/usr/bin/env bash
     set -euo pipefail
     eval "$(bun scripts/validation-scope.ts)"
-    just architecture-records
     python3 scripts/check-rust-crate-edges.py
     python3 scripts/agent-scope-fixtures.py check
     if [ "$HRC_VERIFY_CARGO" = 1 ]; then just cargo-check; fi

@@ -215,7 +215,8 @@ fn page_slice(mut ordered: Vec<Decoded>, limit: usize, descending: bool) -> Vec<
 
 impl Store {
     /// `CollectiveHistoryReplicationRepository.enqueue`. A row whose
-    /// fingerprint already matches is left untouched.
+    /// fingerprint already matches is left untouched, so delivered rows must
+    /// stay: the match is what stops a resend.
     pub fn history_enqueue(&self, input: &Observation<'_>, now: &str) -> Result<bool> {
         let record_json = serde_json::to_string(input.record)?;
         let fingerprint = fingerprint(&record_json);

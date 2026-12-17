@@ -171,8 +171,8 @@ export type HrcPresentationRuntimeRow = {
   title?: string | undefined
   /**
    * The runtime's persisted `runtimeStateJson.contextReading`, exactly as
-   * stored and unvalidated; absent when none is stored
-   * (hrc-runtime.runtime-context-reading). Consumers validate it themselves.
+   * stored and unvalidated; absent when none is stored.
+   * Consumers validate it themselves.
    */
   contextReading?: unknown
   /** Active Ghostty bindings whose controlling terminal was captured at attach. */

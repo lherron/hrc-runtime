@@ -1,4 +1,4 @@
-# Binding registry rebuild and cache refresh
+# Scope retirement, registry rebuild and cache refresh
 
 The shared binding registry contains active `ScopeRef -> homeNodeId` rows only.
 It is reconstructible from the union of active node-local `placement_ledger`
@@ -57,6 +57,35 @@ source ledger/row counts, inserted bindings and same-home duplicates. Retired
 local rows remain in the node stores and continue to prevent that old home from
 re-establishing the scope after the shared row is deleted.
 
+## Retire a scope
+
+A scope does not move between nodes. To let another node have it, retire it on
+its present home:
+
+```bash
+hrc federation retire <scope> --reason <text>
+```
+
+Run it on the home node. It refuses anywhere else, and while any runtime of
+that exact scope is live. It marks the scope `retired` in the node's own
+ledger, archives its sessions with a `session.retired` event each, turns off
+reuse of its conversation, and then releases the shared registry row.
+
+Read `outcome` in the answer:
+
+| `outcome` | Meaning | Do |
+| --- | --- | --- |
+| `retired`, `idempotent` | Done | Refresh the caches, below |
+| `registry-unavailable` | The node has let go, but the registry still names it. Nobody can use the scope | Run the same command again |
+| `conflict` | The registry already names another home | Nothing. Repeating it cannot change this |
+| `live-runtime-present` | A runtime of the scope is live | End it, then run the command again |
+| `refused` | This node is not the home | Run it on the home |
+
+Retirement is permanent on that node. Once the registry row is gone, another
+node can start the scope in the ordinary way. It starts fresh, without the old
+sessions, generation or conversation. The registry keeps the last home in
+`binding_retirement_audit` as a routing hint, which grants nothing.
+
 ## Refresh stale binding caches after retirement
 
 Retirement fences the old home before deleting the shared row. Other nodes can
@@ -66,8 +95,7 @@ failed delivery or retry after fresh discovery.
 
 After an ordered retirement:
 
-1. Confirm the retirement result is `retired` or `idempotent`, not
-   `fenced-registry-pending`.
+1. Confirm that the retirement `outcome` is `retired` or `idempotent`.
 2. Refresh each participating daemon's binding cache by restarting it through
    that node's documented supervisor path. Do not edit SQLite cache rows.
 3. Re-run `hrc target locate <scope> --json` from each node. The old home must

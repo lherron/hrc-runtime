@@ -32,7 +32,7 @@ Never inherit production webhook, peer config, lifecycle credentials or launchd 
 
 Do not use `hrc server start --daemon` for isolation: it may kickstart the loaded production job,
 ignoring your runtime and state overrides. `just verify` does not boot a daemon itself:
-it checks architecture records and Rust crate edges, plus the cargo leg when Rust inputs changed.
+it checks Rust crate edges, plus the cargo leg when Rust inputs changed.
 
 ## Seed and probe
 

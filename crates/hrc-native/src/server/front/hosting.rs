@@ -168,6 +168,7 @@ async fn bind_main_socket(
     // is held until serving starts, then shuts down gracefully.
     let signals = shutdown_signal()?;
     let listener = UnixListener::bind(&owner.socket)?;
+    // This mode is the socket's only authentication.
     #[cfg(unix)]
     fs::set_permissions(&owner.socket, hrc_platform::permissions(0o600))?;
     Ok((owner, listener, signals))

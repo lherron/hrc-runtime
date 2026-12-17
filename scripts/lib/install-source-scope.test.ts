@@ -25,10 +25,7 @@ describe('isInstallSourcePath', () => {
     expect(isInstallSourcePath('docs/operations-runbook.md')).toBe(false)
     expect(isInstallSourcePath('docs/diagrams/hrc-session-lifecycle.svg')).toBe(false)
     expect(isInstallSourcePath('docs/collection.yaml')).toBe(false)
-    expect(isInstallSourcePath('architecture/index.jsonl')).toBe(false)
-    expect(
-      isInstallSourcePath('architecture/records/invariants/hrc-runtime.verify-gate.yaml')
-    ).toBe(false)
+    expect(isInstallSourcePath('architecture/diagrams/example.arris.json')).toBe(false)
   })
 
   test('prose is prose wherever it sits, including beside the code it describes', () => {
@@ -59,12 +56,12 @@ describe('partitionInstallScope', () => {
       partitionInstallScope([
         'docs/atomic-install.md',
         'packages/hrc-sdk/src/cli-helpers.ts',
-        'architecture/RISKS.md',
+        'architecture/INVARIANTS.md',
         'bun.lock',
       ])
     ).toEqual({
       source: ['packages/hrc-sdk/src/cli-helpers.ts', 'bun.lock'],
-      documentation: ['docs/atomic-install.md', 'architecture/RISKS.md'],
+      documentation: ['docs/atomic-install.md', 'architecture/INVARIANTS.md'],
     })
   })
 

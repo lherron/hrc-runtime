@@ -29,9 +29,8 @@ install can actually consume. Everything is source except the two categories
 below, which no build step reads, no package packs, and no installed command
 changes with:
 
-- anything under `docs/` or `architecture/` (prose, durable records, and the
-  generated `architecture/index.jsonl` projection — `just verify` grades those,
-  `just install` never reads them);
+- anything under `docs/` or `architecture/` (prose and diagrams, which
+  `just install` never reads);
 - any file with a documentation extension (`.md`, `.markdown`, `.html`, `.htm`,
   `.txt`) wherever it sits, including beside the code it describes.
 

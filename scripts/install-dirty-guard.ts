@@ -8,7 +8,7 @@
  * in a checkout are normal. Only tracked modifications (worktree or index) count.
  *
  * Of those, only SOURCE modifications refuse. A modified `docs/` page or
- * architecture record cannot change a byte of what the install builds, packs, or
+ * architecture diagram cannot change a byte of what the install builds, packs, or
  * cuts over, so refusing over one bought nothing and cost the operator either a
  * stash of unrelated work or an `allow-dirty=1` that also switches the guard off
  * for the code. `scripts/lib/install-source-scope.ts` owns the cut and fails

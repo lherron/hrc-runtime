@@ -3,18 +3,8 @@ use anyhow::{Result, bail};
 use axum::http::Method;
 use std::path::{Path, PathBuf};
 
-/// The former dual-owner front-safe read set. See
-/// architecture/contracts/hrc-rust-migration.yaml (the
-/// front_door_amendment and the pinned kernel read set in section 4): the
-/// kernel's side-effect-free reads (sessions, latest-by-session, events
-/// tail/page, presentation runtimes, presentation seats read) intersected
-/// with routes rusthrc implements and passes compare on. A route enters only
-/// with that compare evidence. Status, subscribers, transcript-index status,
-/// GET /v1/runtimes (liveness reconciliation) and every stream or follow stay
-/// with Bun. GET /v1/events/tail also stays: Bun answers a scope-filtered tail
-/// from the scope's home node over federation (T-10418), which needs its peer
-/// map. Each entry is store-only in Bun's source and the native handler, and is
-/// compared through the front in e2e/front_door.py.
+/// The read set of the retired front door. Nothing selects a front role any
+/// more, so this and `Role` only wait for deletion.
 const FRONT_SAFE: &[(Method, &str)] = &[
     (Method::GET, "/v1/sessions"),
     (Method::GET, "/v1/events/page"),

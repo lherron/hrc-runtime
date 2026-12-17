@@ -204,6 +204,8 @@ fn settle_idle(
         runtime_id: Some(runtime_id.into()),
         ..Default::default()
     };
+    // Not a turn end: a consumer clears its active turn only when that turn is
+    // `clearedRunId`.
     events::append(
         &tx,
         "runtime.settled",

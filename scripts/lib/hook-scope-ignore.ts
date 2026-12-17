@@ -1,13 +1,8 @@
 /**
  * Which changed paths cannot change what code validation proves.
  *
- * The hooks used to carry this judgement as a hardcoded extension set, so a
- * change confined to `architecture/` — a `.yaml` invariant record and its
- * generated `.jsonl` projection — read as code and bought the full pre-push
- * suite. The suite graded nothing in that diff: `test:fast` never loads an
- * architecture record, and Biome parses neither `.yaml` nor `.jsonl`. The list
- * moved into a tracked `.hookignore` so the allowance is reviewable in a diff
- * instead of buried in a classifier.
+ * The list is the tracked `.hookignore`, so the allowance is reviewable in a
+ * diff instead of buried in a classifier.
  *
  * FAIL CLOSED. A path no rule matches is code. A missing, unreadable or empty
  * `.hookignore` yields zero rules, which makes every path code and every hook

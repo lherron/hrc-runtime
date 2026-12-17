@@ -377,7 +377,7 @@ fn clear_recovery(server: &Server, runtime_id: &str) -> Result<()> {
     })?;
     Ok(())
 }
-/// hasRetainedProjection
+/// hasRetainedProjection. A failed read answers false, so the fence fails open.
 fn retained_projection(server: &Server, runtime_id: &str) -> bool {
     let Ok(db) = server.read() else {
         return false;

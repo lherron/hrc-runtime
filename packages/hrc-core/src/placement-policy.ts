@@ -6,8 +6,8 @@
  * fallback, and task-worktree refinement. Ported from hrc-sdk's
  * project-placement resolver so the daemon's `POST /v1/placements/resolve`
  * route and every SDK/CLI caller share one authority. No ASP imports: project
- * and worktree placement policy is HRC-retained law
- * (hrc-runtime.declaration-observation-consumer); ASP-owned facts (agent
+ * and worktree placement policy is HRC's;
+ * ASP-owned facts (agent
  * existence, manifest interpretation, catalog) arrive via aspd observation and
  * are applied by the caller, never derived here.
  */

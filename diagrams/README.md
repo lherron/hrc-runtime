@@ -36,7 +36,7 @@ Extensibility, checked per axis a new kind would stress:
 
 Facts the frames rest on (verified 2026-10-31 on max3):
 
-- `turn.attention` is an `hrc_events` row appended by the classifier (now the Praesidium kernel's `turn-attention` module) through the only accepting route (`crates/hrc-native/src/server/turns/attention.rs`); `seat.attention` is a pure projection of the selected display event (`crates/hrc-domain/src/projection.rs`), contract `architecture/contracts/turn-attention.yaml`.
+- `turn.attention` is an `hrc_events` row appended by the classifier (now the Praesidium kernel's `turn-attention` module) through the only accepting route (`crates/hrc-native/src/server/turns/attention.rs`); `seat.attention` is a pure projection of the selected display event (`crates/hrc-domain/src/projection.rs`).
 - `session_metadata` is continuity-scoped `(scope_ref, lane_ref, key, source)`, scalars or arrays of scalars, ≤ 4 KB, 64 keys (`crates`/`packages/hrc-core/src/session-metadata.ts`).
 - The kernel document is declared in `crates/hrc-domain/src/declarations.rs`: three flat root observation types, no hierarchies or reference fields.
 - Loggia plugin storage holding seat state: c2 `cards`, `actions`, `inflight`; session-switcher `attention.asks`.

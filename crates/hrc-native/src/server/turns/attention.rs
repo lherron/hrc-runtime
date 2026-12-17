@@ -1,4 +1,4 @@
-//! hrc-runtime.turn-attention §2: the only write path for turn.attention.
+//! The only write path for turn.attention.
 //! Served on the node's own socket only: not front-safe, not federation-scoped
 //! and absent from the peer listener, so no cross-node write exists.
 use super::{ApiError, Server, parse_body};
@@ -100,7 +100,9 @@ fn probability(object: &Map<String, Value>, field: &str) -> Result<(), ApiError>
         .map(|_| ())
         .ok_or_else(|| malformed(field, "must be a finite number"))
 }
-/// The stored payload: the caller's classification plus turnId.
+/// The stored payload: the caller's classification plus turnId. `lit` means
+/// p.blocking + p.decision >= 0.5; the kernel's classifier sets it and HRC does
+/// not recompute it.
 fn classification(payload: Option<&Value>, turn: &str) -> Result<Map<String, Value>, ApiError> {
     let Some(payload) = payload.and_then(Value::as_object) else {
         return Err(malformed("payload", "must be an object"));

@@ -1,8 +1,8 @@
 /**
  * T-08597 — HRC-owned placement conventions vendored from ASP.
  *
- * HRC retains "project and worktree placement policy … home designation"
- * (hrc-runtime.declaration-observation-consumer). The functions below are
+ * HRC owns project and worktree placement policy, including home
+ * designation. The functions below are
  * trivially HRC-shaped path conventions with no ASP declaration semantics:
  * marker discovery, home designation defaults, and routing grammar data.
  * ASP-owned interpretation (profile/targets parsing, catalog, priming) is NOT
