@@ -62,16 +62,26 @@ identified turn projection.
 
 For a kicker presentation, send an addressed `prae room say` to an idle or busy
 seat. The kernel's mail-delivery module steers every live seat (Lance,
-2026-11-17); only a seat with no runtime is enqueued. The ledger must show
-`admission.requested(steer)` with `origin.envelopeId` followed by
-`submission.absorbed` (busy) or `submission.executed` (idle, the steer started
-the turn). A steer refused with `authority-denied` fails the envelope as
-undeliverable; any other steer refusal is logged as
-`wrkq.kicker.steer_refused_unexpected` and steered again on the next wake. A
-single envelope rides its own submission; a backlog digest carries several in
-one submission whose `origin.envelopeId` is the first. The wrkq receipt is
-written on the landing and not on the admission, and a `preempt` admission
-appears only for an authorized hold.
+2026-11-17). The ledger must show `admission.requested(steer)` with
+`origin.envelopeId` followed by `submission.absorbed` (busy) or
+`submission.executed` (idle, the steer started the turn). Two cases use another
+door:
+
+- A seat with no runtime is born through `invoke` when the mail asks for a turn
+  (reply-required or notify). The landing is `submission.executed` in the new
+  invocation. `claude-code-hrcpty` carries the body in the launch and records no
+  `admission.requested`; `codex-app-server` records `admission.requested(queue)`
+  without `origin.envelopeId`. An fyi to an existing session with no runtime is
+  enqueued instead.
+- Fresh-context mail from a hosted module, such as a scheduled run, is enqueued
+  even to a live seat, because HRC first rotates the seat to a new context.
+
+A steer refused with `authority-denied` fails the envelope as undeliverable;
+any other steer refusal is logged as `wrkq.kicker.steer_refused_unexpected` and
+steered again on the next wake. A single envelope rides its own submission; a
+backlog digest carries several in one submission whose `origin.envelopeId` is
+the first. The wrkq receipt is written on the landing and not on the admission,
+and a `preempt` admission appears only for an authorized hold.
 
 Run the timing-dependent set—busy enqueue, guarded wait, and preempt—twice on
 the same source commit. Across every scenario require zero
