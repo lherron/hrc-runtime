@@ -50,7 +50,12 @@ impl RawMode {
                 let mode = if id == STD_INPUT_HANDLE {
                     ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_EXTENDED_FLAGS
                 } else {
-                    original | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+                    // A seat's stream moves down with a bare LF and keeps its
+                    // column; without the last flag the console adds a CR.
+                    original
+                        | ENABLE_PROCESSED_OUTPUT
+                        | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+                        | DISABLE_NEWLINE_AUTO_RETURN
                 };
                 if SetConsoleMode(handle, mode) != 0 {
                     modes.push((id, original));
