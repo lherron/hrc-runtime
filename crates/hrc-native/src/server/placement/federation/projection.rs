@@ -102,8 +102,9 @@ fn nonempty(v: &Value) -> Option<&str> {
 }
 
 /// Inventory rows intentionally omit runtime state. Read only the broker
-/// hosting subtree, keyed by each returned live runtime, rather than hydrating
-/// large runtime state blobs or scanning terminal history.
+/// hosting subtree and the context reading, in one lookup per returned live
+/// runtime, rather than hydrating large runtime state blobs or scanning
+/// terminal history. A peer's kernel shows the reading as the seat's gauge.
 pub(super) fn attach_members(server: &Server, rows: &mut [Value]) -> Result<(), ApiError> {
     let db = server.read()?;
     attach_members_from(&db, server, rows)
@@ -115,26 +116,33 @@ pub(super) fn attach_members_from(
     rows: &mut [Value],
 ) -> Result<(), ApiError> {
     let mut stmt = db.sqlite.prepare(
-        "SELECT CASE WHEN json_valid(runtime_state_json) THEN json_extract(runtime_state_json,'$.broker') END FROM runtimes WHERE runtime_id=?"
+        "SELECT CASE WHEN json_valid(runtime_state_json) THEN json_extract(runtime_state_json,'$.broker','$.contextReading') END FROM runtimes WHERE runtime_id=?"
     ).map_err(anyhow::Error::from)?;
     for row in rows {
-        if row["transport"] == "sdk"
-            || row["status"].as_str().is_none_or(|s| {
-                hrc_store::status::UNAVAILABLE.contains(&s)
-                    || matches!(
-                        s,
-                        "failed" | "disposed" | "exited" | "stopped" | "archived" | "terminal"
-                    )
-            })
-        {
+        if row["status"].as_str().is_none_or(|s| {
+            hrc_store::status::UNAVAILABLE.contains(&s)
+                || matches!(
+                    s,
+                    "failed" | "disposed" | "exited" | "stopped" | "archived" | "terminal"
+                )
+        }) {
             continue;
         }
-        let broker: Option<String> = stmt
+        let state: Option<String> = stmt
             .query_row([row["runtimeId"].as_str()], |r| r.get(0))
             .map_err(anyhow::Error::from)?;
+        // Both values come from one parse of the state: `[broker, contextReading]`.
+        let mut state = state
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .unwrap_or_else(|| json!([null, null]));
+        if state[1].is_object() {
+            row["contextReading"] = state[1].take();
+        }
+        if row["transport"] == "sdk" {
+            continue;
+        }
         let mut hosting = row.clone();
-        hosting["runtimeStateJson"] =
-            json!({"broker":broker.and_then(|b| serde_json::from_str::<Value>(&b).ok())});
+        hosting["runtimeStateJson"] = json!({"broker":state[0].take()});
         if let Some(attach) =
             crate::server::surfaces::stream_attach(&hosting, server.federation.node_id())
         {
