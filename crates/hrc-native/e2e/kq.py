@@ -32,10 +32,10 @@ def call(op, args=None):
 def rows(kind):
     out, cursor = [], None
     while True:
-        args = dict(document_id='praesidium', type=kind, limit=1000)
+        args = dict(graph='praesidium', type=kind, limit=1000)
         if cursor:
             args['after'] = cursor
-        page = call('document.query', args)
+        page = call('graph.query', args)
         out += page['rows']
         cursor = page.get('next')
         if not cursor:
@@ -76,7 +76,7 @@ def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else 'status'
     pat = re.compile(sys.argv[2]) if len(sys.argv) > 2 and cmd not in ('raw', 'status') else None
     if cmd == 'status':
-        st = call('ingest.status', dict(document_id='praesidium'))
+        st = call('ingest.status', dict(graph='praesidium'))
         if len(sys.argv) > 2 and sys.argv[2:] != ['--full']:
             sys.exit('usage: kq.py status [--full]')
         print(json.dumps(st if '--full' in sys.argv[2:] else status_summary(st)))
