@@ -489,3 +489,23 @@ CREATE TRIGGER transcript_turns_au AFTER UPDATE ON transcript_turns BEGIN
     )?;
     Ok(())
 }
+
+/// `runtime.attached` answers the startup `runtime.detached` (0140) of every
+/// externally owned participant, so it is bookkeeping too: an HRC restart must
+/// not stamp idle desktop seats "now". No older row has this kind.
+pub(super) fn m0148_session_index_ignores_attach_activity(db: &Connection) -> anyhow::Result<()> {
+    db.execute_batch(
+        "DROP TRIGGER session_index_hrc_event_insert;
+CREATE TRIGGER session_index_hrc_event_insert
+      AFTER INSERT ON hrc_events
+      WHEN NEW.event_kind NOT IN ('runtime.detached', 'runtime.attached', 'participant.address_released')
+        AND CASE WHEN NEW.event_kind = 'session.annotation.changed'
+                 THEN json_extract(NEW.payload_json, '$.op') IS NOT 'delete' ELSE 1 END
+      BEGIN
+        UPDATE session_index
+        SET last_activity_at = max(last_activity_at, NEW.ts)
+        WHERE host_session_id = NEW.host_session_id AND generation = NEW.generation;
+      END;",
+    )?;
+    Ok(())
+}

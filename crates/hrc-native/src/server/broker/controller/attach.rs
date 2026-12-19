@@ -189,6 +189,26 @@ pub async fn attach_and_replay(
             cols.push(("status_changed_at", db::text(now.as_str())));
         }
         db::update_runtime(&tx, &runtime_id, &cols)?;
+        // The way back from `runtime.detached`. Peers read a seat again only
+        // on its events, so without this row they keep the detached answer.
+        if rt.status == "detached" {
+            let ev = projection::events::Ev {
+                ts: now,
+                host_session_id: rt.host_session_id.clone(),
+                scope_ref: rt.scope_ref.clone(),
+                lane_ref: rt.lane_ref.clone(),
+                generation: rt.generation,
+                runtime_id: Some(runtime_id.clone()),
+                transport: Some(rt.transport.clone()),
+                ..Default::default()
+            };
+            projection::events::append(
+                &tx,
+                "runtime.attached",
+                &ev,
+                &json!({"invocationId":invocation}),
+            )?;
+        }
         tx.commit()?;
         server.ledger_committed();
         Ok(())

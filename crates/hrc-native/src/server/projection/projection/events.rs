@@ -37,6 +37,7 @@ pub fn category(kind: &str) -> Option<&'static str> {
         | "runtime.crashed"
         | "runtime.stale"
         | "runtime.detached"
+        | "runtime.attached"
         | "runtime.reassociated"
         | "runtime.settled"
         | "runtime.presentation"
