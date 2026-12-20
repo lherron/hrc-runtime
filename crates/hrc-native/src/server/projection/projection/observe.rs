@@ -61,7 +61,7 @@ fn append_durable(
 fn rank(m: &str) -> u8 {
     match m {
         "accepted" => 0,
-        "handed_to_harness" => 1,
+        "handed_to_harness" | "delivery_unconfirmed" => 1,
         _ => 2,
     }
 }
@@ -83,6 +83,7 @@ pub fn update_submission(
 ) -> Result<()> {
     let mut milestone = Value::Null;
     let mut applied = String::new();
+    let mut reason = None;
     update_diagnostics(db, s.runtime_id, s.observed_at, |d| {
         let mut list = d["submissions"].as_array().cloned().unwrap_or_default();
         let index = list
@@ -91,6 +92,7 @@ pub fn update_submission(
         let previous = index.map(|i| list[i].clone());
         let resolved = patch(previous.as_ref());
         applied = resolved["lastMilestone"].as_str().unwrap_or("").to_owned();
+        reason = resolved.get("unconfirmedReason").cloned();
         let last = match &previous {
             Some(p) if rank(p["lastMilestone"].as_str().unwrap_or("")) > rank(&applied) => {
                 p["lastMilestone"].clone()
@@ -132,7 +134,10 @@ pub fn update_submission(
     if milestone.is_null() {
         return Ok(());
     }
-    let fields = json!({"runtimeId":s.runtime_id,"invocationId":s.invocation_id,"submissionId":s.submission_id,"runId":milestone["runId"],"door":milestone["door"],"admissionClass":milestone["admissionClass"],"milestone":applied,"observedAt":s.observed_at});
+    let mut fields = json!({"runtimeId":s.runtime_id,"invocationId":s.invocation_id,"submissionId":s.submission_id,"runId":milestone["runId"],"door":milestone["door"],"admissionClass":milestone["admissionClass"],"milestone":applied,"observedAt":s.observed_at});
+    if let Some(reason) = reason {
+        fields["reason"] = reason;
+    }
     append_durable(
         db,
         s.runtime_id,
@@ -188,6 +193,20 @@ pub fn record(
             db,
             &submission(runtime_id, invocation, &id, run_id, now),
             |_| json!({"handedToHarnessAt":now,"lastMilestone":"handed_to_harness"}),
+        )?;
+    }
+    // The broker wrote the text but never saw it submitted. It may still run, so
+    // no submission terminal follows; without this step the timeline stops at
+    // an accepted send. A refusal that wrote nothing has its own terminal.
+    if kind == "input.rejected"
+        && payload["deliveryEvidence"] == "possibly_written"
+        && let Some(id) = input
+    {
+        let id = id.to_owned();
+        update_submission(
+            db,
+            &submission(runtime_id, invocation, &id, run_id, now),
+            |_| json!({"deliveryUnconfirmedAt":now,"unconfirmedReason":payload["reason"],"lastMilestone":"delivery_unconfirmed"}),
         )?;
     }
     if kind == "submission.executed" {
