@@ -285,7 +285,11 @@ impl Store {
         }
         tx.execute(
             "UPDATE sessions SET last_applied_intent_json=?,updated_at=? WHERE host_session_id=?",
-            params![record["intent"].to_string(), now, s(id, "hostSessionId")?],
+            params![
+                crate::stored_intent(&record["intent"]),
+                now,
+                s(id, "hostSessionId")?
+            ],
         )?;
         if allocation.get("tuiWindow").is_some() {
             // Bun appends the presentation decision with no run or transport.

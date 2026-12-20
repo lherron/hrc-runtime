@@ -1,4 +1,4 @@
-use crate::{Store, timestamp};
+use crate::{Store, stored_intent, timestamp};
 use anyhow::{Context, Result};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
@@ -50,7 +50,7 @@ impl Store {
     pub fn update_session_intent(&self, host: &str, intent: &Value) -> Result<Value> {
         self.sqlite.execute(
             "UPDATE sessions SET last_applied_intent_json=?,updated_at=? WHERE host_session_id=?",
-            [intent.to_string(), timestamp(), host.to_owned()],
+            [stored_intent(intent), timestamp(), host.to_owned()],
         )?;
         self.session(host)?
             .context("target session disappeared after intent update")

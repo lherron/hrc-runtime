@@ -285,7 +285,7 @@ pub(super) fn mint_in(
     .map_err(anyhow::Error::from)?;
     tx.execute(
         "INSERT INTO sessions (host_session_id, scope_ref, lane_ref, generation, status, prior_host_session_id, created_at, updated_at, last_applied_intent_json, continuation_json) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)",
-        params![host, scope, lane, generation, prior["hostSessionId"].as_str(), now, now, intent.as_ref().map(Value::to_string), continuation.filter(|c| !c.is_null()).map(Value::to_string)],
+        params![host, scope, lane, generation, prior["hostSessionId"].as_str(), now, now, intent.as_ref().map(hrc_store::stored_intent), continuation.filter(|c| !c.is_null()).map(Value::to_string)],
     )
     .map_err(anyhow::Error::from)?;
     let updated = tx

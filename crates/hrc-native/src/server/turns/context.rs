@@ -296,7 +296,7 @@ pub(super) async fn rotate_checked(
         .map_err(anyhow::Error::from)?;
         tx.execute(
             "INSERT INTO sessions (host_session_id, scope_ref, lane_ref, generation, status, prior_host_session_id, created_at, updated_at, last_applied_intent_json, continuation_json) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)",
-            params![next, scope, lane, generation + 1, host, now, now, successor.as_ref().map(Value::to_string), continuation.as_ref().map(Value::to_string)],
+            params![next, scope, lane, generation + 1, host, now, now, successor.as_ref().map(hrc_store::stored_intent), continuation.as_ref().map(Value::to_string)],
         )
         .map_err(anyhow::Error::from)?;
         tx.execute(

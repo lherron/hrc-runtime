@@ -113,6 +113,17 @@ pub fn timestamp() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// A session's stored intent as JSON. A launch's own message and attachments
+/// are never stored, or the next start would send them again.
+pub fn stored_intent(intent: &Value) -> String {
+    let mut intent = intent.clone();
+    if let Some(fields) = intent.as_object_mut() {
+        fields.shift_remove("initialPrompt");
+        fields.shift_remove("attachments");
+    }
+    intent.to_string()
+}
+
 fn assert_schema(db: &Connection) -> Result<()> {
     let expected = migration_ids().map(str::to_owned).collect::<BTreeSet<_>>();
     assert_migration_set(db, &expected)
@@ -315,7 +326,7 @@ impl Store {
         let host = format!("hsid-{}", Uuid::new_v4());
         let now = timestamp();
         let identity = derive_identity(scope);
-        tx.execute("INSERT INTO sessions(host_session_id,scope_ref,lane_ref,generation,status,created_at,updated_at,last_applied_intent_json) VALUES (?,?,?,1,'active',?,?,?)", params![host,scope,lane,now,now,intent.map(Value::to_string)])?;
+        tx.execute("INSERT INTO sessions(host_session_id,scope_ref,lane_ref,generation,status,created_at,updated_at,last_applied_intent_json) VALUES (?,?,?,1,'active',?,?,?)", params![host,scope,lane,now,now,intent.map(stored_intent)])?;
         tx.execute("INSERT INTO continuities(scope_ref,lane_ref,active_host_session_id,updated_at,scope_kind,agent_id,project_id,task_id,role_name) VALUES (?,?,?,?,?,?,?,?,?)", params![scope,lane,host,now,identity["kind"].as_str(),identity["agentId"].as_str(),identity["projectId"].as_str(),identity["taskId"].as_str(),identity["roleName"].as_str()])?;
         seat_work::initialize_seat(&tx, scope, lane)?;
         append_session_event(
