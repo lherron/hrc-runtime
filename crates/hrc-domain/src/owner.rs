@@ -23,6 +23,7 @@ const OWNER_ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/literal-input/by-selector"),
     ("POST", "/v1/runtimes/start"),
     ("POST", "/v1/sessions/resume-continuation"),
+    ("POST", crate::image::ROUTE),
     ("POST", "/v1/submissions/steer"),
     ("GET", crate::annotation::ROUTE),
     ("PUT", crate::annotation::ROUTE),

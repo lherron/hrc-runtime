@@ -318,8 +318,8 @@ def main():
             time.sleep(.01)
         r.check('2.caller-logged', bool(caller_logs()), records=caller_logs())
         d = discovery['result']
-        expected = {'seat.summon', 'seat.send', 'seat.annotation.get', 'seat.annotation.put',
-                    'seat.annotation.act', 'seat.annotation.delete'}
+        expected = {'seat.summon', 'seat.send', 'seat.image.put', 'seat.annotation.get',
+                    'seat.annotation.put', 'seat.annotation.act', 'seat.annotation.delete'}
         r.check('2.exact-seat-ops', {o['name'] for o in d['operations'] if o['provider'] == 'seat'} == expected)
         get_ops = [o for o in d['operations'] if o['name'] == 'seat.annotation.get']
         r.check('2.annotation-get-is-read', len(get_ops) == 1 and get_ops[0]['effect'] == 'read')

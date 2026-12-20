@@ -28,6 +28,11 @@
     },
     {
       "listener": "main",
+      "method": "POST",
+      "route": "/v1/sessions/images"
+    },
+    {
+      "listener": "main",
       "method": "GET",
       "route": "/v1/sessions/get"
     },
@@ -680,6 +685,11 @@
       "listener": "peer",
       "method": "POST",
       "route": "/v1/federation/server-lifecycle"
+    },
+    {
+      "listener": "peer",
+      "method": "POST",
+      "route": "/v1/federation/seat-image"
     },
     {
       "listener": "peer",

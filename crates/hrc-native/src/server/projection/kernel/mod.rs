@@ -284,6 +284,7 @@ mod tests {
             [
                 "seat.summon",
                 "seat.send",
+                "seat.image.put",
                 "seat.annotation.get",
                 "seat.annotation.put",
                 "seat.annotation.act",

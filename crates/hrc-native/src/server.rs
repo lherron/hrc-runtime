@@ -789,6 +789,8 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         command_runs::launch(server, &body).await
     } else if method == Method::POST && uri.path() == "/v1/sessions/resolve" {
         sessions::resolve(server, &body).await
+    } else if method == Method::POST && uri.path() == federation::seat_image::ROUTE {
+        federation::seat_image::handle(server, body).await
     } else if method == Method::POST && uri.path() == "/v1/previews/run" {
         match parse_body(&body) {
             Ok(value) => preview::handle(value).await,
@@ -914,6 +916,7 @@ fn implemented(method: &Method, path: &str) -> bool {
         || (*method == Method::POST
             && [
                 "/v1/sessions/resolve",
+                federation::seat_image::ROUTE,
                 "/v1/command-runs/launch",
                 "/v1/previews/run",
                 "/v1/turns",

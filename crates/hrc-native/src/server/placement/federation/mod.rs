@@ -18,6 +18,7 @@ mod retirement;
 pub use rebuild::rebuild_registry;
 mod routing;
 pub use retirement::retire;
+pub mod seat_image;
 pub mod session_home;
 #[cfg(test)]
 mod session_home_tests;

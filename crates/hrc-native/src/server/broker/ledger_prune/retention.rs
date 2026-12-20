@@ -10,6 +10,7 @@ pub const MAX_DUTY_CYCLE: f64 = 0.25;
 pub const VACUUM_PAGES: usize = 20_000;
 pub const VACUUM_CHUNK: usize = 100;
 const BACKUP_DAYS: i64 = 7;
+const IMAGE_DAYS: i64 = 7;
 const BUNDLE_DAYS: i64 = 14;
 const BUNDLE_KEEP: usize = 3;
 const ORPHAN_GRACE_MS: i64 = 5000;
@@ -21,6 +22,7 @@ pub struct Budget {
     rows: BTreeMap<String, usize>,
     pages: usize,
     backups: usize,
+    images: usize,
     checkpointed: bool,
     bundles: Value,
     errors: Vec<String>,
@@ -164,6 +166,60 @@ fn age_backups(s: &Server, b: &mut Budget, now: i64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn is_managed_image_name(name: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(ext, "png" | "jpg" | "gif" | "webp")
+        && stem.len() == 36
+        && uuid::Uuid::try_parse(stem)
+            .is_ok_and(|u| u.hyphenated().to_string().eq_ignore_ascii_case(stem))
+}
+
+fn age_images_in(
+    dir: &Path,
+    now: i64,
+    removed: &mut usize,
+    check: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        check()?;
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_managed_image_name(&name) {
+            continue;
+        }
+        let meta = match std::fs::symlink_metadata(entry.path()) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if !meta.is_file() || now - modified_ms(&meta)? <= IMAGE_DAYS * 86_400_000 {
+            continue;
+        }
+        check()?;
+        match std::fs::remove_file(entry.path()) {
+            Ok(()) => *removed += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+fn age_images(s: &Server, b: &mut Budget, now: i64) -> Result<()> {
+    let deadline = b.deadline;
+    age_images_in(&s.runtime.join("images"), now, &mut b.images, || {
+        anyhow::ensure!(Local::now() < deadline, "deadline");
+        Ok(())
+    })
 }
 
 async fn tables(s: &Server, b: &mut Budget, now: i64) -> Result<()> {
@@ -371,6 +427,7 @@ pub async fn before(s: &Server, deadline: DateTime<Local>) -> Budget {
             .collect(),
         pages: 0,
         backups: 0,
+        images: 0,
         checkpointed: false,
         bundles: Value::Null,
         errors: Vec::new(),
@@ -380,8 +437,11 @@ pub async fn before(s: &Server, deadline: DateTime<Local>) -> Budget {
     if let Err(e) = age_backups(s, &mut b, now) {
         b.failed(e);
     }
+    if let Err(e) = age_images(s, &mut b, now) {
+        b.failed(e);
+    }
     // The Bun retention operation refused all row and bundle aging when the
-    // pointer map was absent. Backups alone precede that prerequisite.
+    // pointer map was absent. Backups and images precede that prerequisite.
     let mode = s.read().and_then(|db| db.retention_auto_vacuum());
     match mode {
         Ok(2) => {}
@@ -433,6 +493,90 @@ pub async fn after(s: &Shared, mut b: Budget) {
         "info",
         "maintenance",
         "retention.report",
-        json!({"rowsDeleted":b.rows,"backupsRemoved":b.backups,"pagesReturned":b.pages,"checkpointed":b.checkpointed,"firstTurnBundles":b.bundles,"maxWriteHoldMs":b.max_hold.as_secs_f64()*1000.,"elapsedMs":b.started.elapsed().as_millis() as u64,"stopReason":b.stop,"errors":b.errors,"deadline":b.deadline.to_rfc3339()}),
+        json!({"rowsDeleted":b.rows,"backupsRemoved":b.backups,"imagesRemoved":b.images,"pagesReturned":b.pages,"checkpointed":b.checkpointed,"firstTurnBundles":b.bundles,"maxWriteHoldMs":b.max_hold.as_secs_f64()*1000.,"elapsedMs":b.started.elapsed().as_millis() as u64,"stopReason":b.stop,"errors":b.errors,"deadline":b.deadline.to_rfc3339()}),
     );
+}
+
+#[cfg(test)]
+mod image_retention_tests {
+    use super::*;
+
+    #[test]
+    fn managed_image_name_matches_uuid_and_four_extensions_only() {
+        let id = uuid::Uuid::new_v4();
+        for ext in ["png", "jpg", "gif", "webp"] {
+            assert!(is_managed_image_name(&format!("{id}.{ext}")), "{ext}");
+        }
+        for bad in [
+            "notes.png",
+            "README.md",
+            &format!("{id}.pdf"),
+            &format!("{id}.jpeg"),
+            &format!("{id}.png.tmp"),
+            &format!("{}.png", id.simple()),
+            &format!("{{{id}}}.png"),
+            &format!("{id}"),
+        ] {
+            assert!(!is_managed_image_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn age_images_removes_only_expired_regular_uuid_files() {
+        let dir = std::env::temp_dir().join(format!("hrc-img-ret-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old_id = format!("{}.png", uuid::Uuid::new_v4());
+        let young_id = format!("{}.webp", uuid::Uuid::new_v4());
+        let foreign = "foreign.png";
+        let wrong_ext = format!("{}.pdf", uuid::Uuid::new_v4());
+        let subdir = format!("{}.jpg", uuid::Uuid::new_v4());
+        for name in [&old_id, &young_id, foreign, &wrong_ext] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        std::fs::create_dir(dir.join(&subdir)).unwrap();
+        #[cfg(unix)]
+        let link = format!("{}.gif", uuid::Uuid::new_v4());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join(&young_id), dir.join(&link)).unwrap();
+
+        let now = chrono::Utc::now().timestamp_millis();
+        // `old_id`, `foreign`, `wrong_ext`, `subdir` are aged > 7 days by passing
+        // a simulated `now` 8 days in the future for the first pass, then verifying
+        // a 6-day future keeps `young_id`.
+        let mut removed = 0;
+        age_images_in(&dir, now + 6 * 86_400_000, &mut removed, || Ok(())).unwrap();
+        assert_eq!(removed, 0);
+        assert!(dir.join(&old_id).exists());
+        assert!(dir.join(&young_id).exists());
+
+        // Set `old_id`, `foreign`, `wrong_ext` mtimes to 8 days ago; `young_id` to 6 days ago.
+        let eight_days_ago = std::time::SystemTime::now() - Duration::from_secs(8 * 86_400);
+        let six_days_ago = std::time::SystemTime::now() - Duration::from_secs(6 * 86_400);
+        for name in [&old_id, foreign, &wrong_ext] {
+            std::fs::File::options()
+                .write(true)
+                .open(dir.join(name))
+                .unwrap()
+                .set_modified(eight_days_ago)
+                .unwrap();
+        }
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join(&young_id))
+            .unwrap()
+            .set_modified(six_days_ago)
+            .unwrap();
+
+        age_images_in(&dir, now, &mut removed, || Ok(())).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!dir.join(&old_id).exists());
+        assert!(dir.join(&young_id).exists());
+        assert!(dir.join(foreign).exists());
+        assert!(dir.join(&wrong_ext).exists());
+        assert!(dir.join(&subdir).is_dir());
+        #[cfg(unix)]
+        assert!(std::fs::symlink_metadata(dir.join(&link)).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1,8 +1,9 @@
 //! HRC owns replay; these handlers deliberately declare no cardo idempotency.
-use cardo_app::parts::{Failure, Openings, Unfenced};
+use cardo_app::parts::{Failure, Long, Openings, Unfenced};
 use cardo_runtime::service::DispatchFailure;
 use hrc_domain::{
     annotation::{self, AnnotationAct, AnnotationDelete, AnnotationGet, AnnotationPut},
+    image::{self, SeatImagePut},
     owner::OwnerCall,
     send::{self, SeatSend},
     summon::{self, Summon},
@@ -21,12 +22,21 @@ pub(super) fn openings(owner: Arc<dyn OwnerCall>) -> anyhow::Result<Openings> {
             serde_json::from_value(declaration.clone())?;
         let name = declaration.name.clone();
         let owner = owner.clone();
-        openings.handler(
-            Unfenced::new(declaration, move |call| {
-                run(&name, call.args.clone(), owner.as_ref()).map_err(failure)
-            })
-            .into(),
-        );
+        if name == image::OPERATION {
+            openings.handler(
+                Long::new(declaration, image::TIMEOUT, move |call| {
+                    run(&name, call.args.clone(), owner.as_ref()).map_err(failure)
+                })
+                .into(),
+            );
+        } else {
+            openings.handler(
+                Unfenced::new(declaration, move |call| {
+                    run(&name, call.args.clone(), owner.as_ref()).map_err(failure)
+                })
+                .into(),
+            );
+        }
     }
     Ok(openings)
 }
@@ -35,6 +45,7 @@ fn run(name: &str, args: Value, owner: &dyn OwnerCall) -> Result<Value, Dispatch
     match name {
         summon::OPERATION => Summon::parse(args)?.run(owner),
         send::OPERATION => SeatSend::parse(args)?.run(owner),
+        image::OPERATION => SeatImagePut::parse(args)?.run(owner),
         annotation::GET => AnnotationGet::run(args, owner),
         annotation::PUT => AnnotationPut::parse(args)?.run(owner),
         annotation::ACT => AnnotationAct::parse(args)?.run(owner),

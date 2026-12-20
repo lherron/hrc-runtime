@@ -16,6 +16,7 @@ pub(crate) fn described(mut declaration: Value) -> Value {
             "provision" =>
                 "Scalar profile overrides for this birth, such as {\"model\":\"fable\"}.",
             "text" => "The literal text to deliver to the seat.",
+            "data" => "Image bytes encoded in standard base64 with padding.",
             "enter" => "Submit the literal text; defaults to true.",
             "delivery" => "Enqueue literal input or steer the current generation.",
             "principal_ref" => "The origin principal for an HRC steer submission.",
@@ -38,6 +39,9 @@ pub(crate) fn described(mut declaration: Value) -> Value {
         "seat.send" => {
             json!({"session_ref":seat,"host_session_id":"example-host-session","expected_generation":1,"text":"Continue the task."})
         }
+        "seat.image.put" => {
+            json!({"session_ref":seat,"data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="})
+        }
         name => {
             let mut args = json!({"session_ref":seat,"subject":"seat","ns":"example","kind":"card","id":"one"});
             match name {
@@ -56,7 +60,8 @@ pub(crate) fn described(mut declaration: Value) -> Value {
 /// The ops-only HRC provider.
 pub fn declarations() -> Value {
     json!({"provider":"hrc","version":"1","node_families":[],"node_types":[],"operations":[
-        crate::summon::declaration(),crate::send::declaration(),crate::annotation::get_declaration(),
-        crate::annotation::put_declaration(),crate::annotation::act_declaration(),crate::annotation::delete_declaration()
+        crate::summon::declaration(),crate::send::declaration(),crate::image::declaration(),
+        crate::annotation::get_declaration(),crate::annotation::put_declaration(),
+        crate::annotation::act_declaration(),crate::annotation::delete_declaration()
     ]})
 }

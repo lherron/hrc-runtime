@@ -1,6 +1,7 @@
 use hrc_domain::{
     HrcError,
     annotation::{self, AnnotationAct, AnnotationDelete, AnnotationPut},
+    image::{self, SeatImagePut},
     owner::{OwnerCall, OwnerReply},
     send::SeatSend,
     summon::Summon,
@@ -482,4 +483,79 @@ fn a_refused_steer_keeps_hrc_detail() {
     assert_eq!(failure.code, "runtime_unavailable");
     assert_eq!(failure.details["detail"], detail);
     assert_eq!(failure.details["hrc_code"], "runtime_unavailable");
+}
+
+#[test]
+fn seat_image_put_is_declared_long_unfenced_write_and_posts_to_owner() {
+    let declarations = hrc_domain::declarations::declarations();
+    let op = declarations["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["name"] == image::OPERATION)
+        .expect("seat.image.put declared");
+    assert_eq!(
+        (
+            &op["fences"],
+            &op["effect"],
+            &op["long"],
+            &op["holds"],
+            &op["timeout"]
+        ),
+        (
+            &json!("none"),
+            &json!("write"),
+            &json!(true),
+            &json!(true),
+            &json!(90)
+        )
+    );
+    assert!(op.get("idempotency").is_none(), "{op}");
+
+    let owner = Scripted::new(vec![ok(json!({
+        "path": "/tmp/images/abc.png",
+        "node": "max3",
+        "mediaType": "image/png",
+        "bytes": 12
+    }))]);
+    let put = SeatImagePut::parse(json!({"session_ref": SEAT, "data": "iVBORw=="})).unwrap();
+    assert_eq!(
+        put.run(&owner).unwrap(),
+        json!({
+            "path": "/tmp/images/abc.png",
+            "node": "max3",
+            "media_type": "image/png",
+            "bytes": 12
+        })
+    );
+    let calls = owner.calls();
+    assert_eq!(
+        (calls[0].0.as_str(), calls[0].1.as_str()),
+        ("POST", "/v1/sessions/images")
+    );
+    assert_eq!(
+        calls[0].2,
+        Some(json!({"sessionRef": SEAT, "data": "iVBORw=="}))
+    );
+
+    // Unknown and missing fields are refused before HRC.
+    for bad in [
+        json!({"session_ref": SEAT}),
+        json!({"data": "iVBORw=="}),
+        json!({"session_ref": SEAT, "data": "iVBORw==", "filename": "x.png"}),
+    ] {
+        assert_eq!(SeatImagePut::parse(bad).unwrap_err().code, "invalid_input");
+    }
+
+    // Refusals preserve HRC code and detail.
+    let owner = Scripted::new(vec![Ok(OwnerReply {
+        status: 413,
+        body: json!({"error":{"code":"image_too_large","message":"too big","detail":{"limitBytes":20971520}}}),
+    })]);
+    let err = SeatImagePut::parse(json!({"session_ref": SEAT, "data": "AAAA"}))
+        .unwrap()
+        .run(&owner)
+        .unwrap_err();
+    assert_eq!(err.code, "image_too_large");
+    assert_eq!(err.details["detail"]["limitBytes"], 20971520);
 }

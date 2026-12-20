@@ -1,6 +1,7 @@
 //! HRC owner-operation facades for the ops-only cardo provider.
 pub mod annotation;
 pub mod declarations;
+pub mod image;
 pub mod owner;
 pub mod send;
 pub mod summon;
