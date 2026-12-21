@@ -14,11 +14,12 @@ use serde_json::{Value, json};
 
 pub const OPERATION: &str = "seat.send";
 
-const STEER_REFUSES: &str = "HRC's steer route takes neither fences nor enter; a steer goes to the seat's current generation";
+const STEER_REFUSES: &str =
+    "a steer takes no enter; give host_session_id and expected_generation together or neither";
 
 pub fn declaration() -> Value {
     crate::declarations::described(json!({"name":OPERATION,"fences":"none","effect":"write",
-        "description":"Send text to a seat. Without delivery (or delivery enqueue): literal text to the live runtime of the selected HRC generation, as `hrc send` does; host_session_id and expected_generation are required, enter (default true) submits it; no force or retry; a rotated seat refuses stale_context; returns {session_ref, host_session_id, generation, runtime_id, run_id?}. With delivery steer: HRC's steer route (POST /v1/submissions/steer) at the seat's current generation, as HRC steers today; principal_ref (the origin) and idempotency_key (passed verbatim) are required, host_session_id, expected_generation and enter are refused; returns HRC's steer reply unchanged (admission, runId, hostSessionId, generation, runtimeId, effectiveDoor, requestedDoor, downgradeReason, disposition, reason, submissionId, replayed).",
+        "description":"Send text to a seat. Without delivery (or delivery enqueue): literal text to the live runtime of the selected HRC generation, as `hrc send` does; host_session_id and expected_generation are required, enter (default true) submits it; no force or retry; a rotated seat refuses stale_context; returns {session_ref, host_session_id, generation, runtime_id, run_id?}. With delivery steer: HRC's steer route (POST /v1/submissions/steer) at the seat's current generation, as HRC steers today; principal_ref (the origin) and idempotency_key (passed verbatim) are required; host_session_id and expected_generation, given together, fence it, and a fenced steer runs on the seat's home node, sent there once and replayed by its key (T-16601); enter is refused; returns HRC's steer reply unchanged (admission, runId, hostSessionId, generation, runtimeId, effectiveDoor, requestedDoor, downgradeReason, disposition, reason, submissionId, replayed).",
         "input":{"kind":"object","fields":{"session_ref":{"kind":"string"},"host_session_id":{"kind":"string"},"expected_generation":{"kind":"integer","minimum":0},"text":{"kind":"string"},"enter":{"kind":"boolean"},
             "delivery":{"kind":"enum","values":["enqueue","steer"]},"principal_ref":{"kind":"string"},"idempotency_key":{"kind":"string"}},"required":["session_ref","text"]},
         "output":{"kind":"json"}}))
@@ -47,6 +48,7 @@ enum Delivery {
     Steer {
         principal_ref: String,
         idempotency_key: String,
+        fences: Option<(String, u64)>,
     },
 }
 
@@ -90,15 +92,18 @@ impl SeatSend {
                 }
             }
             "steer" => {
-                if args.host_session_id.is_some()
-                    || args.expected_generation.is_some()
-                    || args.enter.is_some()
-                {
-                    return Err(invalid(STEER_REFUSES));
-                }
+                let fences = match (args.host_session_id, args.expected_generation) {
+                    _ if args.enter.is_some() => return Err(invalid(STEER_REFUSES)),
+                    (None, None) => None,
+                    (Some(host), Some(generation)) => {
+                        Some((nonempty(Some(host), "host_session_id")?, generation))
+                    }
+                    _ => return Err(invalid(STEER_REFUSES)),
+                };
                 Delivery::Steer {
                     principal_ref: nonempty(args.principal_ref, "principal_ref")?,
                     idempotency_key: nonempty(args.idempotency_key, "idempotency_key")?,
+                    fences,
                 }
             }
             _ => return Err(invalid("delivery must be enqueue or steer")),
@@ -121,8 +126,16 @@ impl SeatSend {
             Delivery::Steer {
                 principal_ref,
                 idempotency_key,
-            } => json!({"target":self.session_ref,"body":self.text,
-                "origin":{"principalRef":principal_ref},"idempotencyKey":idempotency_key}),
+                fences,
+            } => {
+                let mut request = json!({"target":self.session_ref,"body":self.text,
+                    "origin":{"principalRef":principal_ref},"idempotencyKey":idempotency_key});
+                if let Some((host, generation)) = fences {
+                    request["fences"] =
+                        json!({"expectedHostSessionId":host,"expectedGeneration":generation});
+                }
+                request
+            }
         }
     }
 

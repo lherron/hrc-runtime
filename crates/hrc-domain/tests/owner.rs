@@ -431,13 +431,13 @@ fn steer_posts_the_four_fields_and_returns_hrcs_reply_unchanged() {
 }
 
 #[test]
-fn steer_refuses_fences_enter_and_missing_fields_before_any_owner_call() {
+fn steer_takes_both_fences_and_refuses_enter_one_fence_and_missing_fields() {
     let base = json!({"session_ref":SEAT,"text":"x","delivery":"steer","principal_ref":"agent:lance","idempotency_key":"k"});
     for (extra, want) in [
-        (json!({"host_session_id":"hs"}), "fences nor enter"),
-        (json!({"expected_generation":2}), "fences nor enter"),
-        (json!({"enter":true}), "fences nor enter"),
-        (json!({"enter":false}), "fences nor enter"),
+        (json!({"host_session_id":"hs"}), "together or neither"),
+        (json!({"expected_generation":2}), "together or neither"),
+        (json!({"enter":true}), "no enter"),
+        (json!({"enter":false}), "no enter"),
     ] {
         let mut args = base.clone();
         args.as_object_mut()
@@ -456,6 +456,25 @@ fn steer_refuses_fences_enter_and_missing_fields_before_any_owner_call() {
             "{missing}"
         );
     }
+    // Both fences together make a fenced steer, which HRC runs on the seat's home.
+    let mut fenced = base.clone();
+    fenced.as_object_mut().unwrap().extend(
+        json!({"host_session_id":"hs","expected_generation":2})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    assert_eq!(
+        SeatSend::parse(fenced).unwrap().request()["fences"],
+        json!({"expectedHostSessionId":"hs","expectedGeneration":2})
+    );
+    assert!(
+        SeatSend::parse(base.clone())
+            .unwrap()
+            .request()
+            .get("fences")
+            .is_none()
+    );
     // The literal path still requires both fences.
     assert_eq!(
         SeatSend::parse(json!({"session_ref":SEAT,"text":"hi"}))
