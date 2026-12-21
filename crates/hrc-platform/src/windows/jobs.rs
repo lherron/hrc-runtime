@@ -11,7 +11,9 @@ use std::{
     sync::Mutex,
     time::Duration,
 };
-use windows_sys::Win32::System::{Diagnostics::ToolHelp::*, JobObjects::*, Threading::*};
+use windows_sys::Win32::System::{
+    Console::GetConsoleWindow, Diagnostics::ToolHelp::*, JobObjects::*, Threading::*,
+};
 
 // The waiter and shutdown path can race. Both close the same owner exactly once.
 pub struct ProcessTree(Mutex<Option<OwnedHandle>>);
@@ -31,7 +33,20 @@ impl ProcessTree {
 }
 
 pub fn prepare_tree(cmd: &mut Command) {
-    cmd.creation_flags(CREATE_SUSPENDED);
+    // A console child of a process that has no console gets a new one, and
+    // Windows 11 hands that to the default terminal as a visible window that
+    // takes focus: a blank window on every seat launch from the detached
+    // hrc-pty (FB-00212). Give such a child a hidden console instead. A child
+    // of a process that has a console, such as the CLI in a terminal or a
+    // seat under ConPTY, keeps sharing it. `creation_flags` replaces, so every
+    // flag is set here.
+    // SAFETY: GetConsoleWindow takes no arguments and only reads.
+    let flags = if unsafe { GetConsoleWindow() }.is_null() {
+        CREATE_SUSPENDED | CREATE_NO_WINDOW
+    } else {
+        CREATE_SUSPENDED
+    };
+    cmd.creation_flags(flags);
 }
 
 pub fn spawn_tree(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
