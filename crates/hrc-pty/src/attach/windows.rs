@@ -1,4 +1,9 @@
-use windows_sys::Win32::System::Console::*;
+use std::sync::OnceLock;
+use windows_sys::Win32::{
+    Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE},
+    Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
+    System::Console::*,
+};
 
 #[derive(Default, PartialEq, Eq)]
 pub(crate) struct Size {
@@ -9,9 +14,15 @@ pub(crate) struct Size {
 }
 pub(crate) fn winsize() -> Size {
     let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
-    // SAFETY: the borrowed output handle may be redirected, in which case
-    // omit the dimensions and keep the supervisor's current size.
-    if unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut info) } == 0 {
+    // SAFETY: a failed query leaves `info` unread. Stdout may be a pipe: a
+    // host that needs APC sequences intact hands attach raw pipes and keeps
+    // its pseudo-console attached only for size, so read that console's
+    // screen buffer. With no console either, omit the dimensions and keep the
+    // supervisor's current size.
+    if unsafe {
+        GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut info) == 0
+            && GetConsoleScreenBufferInfo(conout(), &mut info) == 0
+    } {
         return Size::default();
     }
     let w = info.srWindow;
@@ -20,6 +31,27 @@ pub(crate) fn winsize() -> Size {
         ws_row: (w.Bottom - w.Top + 1) as u16,
         ..Size::default()
     }
+}
+
+/// The attached console's active screen buffer, opened once; invalid when the
+/// process has no console.
+fn conout() -> HANDLE {
+    static CONOUT: OnceLock<usize> = OnceLock::new();
+    *CONOUT.get_or_init(|| {
+        let name: Vec<u16> = "CONOUT$\0".encode_utf16().collect();
+        // SAFETY: NUL-terminated name; the handle lives for the process.
+        unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            ) as usize
+        }
+    }) as HANDLE
 }
 
 pub(crate) fn watch(mut previous: Size, mut resize: impl FnMut(&Size) + Send + 'static) {
