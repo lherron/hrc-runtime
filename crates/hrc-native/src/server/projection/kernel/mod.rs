@@ -41,29 +41,15 @@ impl OwnerCall for LocalOwner {
 }
 
 impl LocalOwner {
-    /// T-17111: a summon whose home is another node goes there whole; the
-    /// home runs this same summon. A summon on its home is unchanged.
+    /// The kernel op `seat.summon`: the same summon as `POST /v1/seats/summon`.
     fn summon(&self, args: Value) -> Result<Value, DispatchFailure> {
-        let summon = Summon::parse(args.clone())?;
-        let scope = summon.scope().to_owned();
         self.runtime
-            .block_on(async {
-                match federation::seat_forward::summon_home(&self.server, &scope).await {
-                    Ok(None) => Ok(None),
-                    Ok(Some(home)) => {
-                        federation::seat_forward::forward_summon(&self.server, &scope, &home, &args)
-                            .await
-                            .map(Some)
-                    }
-                    Err(e) => Err(e.into()),
-                }
-                .map_err(|f: SummonFailure| DispatchFailure {
-                    code: f.code,
-                    message: f.message,
-                    details: f.details,
-                })
-            })?
-            .map_or_else(|| summon.run(self), Ok)
+            .block_on(summon(&self.server, args, None))
+            .map_err(|f| DispatchFailure {
+                code: f.code,
+                message: f.message,
+                details: f.details,
+            })
     }
 
     async fn dispatch(
@@ -107,6 +93,78 @@ impl LocalOwner {
         params.append_pair("localOnly", "true");
         Ok(format!("{}?{}", annotation::ROUTE, params.finish()))
     }
+}
+
+/// HRC's one summon (T-17111, T-17118), behind the kernel op and the HTTP
+/// door alike: a summon whose home is another node goes there with its
+/// images as bytes, and the home runs this same summon. `caller` is the
+/// session that asked, for the origin of a resume's first turn.
+pub(in crate::server) async fn summon(
+    server: &Shared,
+    args: Value,
+    caller: Option<String>,
+) -> Result<Value, SummonFailure> {
+    let summon = Summon::parse(args.clone()).map_err(|f| SummonFailure {
+        code: f.code,
+        message: f.message,
+        details: f.details,
+    })?;
+    let scope = summon.scope().to_owned();
+    let provision = summon.provision();
+    if let Some(home) =
+        federation::seat_forward::summon_home(server, &scope, provision.as_ref()).await?
+    {
+        return federation::seat_forward::forward_summon(
+            server,
+            &scope,
+            &home,
+            &args,
+            caller.as_deref(),
+        )
+        .await;
+    }
+    summon_here(server, summon.with_caller(caller)).await
+}
+
+/// `POST /v1/seats/summon` on hrc.sock: the kernel op's arguments as the
+/// body, its result as the answer, a refusal as HRC's error body with the
+/// summon's code. The caller's session is the origin of a resume's turn.
+pub(in crate::server) async fn summon_door(
+    server: &Shared,
+    headers: &axum::http::HeaderMap,
+    body: &[u8],
+) -> Result<axum::response::Response, super::ApiError> {
+    use axum::{Json, http::StatusCode, response::IntoResponse};
+    let args = super::parse_body(body)?;
+    let caller = headers
+        .get("x-hrc-session-ref")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    Ok(match summon(server, args, caller).await {
+        Ok(result) => Json(result).into_response(),
+        Err(f) => {
+            let status = match f.code.as_str() {
+                "invalid_input" | "unknown_field" => StatusCode::BAD_REQUEST,
+                "not_found" | "unknown_session" => StatusCode::NOT_FOUND,
+                "unknown_node" | "invalid_provision_value" | "declaration_invalid" => {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                }
+                "internal_error" => StatusCode::INTERNAL_SERVER_ERROR,
+                code if code.ends_with("_unavailable")
+                    || code == "session_home_unknown"
+                    || code == "peer_upgrade_required" =>
+                {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+                _ => StatusCode::CONFLICT,
+            };
+            let mut error = json!({"code":f.code,"message":f.message});
+            if !f.details.is_null() {
+                error["detail"] = f.details;
+            }
+            (status, Json(json!({"error":error}))).into_response()
+        }
+    })
 }
 
 /// The home's half of a forwarded summon: this node's kernel summon, run

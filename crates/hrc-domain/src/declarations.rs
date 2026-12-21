@@ -2,15 +2,30 @@ use serde_json::{Value, json};
 
 /// Describe an operation's input fields for protocol 3 discovery.
 pub(crate) fn described(mut declaration: Value) -> Value {
+    let summon = declaration["name"] == crate::summon::OPERATION;
     for (name, field) in declaration["input"]["fields"]
         .as_object_mut()
         .expect("input fields")
     {
         field["description"] = json!(match name.as_str() {
+            "session_ref" if summon =>
+                "The seat: its scope followed by /lane:<lane>, usually /lane:main.",
+            "body" if summon => "The seat's first message.",
+            "images" =>
+                "Absolute paths of png, jpg, gif or webp files on the node that receives the call, attached to the first message; each path is also appended to it. Needs body.",
+            "cwd" => "Working directory override for this birth.",
+            "project_root" => "Project root override for this birth.",
+            "prior_host_session_id" =>
+                "With continuation resume: the predecessor host session to continue.",
+            "prior" => "With continuation resume: continue the session's recorded predecessor.",
+            "viewer_window" => "Open the seat's viewer in this window.",
+            "no_viewer" => "Open no operator viewer for this birth.",
+            "restart_style" => "reuse_pty (default) or fresh_pty.",
             "session_ref" => "The HRC seat scope followed by /lane:main.",
             "host_session_id" => "The selected HRC host session identifier.",
             "expected_generation" => "The HRC generation that must still be current.",
-            "fresh" => "Create a fresh seat, allowing HRC to suffix its name.",
+            "fresh" =>
+                "When the seat's scope is occupied, start a new seat beside it (HRC suffixes its name) instead of refusing.",
             "continuation" => "Use resume to continue the seat's recorded conversation.",
             "request_id" => "The request identity HRC uses to replay a summon.",
             "provision" =>

@@ -22,6 +22,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -68,17 +69,46 @@ fn elsewhere(scope: &str, home: &str) -> ApiError {
     )
 }
 
-/// The node a summon of `scope` runs on, when it is not this one.
-pub async fn summon_home(server: &Shared, scope: &str) -> Result<Option<String>, ApiError> {
+/// The node a summon of `scope` runs on, when it is not this one (T-17118):
+/// the bound home, or for an unbound scope the gate's own designation (pin,
+/// placement home, :primary, the `provision.node` directive, the profile
+/// default, a mail birth's designation), so the summon resolves and claims
+/// where the claim will be allowed. A directive never moves a bound seat.
+pub async fn summon_home(
+    server: &Shared,
+    scope: &str,
+    provision: Option<&Value>,
+) -> Result<Option<String>, ApiError> {
     let node = &server.federation;
     if !node.configured() {
         return Ok(None);
     }
     let local = node.node_id();
     let home = session_home::home(server, scope).await;
-    let target = match home["state"].as_str() {
+    let bound = match home["state"].as_str() {
+        Some("local") => Some(local.to_owned()),
         Some("foreign") => home["nodeId"].as_str().map(str::to_owned),
-        Some("unbound") => gate::declared_home(server, scope).await,
+        _ => None,
+    };
+    let target = match (home["state"].as_str(), bound) {
+        (_, Some(bound)) => {
+            let directed = provision.and_then(|p| p["node"].as_str());
+            if let Some(directed) = directed.filter(|d| *d != bound) {
+                return Err(ApiError::domain(
+                    StatusCode::CONFLICT,
+                    "placement_directive_conflict",
+                    format!(
+                        "{scope} lives on {bound}, but the request directs node=\"{directed}\". A directive never moves a seat that already has a home. Summon it without node, or on {bound}."
+                    ),
+                    Some(json!({"scopeRef":scope,"homeNodeId":bound,"directed":directed})),
+                ));
+            }
+            Some(bound)
+        }
+        // The :primary rule needs no policy, which another node may not read.
+        (Some("unbound"), None) => gate::summon_designation(server, scope, provision)
+            .await
+            .or_else(|| gate::is_primary(scope).then(|| gate::PRIMARY_HOME.into())),
         // The :primary rule needs no registry: it names max3 everywhere.
         _ if gate::is_primary(scope) => Some(gate::PRIMARY_HOME.into()),
         // Unknown otherwise keeps today's local path; the gate decides there.
@@ -220,28 +250,70 @@ impl From<ApiError> for SummonFailure {
     }
 }
 
-/// Origin: send the summon's arguments whole to the home's kernel summon.
+/// Origin: read and check the summon's images on this node, as bytes for
+/// the home to write (T-17118). A peer never names a path on the home.
+async fn image_bytes(args: &mut Value) -> Result<Vec<Value>, SummonFailure> {
+    let Some(paths) = args.as_object_mut().and_then(|a| a.remove("images")) else {
+        return Ok(vec![]);
+    };
+    tokio::task::spawn_blocking(move || {
+        let refuse = |path: &str, why: String| SummonFailure {
+            code: "invalid_input".into(),
+            message: format!("image {path}: {why}"),
+            details: json!({"image":path}),
+        };
+        let mut images = vec![];
+        for path in paths
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let bytes = std::fs::read(path).map_err(|e| refuse(path, e.to_string()))?;
+            if bytes.len() > super::seat_image::MAX_BYTES {
+                return Err(refuse(path, "larger than 20 MiB".into()));
+            }
+            if super::seat_image::detect_image(&bytes).is_none() {
+                return Err(refuse(path, "not a png, jpeg, gif or webp image".into()));
+            }
+            images.push(json!({"data":STANDARD.encode(bytes)}));
+        }
+        Ok(images)
+    })
+    .await
+    .map_err(|e| SummonFailure {
+        code: "internal_error".into(),
+        message: format!("image read failed: {e}"),
+        details: json!({}),
+    })?
+}
+
+/// Origin: send the summon's arguments to the home's kernel summon, its
+/// images as bytes and its caller beside them.
 pub async fn forward_summon(
     server: &Shared,
     scope: &str,
     home: &str,
     args: &Value,
+    caller: Option<&str>,
 ) -> Result<Value, SummonFailure> {
+    let mut args = args.clone();
+    let images = image_bytes(&mut args).await?;
     stderr_json(
         "info",
         "federation",
         "seat.summon.forwarded",
         json!({"scopeRef":scope,"homeNodeId":home,"requestId":args["request_id"],
-               "fresh":args["fresh"],"continuation":args["continuation"]}),
+               "fresh":args["fresh"],"continuation":args["continuation"],"images":images.len()}),
     );
-    let (status, answer) = post(
-        server,
-        scope,
-        home,
-        SUMMON_PATH,
-        &json!({"originNode":server.federation.node_id(),"args":args}),
-    )
-    .await?;
+    let mut envelope = json!({"originNode":server.federation.node_id(),"args":args});
+    if !images.is_empty() {
+        envelope["images"] = json!(images);
+    }
+    if let Some(caller) = caller {
+        envelope["caller"] = json!(caller);
+    }
+    let (status, answer) = post(server, scope, home, SUMMON_PATH, &envelope).await?;
     if status.is_success() && answer["result"].is_object() {
         return Ok(answer["result"].clone());
     }
@@ -266,6 +338,43 @@ pub async fn forward_summon(
     })
 }
 
+fn parsed(args: Value) -> Result<hrc_domain::summon::Summon, SummonFailure> {
+    hrc_domain::summon::Summon::parse(args).map_err(|f| SummonFailure {
+        code: f.code,
+        message: f.message,
+        details: f.details,
+    })
+}
+
+/// Home: write a forwarded summon's image bytes here; their paths, in order.
+async fn write_images(server: &Shared, images: &Value) -> Result<Vec<String>, SummonFailure> {
+    let images: Vec<String> = images
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|i| i["data"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    let root = server.runtime.clone();
+    tokio::task::spawn_blocking(move || {
+        images
+            .iter()
+            .map(|data| {
+                let (bytes, kind) = super::seat_image::decode_image(data)?;
+                super::seat_image::write_image_file(&root, &bytes, kind)
+                    .map(|(path, _)| path)
+                    .map_err(ApiError::from)
+            })
+            .collect::<Result<Vec<_>, ApiError>>()
+    })
+    .await
+    .map_err(|e| SummonFailure {
+        code: "internal_error".into(),
+        message: format!("image write failed: {e}"),
+        details: json!({}),
+    })?
+    .map_err(SummonFailure::from)
+}
+
 /// Home: `POST /v1/federation/seat-summon`. Runs the kernel summon here, as a
 /// local summon does, and answers its result or failure unchanged.
 pub async fn receive_summon(server: &Shared, peer: &str, body: Value) -> Response {
@@ -273,24 +382,31 @@ pub async fn receive_summon(server: &Shared, peer: &str, body: Value) -> Respons
         if body["originNode"].as_str() != Some(peer) {
             return Err(SummonFailure::from(not_origin(peer, &body)));
         }
-        let args = body["args"].clone();
-        let summon =
-            hrc_domain::summon::Summon::parse(args.clone()).map_err(|f| SummonFailure {
-                code: f.code,
-                message: f.message,
-                details: f.details,
-            })?;
+        let mut args = body["args"].clone();
+        if args.get("images").is_some() {
+            return Err(SummonFailure {
+                code: "invalid_input".into(),
+                message: "a forwarded summon carries image bytes, not paths".into(),
+                details: json!({"field":"images"}),
+            });
+        }
+        let summon = parsed(args.clone())?;
         let scope = summon.scope().to_owned();
-        if let Some(other) = summon_home(server, &scope).await? {
+        if let Some(other) = summon_home(server, &scope, summon.provision().as_ref()).await? {
             return Err(elsewhere(&scope, &other).into());
         }
+        let images = write_images(server, &body["images"]).await?;
         stderr_json(
             "info",
             "federation",
             "seat.summon.received",
-            json!({"scopeRef":scope,"originNode":peer,"requestId":args["request_id"]}),
+            json!({"scopeRef":scope,"originNode":peer,"requestId":args["request_id"],"images":images.len()}),
         );
-        crate::server::kernel::summon_here(server, summon).await
+        if !images.is_empty() {
+            args["images"] = json!(images);
+        }
+        let caller = body["caller"].as_str().map(str::to_owned);
+        crate::server::kernel::summon_here(server, parsed(args)?.with_caller(caller)).await
     }
     .await;
     Json(match answer {

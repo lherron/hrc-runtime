@@ -62,7 +62,8 @@ fn summon_resolves_then_starts_through_the_seam() {
     let receipt = summon.run(&owner).unwrap();
     assert_eq!(
         receipt,
-        json!({"session_ref":SEAT,"host_session_id":"hs","runtime_id":"rt","status":"started","replayed":false})
+        json!({"session_ref":SEAT,"host_session_id":"hs","runtime_id":"rt","status":"started","replayed":false,
+            "hrc":{"claim":{"sessionRef":SEAT,"replayed":false},"hostSessionId":"hs","runtimeId":"rt","status":"started"}})
     );
     let calls = owner.calls();
     assert_eq!(
@@ -118,7 +119,7 @@ fn unvalidated_scope_is_refused_before_hrc() {
         refused,
         Some((
             "invalid_input".into(),
-            "session_ref must name a task-qualified main-lane seat".into()
+            "session_ref must be <scopeRef>/lane:<lane>".into()
         ))
     );
     assert!(owner.calls().is_empty());

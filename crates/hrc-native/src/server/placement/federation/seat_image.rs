@@ -169,7 +169,7 @@ fn absolute_native_path(root: &Path) -> std::io::Result<PathBuf> {
     Ok(abs.components().collect())
 }
 
-fn write_image_file(
+pub(crate) fn write_image_file(
     runtime_root: &Path,
     bytes: &[u8],
     kind: ImageKind,

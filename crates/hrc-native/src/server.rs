@@ -768,6 +768,8 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         }
     } else if method == Method::POST && uri.path() == "/v1/runtimes/retire" {
         seat_retirement::door(server, &headers, &body).await
+    } else if method == Method::POST && uri.path() == hrc_domain::summon::ROUTE {
+        kernel::summon_door(server, &headers, &body).await
     } else if method == Method::POST && uri.path() == "/v1/seats/restart" {
         seat_restart::door(server, &headers, &body).await
     } else if method == Method::POST && uri.path() == "/v1/seats/force-new-session" {
@@ -925,6 +927,7 @@ fn implemented(method: &Method, path: &str) -> bool {
                 "/v1/terminate",
                 "/v1/runtimes/retire",
                 "/v1/seats/restart",
+                hrc_domain::summon::ROUTE,
                 "/v1/seats/force-new-session",
                 "/v1/runtimes/capture/status",
                 "/v1/federation/retire",

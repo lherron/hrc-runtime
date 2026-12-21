@@ -1,4 +1,8 @@
-//! seat.summon delegates declaration, placement, claims and replay to HRC.
+//! seat.summon: HRC's one summon (T-17118). The kernel op and
+//! `POST /v1/seats/summon` parse the same arguments here and run the same
+//! owner routes: placement and declaration resolve, then claim-and-start, or
+//! resume-continuation and its run. Placement, claims, replay and the forward
+//! to the seat's home are HRC's.
 use crate::{
     HrcError,
     owner::{self, OwnerCall},
@@ -8,13 +12,20 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 pub const OPERATION: &str = "seat.summon";
-const UNQUALIFIED: &str = "session_ref must name a task-qualified main-lane seat";
+/// The HTTP door on hrc.sock: same body as the op's arguments, same answer.
+pub const ROUTE: &str = "/v1/seats/summon";
+const UNQUALIFIED: &str = "session_ref must be <scopeRef>/lane:<lane>";
 
 pub fn declaration() -> Value {
+    let string = || json!({"kind":"string"});
+    let boolean = || json!({"kind":"boolean"});
     crate::declarations::described(json!({"name":OPERATION,"fences":"none","effect":"write",
-        "description":"Summon a seat through HRC's declaration and claim-and-start routes. HRC owns replay; reuse request_id on retry. continuation \"resume\" instead continues the seat's latest recorded conversation in a successor session; HRC refuses it with no_resumable_continuation or resume_runtime_live, never starts fresh, and does not replay it. provision overrides the profile for this birth with scalar directives (harness, model_provider, model, reasoning_effort, presentation, node, approval, remote).",
-        "input":{"kind":"object","fields":{"session_ref":{"kind":"string"},"fresh":{"kind":"boolean"},"continuation":{"kind":"string"},"request_id":{"kind":"string"},"provision":{"kind":"map","values":{"kind":"json"}}},"required":["session_ref","request_id"]},
-        "output":{"kind":"object","fields":{"session_ref":{"kind":"string"},"host_session_id":{"kind":"string"},"runtime_id":{"kind":"string"},"status":{"kind":"string"},"replayed":{"kind":"boolean"}},"required":["session_ref","host_session_id","runtime_id","status","replayed"]}}))
+        "description":"Summon a seat through HRC: placement, declaration, claim-and-start, run on the seat's home node. HRC owns replay of a fresh start; reuse request_id on retry. fresh allows a new seat beside an occupied scope (else refused). continuation \"resume\" instead continues the seat's latest recorded conversation in a successor session; HRC refuses it with no_resumable_continuation or resume_runtime_live, never starts fresh, and does not replay it. body is the seat's first message; images are absolute paths on the node that receives the call, attached to it. provision overrides the profile for this birth with scalar directives (harness, model_provider, model, reasoning_effort, presentation, node, approval, remote); node names the home of a seat that has none.",
+        "input":{"kind":"object","fields":{"session_ref":string(),"fresh":boolean(),"continuation":string(),"request_id":string(),
+            "provision":{"kind":"map","values":{"kind":"json"}},"body":string(),"images":{"kind":"array","items":{"kind":"string"}},
+            "cwd":string(),"project_root":string(),"prior_host_session_id":string(),"prior":boolean(),
+            "viewer_window":string(),"no_viewer":boolean(),"restart_style":string()},"required":["session_ref","request_id"]},
+        "output":{"kind":"object","fields":{"session_ref":string(),"host_session_id":string(),"runtime_id":string(),"status":string(),"replayed":boolean(),"hrc":{"kind":"json"}},"required":["session_ref","host_session_id","runtime_id","status","replayed","hrc"]}}))
 }
 
 #[derive(Deserialize)]
@@ -28,6 +39,27 @@ pub struct Summon {
     request_id: String,
     #[serde(default)]
     provision: Option<Map<String, Value>>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    images: Vec<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    project_root: Option<String>,
+    #[serde(default)]
+    prior_host_session_id: Option<String>,
+    #[serde(default)]
+    prior: bool,
+    #[serde(default)]
+    viewer_window: Option<String>,
+    #[serde(default)]
+    no_viewer: bool,
+    #[serde(default)]
+    restart_style: Option<RestartStyle>,
+    /// Who asked, for the origin of a resume's first turn. Set by the door.
+    #[serde(skip)]
+    caller: Option<String>,
 }
 
 /// The aspc directive keys a summon may set. aspc also takes yolo and
@@ -50,6 +82,21 @@ enum Continuation {
     Resume,
 }
 
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum RestartStyle {
+    ReusePty,
+    FreshPty,
+}
+impl RestartStyle {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::ReusePty => "reuse_pty",
+            Self::FreshPty => "fresh_pty",
+        }
+    }
+}
+
 pub fn invalid(message: &str) -> DispatchFailure {
     DispatchFailure {
         code: "invalid_input".into(),
@@ -58,25 +105,61 @@ pub fn invalid(message: &str) -> DispatchFailure {
     }
 }
 
+/// An image's content type by extension, as the attachment carries it.
+pub fn image_type(path: &str) -> Option<&'static str> {
+    let extension = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())?;
+    Some(match extension.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    })
+}
+
 impl Summon {
     pub fn parse(args: Value) -> Result<Self, DispatchFailure> {
         let args: Self = serde_json::from_value(args).map_err(|e| invalid(&e.to_string()))?;
-        let scope = args
-            .session_ref
-            .strip_suffix("/lane:main")
-            .ok_or_else(|| invalid(UNQUALIFIED))?;
-        if !hrc_common::scope::ScopeRef::parse(scope)
-            .is_ok_and(|s| s.project.is_some() && s.task.is_some() && s.role.is_none())
-        {
-            return Err(invalid(
-                "session_ref must be agent:<a>:project:<p>:task:<t>/lane:main",
-            ));
+        let session = hrc_common::scope::parse_session_ref(&args.session_ref).map_err(|_| {
+            invalid("session_ref must be <scopeRef>/lane:<lane>, such as agent:<a>:project:<p>:task:<t>/lane:main")
+        })?;
+        if session.scope_ref != args.session_ref.split('/').next().unwrap_or_default() {
+            return Err(invalid("session_ref must name a canonical scope"));
         }
         if args.request_id.trim().is_empty() {
             return Err(invalid("request_id must not be empty"));
         }
         if args.fresh && args.continuation.is_some() {
             return Err(invalid("fresh and continuation are mutually exclusive"));
+        }
+        if args.prior && args.prior_host_session_id.is_some() {
+            return Err(invalid("prior and prior_host_session_id conflict"));
+        }
+        if (args.prior || args.prior_host_session_id.is_some()) && args.continuation.is_none() {
+            return Err(invalid(
+                "prior and prior_host_session_id need continuation \"resume\"",
+            ));
+        }
+        if args.body.as_deref().is_some_and(|b| b.trim().is_empty()) {
+            return Err(invalid("body must not be empty"));
+        }
+        if !args.images.is_empty() && args.body.is_none() {
+            return Err(invalid("images need a message"));
+        }
+        for image in &args.images {
+            if image_type(image).is_none() {
+                return Err(invalid(&format!(
+                    "image {image} is not a png, jpg, gif or webp file"
+                )));
+            }
+            let path = std::path::Path::new(image);
+            if !path.is_absolute() || !path.is_file() {
+                return Err(invalid(&format!(
+                    "image {image} is not an absolute path to a file on this node"
+                )));
+            }
         }
         for (key, value) in args.provision.iter().flatten() {
             if !PROVISION_KEYS.contains(&key.as_str()) {
@@ -92,33 +175,59 @@ impl Summon {
         Ok(args)
     }
 
-    /// The seat's scope, without its `/lane:main`.
+    /// The seat's scope, without its lane.
     pub fn scope(&self) -> &str {
         self.session_ref
-            .strip_suffix("/lane:main")
-            .unwrap_or(&self.session_ref)
+            .split_once("/lane:")
+            .map_or(self.session_ref.as_str(), |(scope, _)| scope)
+    }
+
+    /// The `provision` directives, as the gate reads them.
+    pub fn provision(&self) -> Option<Value> {
+        self.provision.clone().map(Value::Object)
+    }
+
+    /// The caller recorded as the origin of a resume's first turn.
+    pub fn with_caller(mut self, caller: Option<String>) -> Self {
+        self.caller = caller.filter(|c| !c.trim().is_empty());
+        self
     }
 
     pub fn run(self, owner: &dyn OwnerCall) -> Result<Value, DispatchFailure> {
-        Ok(self.start(owner)?)
+        self.start(owner).map_err(|e| match e {
+            Refusal::Hrc(e) => e.into(),
+            Refusal::Partial(f) => f,
+        })
     }
 
-    fn start(self, owner: &dyn OwnerCall) -> Result<Value, HrcError> {
-        let invalid = || {
-            HrcError::new(
-                "hrc_response_invalid",
-                "HRC omitted required summon response fields",
-            )
-        };
-        // parse() refuses this already; a directly deserialized Summon must not
-        // reach HRC with an unqualified scope.
-        let scope = self
-            .session_ref
-            .strip_suffix("/lane:main")
-            .ok_or_else(|| HrcError::new("invalid_input", UNQUALIFIED))?;
-        let mut resolve = json!({
-            "scopeRef":scope,"runMode":"task","interactive":true,"preferredMode":"headless"
-        });
+    /// The runtime intent, resolved for this seat with its overrides.
+    fn intent(&self, owner: &dyn OwnerCall) -> Result<Value, HrcError> {
+        let mut resolve = json!({"runMode":"task","interactive":true,"preferredMode":"headless"});
+        if self.cwd.is_none() && self.project_root.is_none() {
+            resolve["scopeRef"] = json!(self.scope());
+        } else {
+            // The declaration route refuses cwd beside scopeRef: place first.
+            let mut place = json!({"scopeRef":self.scope(),"runMode":"task",
+                "projectOrigin":"explicit","taskWorktreeAssociation":"strict"});
+            if let Some(cwd) = &self.cwd {
+                place["cwd"] = json!(cwd);
+            }
+            if let Some(root) = &self.project_root {
+                place["projectRoot"] = json!(root);
+            }
+            let placed = owner::post(owner, "/v1/placements/resolve", &place)?;
+            for key in ["agentId", "agentRoot", "projectId", "projectRoot", "cwd"] {
+                if let Some(v) = placed.get(key).filter(|v| !v.is_null()) {
+                    resolve[key] = v.clone();
+                }
+            }
+            if let Some(cwd) = &self.cwd {
+                resolve["cwd"] = json!(cwd);
+            }
+            if let Some(root) = &self.project_root {
+                resolve["projectRoot"] = json!(root);
+            }
+        }
         // Fresh, keyed and resume births all take their intent from this one
         // resolve, so the override reaches all three.
         if let Some(provision) = self.provision.as_ref().filter(|p| !p.is_empty()) {
@@ -129,55 +238,197 @@ impl Summon {
             .get("intent")
             .filter(|v| v.is_object())
             .cloned()
-            .ok_or_else(invalid)?;
+            .ok_or_else(omitted)?;
         let placement = intent
             .get_mut("placement")
             .and_then(Value::as_object_mut)
-            .ok_or_else(invalid)?;
+            .ok_or_else(omitted)?;
         let correlation = placement.entry("correlation").or_insert_with(|| json!({}));
         correlation
             .as_object_mut()
-            .ok_or_else(invalid)?
+            .ok_or_else(omitted)?
             .insert("sessionRef".into(), json!(self.session_ref));
-        let string = |v: &Value| {
-            v.as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .ok_or_else(invalid)
-        };
+        if let Some(window) = &self.viewer_window {
+            intent["presentation"]["viewerWindow"] = json!(window);
+        }
+        if self.no_viewer {
+            intent["presentation"]["operator"] = json!("none");
+        }
+        if !self.images.is_empty() {
+            intent["attachments"] = self
+                .images
+                .iter()
+                .map(|path| json!({"kind":"file","path":path,"contentType":image_type(path)}))
+                .collect();
+        }
+        Ok(intent)
+    }
+
+    /// The first message, with a line per image: some harnesses drop
+    /// attachments, so every seat also gets the path.
+    fn message(&self) -> Option<String> {
+        let mut text = self.body.clone()?;
+        for image in &self.images {
+            text.push_str("\n\nAttached image: ");
+            text.push_str(image);
+        }
+        Some(text)
+    }
+
+    fn restart_style(&self) -> &'static str {
+        self.restart_style.unwrap_or(RestartStyle::ReusePty).wire()
+    }
+
+    fn start(self, owner: &dyn OwnerCall) -> Result<Value, Refusal> {
+        // parse() refuses this already; a directly deserialized Summon must
+        // not reach HRC with a seat that is not a session ref.
+        if hrc_common::scope::parse_session_ref(&self.session_ref).is_err() {
+            return Err(HrcError::new("invalid_input", UNQUALIFIED).into());
+        }
+        let intent = self.intent(owner)?;
+        let message = self.message();
         if self.continuation.is_some() {
-            // As `hrc resume --no-attach`: the resume route only mints the
-            // successor that inherits the conversation; the start runs it.
-            let resumed = owner::post(
-                owner,
-                "/v1/sessions/resume-continuation",
-                &json!({"sessionRef":self.session_ref,"intent":intent}),
-            )?;
-            let host = string(&resumed["hostSessionId"])?;
-            let started = owner::post(
-                owner,
-                "/v1/runtimes/start",
-                &json!({"hostSessionId":host,"intent":intent,"restartStyle":"reuse_pty","allowStaleGeneration":true}),
-            )?;
-            return Ok(
-                json!({"session_ref":self.session_ref,"host_session_id":host,
-                "runtime_id":string(&started["runtimeId"])?,"status":string(&started["status"])?,"replayed":false}),
-            );
+            return self.resume(owner, intent, message);
+        }
+        let mut intent = intent;
+        if let Some(prompt) = &message {
+            intent["initialPrompt"] = json!(prompt);
         }
         // Historical idempotency prefix is retained across the fold.
         let mut request = json!({"runtimeIntent":intent,"conflictPolicy":if self.fresh {"suffix"} else {"reject"},
-            "summonIntent":"implicit","idempotencyKey":format!("hrc-kernel-summon-{}",self.request_id),"restartStyle":"reuse_pty"});
+            "summonIntent":"implicit","idempotencyKey":format!("hrc-kernel-summon-{}",self.request_id),
+            "restartStyle":self.restart_style()});
         request[if self.fresh {
             "baseSessionRef"
         } else {
             "sessionRef"
         }] = json!(self.session_ref);
-        let response = owner::post(owner, "/v1/runtimes/start", &request)?;
+        if message.is_some() {
+            // The message rides the birth: the seat's first turn is its
+            // priming followed by the message, as a mail-born seat's is.
+            request["coldBirth"] = json!({"promptMode":"append-to-priming"});
+        }
+        let started = owner::post(owner, "/v1/runtimes/start", &request)?;
+        // HRC delivers nothing when this start found the runtime live. An
+        // identical repeat delivered on its first call; any other undelivered
+        // start is reported, never retried as a turn: a later repeat could
+        // not tell that turn from a duplicate.
+        if message.is_some()
+            && started["initialPrompt"]["delivered"] != true
+            && started["claim"]["replayed"] != true
+        {
+            return Err(Refusal::Partial(DispatchFailure {
+                code: "initial_message_undelivered".into(),
+                message:
+                    "seat started; its message was not delivered (send it with prae seat send)"
+                        .into(),
+                details: json!({"partial":true,"claimResult":started}),
+            }));
+        }
+        let string = |v: &Value| text(v).ok_or_else(omitted);
         Ok(
-            json!({"session_ref":string(&response["claim"]["sessionRef"])?,
-            "host_session_id":string(&response["hostSessionId"])?,"runtime_id":string(&response["runtimeId"])?,
-            "status":string(&response["status"])?,"replayed":response["claim"]["replayed"].as_bool().ok_or_else(invalid)?}),
+            json!({"session_ref":string(&started["claim"]["sessionRef"])?,
+            "host_session_id":string(&started["hostSessionId"])?,"runtime_id":string(&started["runtimeId"])?,
+            "status":string(&started["status"])?,
+            "replayed":started["claim"]["replayed"].as_bool().ok_or_else(omitted)?,"hrc":started}),
         )
+    }
+
+    /// As `hrc resume --no-attach`: the resume route only mints the successor
+    /// that inherits the conversation; a turn (with a message) or a start runs it.
+    fn resume(
+        &self,
+        owner: &dyn OwnerCall,
+        mut intent: Value,
+        message: Option<String>,
+    ) -> Result<Value, Refusal> {
+        let mut request = json!({"sessionRef":self.session_ref});
+        if let Some(prior) = &self.prior_host_session_id {
+            request["priorHostSessionId"] = json!(prior);
+        }
+        if self.prior {
+            let session = owner::post(
+                owner,
+                "/v1/sessions/resolve",
+                &json!({"sessionRef":self.session_ref,"create":false}),
+            )?;
+            let prior = &session["session"]["priorHostSessionId"];
+            if prior.is_null() {
+                return Err(HrcError::new("no_continuation", "no predecessor").into());
+            }
+            request["priorHostSessionId"] = prior.clone();
+        }
+        if let Some(prompt) = &message {
+            intent["initialPrompt"] = json!(prompt);
+        }
+        request["intent"] = intent.clone();
+        let mut resumed = owner::post(owner, "/v1/sessions/resume-continuation", &request)?;
+        let host = text(&resumed["hostSessionId"]).ok_or_else(omitted)?;
+        let run = match &message {
+            Some(prompt) => {
+                let origin = match &self.caller {
+                    Some(actor) => {
+                        json!({"actor":actor,"kind":"agent","causationRef":self.request_id})
+                    }
+                    None => {
+                        json!({"actor":"system:hrc-kernel","kind":"system","causationRef":self.request_id})
+                    }
+                };
+                owner::post(
+                    owner,
+                    "/v1/turns",
+                    &json!({"hostSessionId":host,"prompt":prompt,"runtimeIntent":intent,
+                        "allowStaleGeneration":true,"origin":origin}),
+                )
+            }
+            None => owner::post(
+                owner,
+                "/v1/runtimes/start",
+                &json!({"hostSessionId":host,"intent":intent,
+                    "restartStyle":self.restart_style(),"allowStaleGeneration":true}),
+            ),
+        };
+        let runtime = run.map_err(|e| {
+            Refusal::Partial(DispatchFailure {
+                code: e.code.clone(),
+                message: "continuation resumed; the successor was not started".into(),
+                details: json!({"partial":true,"resumeResult":resumed,"startError":e.message,
+                    "hrc_code":e.code,"detail":e.detail}),
+            })
+        })?;
+        let runtime_id = text(&runtime["runtimeId"])
+            .or_else(|| text(&resumed["runtimeId"]))
+            .ok_or_else(omitted)?;
+        let status = text(&runtime["status"])
+            .or_else(|| text(&resumed["status"]))
+            .ok_or_else(omitted)?;
+        resumed["runtime"] = runtime;
+        Ok(
+            json!({"session_ref":self.session_ref,"host_session_id":host,
+            "runtime_id":runtime_id,"status":status,"replayed":false,"hrc":resumed}),
+        )
+    }
+}
+
+fn text(v: &Value) -> Option<String> {
+    v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+fn omitted() -> HrcError {
+    HrcError::new(
+        "hrc_response_invalid",
+        "HRC omitted required summon response fields",
+    )
+}
+
+enum Refusal {
+    Hrc(HrcError),
+    /// A refusal after a committed effect, carrying what was done.
+    Partial(DispatchFailure),
+}
+impl From<HrcError> for Refusal {
+    fn from(e: HrcError) -> Self {
+        Self::Hrc(e)
     }
 }
 
@@ -207,28 +458,65 @@ mod provision {
 }
 
 #[cfg(test)]
-mod scope_compatibility {
+mod shapes {
+    use serde_json::json;
+    fn parse(args: serde_json::Value) -> Result<super::Summon, String> {
+        super::Summon::parse(args).map_err(|e| e.message)
+    }
     #[test]
-    fn summon_requires_task_and_main_lane_without_role() {
-        for scope in ["agent:a:project:p:task:t", "agent:a:project:p:task:._-09"] {
-            assert!(super::Summon::parse(serde_json::json!({"session_ref":format!("{scope}/lane:main"),"request_id":"id"})).is_ok());
-        }
-        for scope in [
-            "agent:a",
-            "agent:a:project:p",
-            "agent:a:project:p:task:",
-            "agent:a:project:p:task:t:role:r",
-            "agent:a:project:p:task:é",
+    fn accepts_any_canonical_seat_and_lane_and_refuses_conflicts() {
+        for session in [
+            "agent:a:project:p:task:t/lane:main",
+            "agent:a:project:p/lane:main",
+            "agent:a:project:p:task:t/lane:review",
         ] {
-            let error = super::Summon::parse(
-                serde_json::json!({"session_ref":format!("{scope}/lane:main"),"request_id":"id"}),
-            )
-            .err()
-            .expect("invalid scope");
-            assert_eq!(
-                error.message,
-                "session_ref must be agent:<a>:project:<p>:task:<t>/lane:main"
+            assert!(
+                parse(json!({"session_ref":session,"request_id":"id"})).is_ok(),
+                "{session}"
             );
+        }
+        for session in [
+            "agent:a:project:p:task:t",
+            "agent:a:project:p:task:/lane:main",
+            "x/lane:main",
+        ] {
+            assert!(
+                parse(json!({"session_ref":session,"request_id":"id"})).is_err(),
+                "{session}"
+            );
+        }
+        let seat = "agent:a:project:p:task:t/lane:main";
+        for (args, refusal) in [
+            (
+                json!({"fresh":true,"continuation":"resume"}),
+                "fresh and continuation are mutually exclusive",
+            ),
+            (
+                json!({"continuation":"resume","prior":true,"prior_host_session_id":"h"}),
+                "prior and prior_host_session_id conflict",
+            ),
+            (
+                json!({"prior":true}),
+                "prior and prior_host_session_id need continuation \"resume\"",
+            ),
+            (json!({"images":["/tmp/x.png"]}), "images need a message"),
+            (json!({"body":"  "}), "body must not be empty"),
+            (
+                json!({"body":"b","images":["/tmp/x.txt"]}),
+                "image /tmp/x.txt is not a png, jpg, gif or webp file",
+            ),
+            (
+                json!({"body":"b","images":["rel.png"]}),
+                "image rel.png is not an absolute path to a file on this node",
+            ),
+            (json!({"continuation":"fresh"}), ""),
+            (json!({"conflictPolicy":"suffix"}), ""),
+        ] {
+            let mut full = args.clone();
+            full["session_ref"] = json!(seat);
+            full["request_id"] = json!("id");
+            let error = parse(full).err().expect("refused");
+            assert!(error.contains(refusal), "{args}: {error}");
         }
     }
 }

@@ -191,32 +191,6 @@ fn primary_declaration<'a>(
         .map(|(key, node)| ("[placement.homes]", key.to_owned(), node))
 }
 
-/// The node a scope's policy declares as its home, before any binding: the
-/// `:primary` rule, a pin, or a placement home. `None` when nothing names one.
-pub async fn declared_home(server: &Shared, scope: &str) -> Option<String> {
-    if hrc_common::scope::validate_scope(scope).is_err() {
-        return None;
-    }
-    if is_primary(scope) {
-        return Some(PRIMARY_HOME.into());
-    }
-    let super::policy::Policy::Resolved { policy, .. } = policy_for(server, scope).await else {
-        return None;
-    };
-    let placement = &policy["placement"];
-    let node = match pin_key(scope).and_then(|key| placement["pins"][&key].as_str()) {
-        Some(pin) => pin,
-        None => {
-            super::policy::home_declaration(
-                super::policy::scope_parts(scope).2,
-                &placement["homes"],
-            )?
-            .1
-        }
-    };
-    (!reserved(node)).then(|| node.to_owned())
-}
-
 /// resolveDesignatedHome: pin, placement home, directive, explicit_local,
 /// provisioning.node (omission means here).
 #[allow(clippy::result_large_err)]
@@ -485,6 +459,67 @@ impl Evaluation {
     }
 }
 
+/// The home a virgin birth of `request.scope_ref` is designated to: policy,
+/// participant-only, pin / placement home / :primary / directive / profile
+/// default, then a mail birth's designation. `decide` and the kernel summon's
+/// router (T-17118) share it, so a summon goes where the claim will.
+#[allow(clippy::result_large_err)]
+async fn designation(
+    server: &Shared,
+    scope: &str,
+    request: &Request<'_>,
+) -> Result<Designated, Evaluation> {
+    let local = server.federation.node_id();
+    let policy = policy_for(server, scope)
+        .await
+        .for_gate()
+        .map_err(|detail| Evaluation {
+            retryable: true,
+            ..refuse(
+                "policy-unavailable",
+                format!("Cannot resolve placement policy for {scope}: {detail}"),
+            )
+        })?;
+    if !request.participant_claim
+        && policy
+            .as_ref()
+            .is_some_and(|p| p["placement"]["launch"] == "participant-only")
+    {
+        return Err(refuse(
+            "participant-only",
+            format!(
+                "{scope} is participant-only, no seat registered. Register its direct participant before sending mail to this scope."
+            ),
+        ));
+    }
+    let known = server.federation.known_node_ids();
+    let designated = designated_home(scope, policy.as_ref(), local, request, &known)?;
+    birth_designation(server, scope, request, designated, &known).await
+}
+
+/// The node an implicit kernel summon of `scope` is designated to, for an
+/// unbound scope; `None` when the gate would refuse, so the claim refuses
+/// here with its own code.
+pub async fn summon_designation(
+    server: &Shared,
+    scope: &str,
+    provision: Option<&Value>,
+) -> Option<String> {
+    let request = Request {
+        scope_ref: scope,
+        path: "/v1/runtimes/start",
+        intent: "implicit",
+        origin: None,
+        participant_claim: false,
+        capability_hint: None,
+        provision,
+    };
+    designation(server, scope, &request)
+        .await
+        .ok()
+        .map(|d| d.home)
+}
+
 /// The decision, before mode and logging (summon-gate.ts `decide`).
 async fn decide(server: &Shared, request: &Request<'_>) -> Evaluation {
     let scope = request.scope_ref.trim();
@@ -605,36 +640,7 @@ async fn decide(server: &Shared, request: &Request<'_>) -> Evaluation {
         }
         Ok(None) => {}
     }
-    let policy = match policy_for(server, scope).await.for_gate() {
-        Ok(policy) => policy,
-        Err(detail) => {
-            return Evaluation {
-                retryable: true,
-                ..refuse(
-                    "policy-unavailable",
-                    format!("Cannot resolve placement policy for {scope}: {detail}"),
-                )
-            };
-        }
-    };
-    if !request.participant_claim
-        && policy
-            .as_ref()
-            .is_some_and(|p| p["placement"]["launch"] == "participant-only")
-    {
-        return refuse(
-            "participant-only",
-            format!(
-                "{scope} is participant-only, no seat registered. Register its direct participant before sending mail to this scope."
-            ),
-        );
-    }
-    let known = node.known_node_ids();
-    let designated = match designated_home(scope, policy.as_ref(), local, request, &known) {
-        Ok(d) => d,
-        Err(refusal) => return refusal,
-    };
-    let designated = match birth_designation(server, scope, request, designated, &known).await {
+    let designated = match designation(server, scope, request).await {
         Ok(d) => d,
         Err(refusal) => return refusal,
     };

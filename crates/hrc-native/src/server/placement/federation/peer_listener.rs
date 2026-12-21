@@ -499,7 +499,10 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
         }
         ("POST", super::seat_forward::SUMMON_PATH) => {
             let body = record(&body)?;
-            if body.keys().any(|k| k != "originNode" && k != "args")
+            // T-17118: a summon's images travel as bytes, its caller beside them.
+            if body
+                .keys()
+                .any(|k| !["originNode", "args", "images", "caller"].contains(&k.as_str()))
                 || !body.get("args").is_some_and(Value::is_object)
             {
                 return Err(Invalid);

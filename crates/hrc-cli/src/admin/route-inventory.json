@@ -264,6 +264,11 @@
     {
       "listener": "main",
       "method": "POST",
+      "route": "/v1/seats/summon"
+    },
+    {
+      "listener": "main",
+      "method": "POST",
       "route": "/v1/seats/force-new-session"
     },
     {
