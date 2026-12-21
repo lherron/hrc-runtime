@@ -1,19 +1,145 @@
 //! ConPTY owns the terminal. The separate job owns every process in the seat.
 use super::*;
 use std::{
+    ffi::CStr,
     io,
     os::windows::{
         ffi::OsStrExt,
         io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
         process::ExitStatusExt,
     },
+    path::PathBuf,
     process::ExitStatus,
     ptr::{null, null_mut},
+    sync::OnceLock,
 };
-use windows_sys::Win32::{
-    Foundation::*,
-    System::{Console::*, Threading::*},
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        System::{Console::*, LibraryLoader::*, Threading::*},
+    },
+    core::HRESULT,
 };
+
+type CreatePseudoConsoleFn =
+    unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> HRESULT;
+type ResizePseudoConsoleFn = unsafe extern "system" fn(HPCON, COORD) -> HRESULT;
+type ClosePseudoConsoleFn = unsafe extern "system" fn(HPCON);
+
+struct ConPtyApi {
+    create: CreatePseudoConsoleFn,
+    resize: ResizePseudoConsoleFn,
+    close: ClosePseudoConsoleFn,
+    provider: ConPtyProvider,
+}
+
+enum ConPtyProvider {
+    Bundled(PathBuf),
+    Inbox,
+}
+
+impl ConPtyApi {
+    fn inbox() -> Self {
+        Self {
+            create: CreatePseudoConsole,
+            resize: ResizePseudoConsole,
+            close: ClosePseudoConsole,
+            provider: ConPtyProvider::Inbox,
+        }
+    }
+}
+
+static CONPTY: OnceLock<ConPtyApi> = OnceLock::new();
+
+pub(super) fn init_conpty() -> anyhow::Result<()> {
+    let api = load_conpty()?;
+    match &api.provider {
+        ConPtyProvider::Bundled(path) => {
+            log(&format!("conpty provider bundled {}", path.display()));
+        }
+        ConPtyProvider::Inbox => {
+            log("conpty provider inbox");
+        }
+    }
+    let _ = CONPTY.set(api);
+    Ok(())
+}
+
+fn conpty() -> &'static ConPtyApi {
+    CONPTY.get_or_init(|| load_conpty().expect("ConPTY provider initialized at serve start"))
+}
+
+fn load_conpty() -> anyhow::Result<ConPtyApi> {
+    let exe = std::env::current_exe().context("resolve current_exe for bundled conpty.dll")?;
+    let Some(dir) = exe.parent() else {
+        return Ok(ConPtyApi::inbox());
+    };
+    let dll_path = dir.join("conpty.dll");
+    match fs::metadata(&dll_path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => bail!("conpty.dll at {} is not a regular file", dll_path.display()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ConPtyApi::inbox()),
+        Err(e) => return Err(e).with_context(|| format!("stat {}", dll_path.display())),
+    }
+    anyhow::ensure!(
+        dll_path.is_absolute(),
+        "conpty.dll path is not absolute: {}",
+        dll_path.display()
+    );
+    let wide: Vec<u16> = dll_path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 absolute path.
+    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32 loads the
+    // DLL strictly by full path and resolves its dependencies only from its
+    // directory and System32, never via DLL search order.
+    let module = unsafe {
+        LoadLibraryExW(
+            wide.as_ptr(),
+            null_mut(),
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if module.is_null() {
+        let err = io::Error::last_os_error();
+        return Err(err).with_context(|| format!("LoadLibraryExW {}", dll_path.display()));
+    }
+    let loaded = (|| -> anyhow::Result<ConPtyApi> {
+        // SAFETY: `module` is a valid HMODULE for conpty.dll; the three symbol
+        // names are exported with the Win32 ConPTY `extern "system"` ABI.
+        unsafe {
+            let create: CreatePseudoConsoleFn =
+                std::mem::transmute(proc_addr(module, c"CreatePseudoConsole")?);
+            let resize: ResizePseudoConsoleFn =
+                std::mem::transmute(proc_addr(module, c"ResizePseudoConsole")?);
+            let close: ClosePseudoConsoleFn =
+                std::mem::transmute(proc_addr(module, c"ClosePseudoConsole")?);
+            Ok(ConPtyApi {
+                create,
+                resize,
+                close,
+                provider: ConPtyProvider::Bundled(dll_path.clone()),
+            })
+        }
+    })();
+    if loaded.is_err() {
+        // SAFETY: `module` was returned by LoadLibraryExW above and is not kept.
+        unsafe {
+            FreeLibrary(module);
+        }
+    }
+    loaded
+}
+
+unsafe fn proc_addr(
+    module: HMODULE,
+    name: &CStr,
+) -> anyhow::Result<unsafe extern "system" fn() -> isize> {
+    // SAFETY: caller passes a valid HMODULE and NUL-terminated ASCII symbol name.
+    let proc = unsafe { GetProcAddress(module, name.as_ptr().cast()) };
+    proc.ok_or_else(|| {
+        let err = io::Error::last_os_error();
+        anyhow::anyhow!("GetProcAddress {}: {err}", name.to_string_lossy())
+    })
+}
 
 pub(super) struct Terminal {
     console: Option<Console>,
@@ -25,7 +151,8 @@ impl Drop for Console {
     fn drop(&mut self) {
         // Close can wait on output. Keep the reader and shutdown deadline free.
         let handle = self.0;
-        std::thread::spawn(move || unsafe { ClosePseudoConsole(handle) });
+        let close = conpty().close;
+        std::thread::spawn(move || unsafe { close(handle) });
     }
 }
 
@@ -102,7 +229,7 @@ pub(super) fn set_winsize(
 ) -> anyhow::Result<()> {
     if let Some(console) = &terminal.console {
         // SAFETY: state lock keeps the console alive.
-        let hr = unsafe { ResizePseudoConsole(console.0, size(cols, rows)) };
+        let hr = unsafe { (conpty().resize)(console.0, size(cols, rows)) };
         anyhow::ensure!(hr >= 0, "resize_failed: ResizePseudoConsole {hr:#x}");
     }
     Ok(())
@@ -198,7 +325,7 @@ pub(super) fn launch(
     let mut handle = 0;
     // SAFETY: ConPTY takes references to the two synchronous pipe ends.
     let hr = unsafe {
-        CreatePseudoConsole(
+        (conpty().create)(
             size(cols, rows),
             input.as_raw_handle(),
             output.as_raw_handle(),

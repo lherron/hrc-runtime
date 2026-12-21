@@ -6,6 +6,35 @@ source scripts/hrc-cli-path.sh
 fail() { echo "alphawin: $*" >&2; exit 1; }
 scratch="${SCRATCH:-$HOME/praesidium/var/scratch/hrc-runtime/primary}"
 asp_repo="$HOME/praesidium/agent-spaces"
+CONPTY_NUGET_VERSION="1.25.261218001"
+conpty_cache="${HRC_CONPTY_CACHE:-$HOME/praesidium/var/cache/hrc-runtime/conpty}"
+
+fetch_conpty() (
+  set -euo pipefail
+  local dir="$conpty_cache/$CONPTY_NUGET_VERSION"
+  local dll="$dir/conpty.dll" exe="$dir/OpenConsole.exe"
+  if [[ -s "$dll" && -s "$exe" ]]; then
+    printf '%s\n' "$dir"
+    return 0
+  fi
+  mkdir -p "$conpty_cache"
+  local tmp pkg url
+  tmp="$(mktemp -d "$conpty_cache/.fetch.XXXXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+  pkg="$tmp/Microsoft.Windows.Console.ConPTY.$CONPTY_NUGET_VERSION.nupkg"
+  url="https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/$CONPTY_NUGET_VERSION/microsoft.windows.console.conpty.$CONPTY_NUGET_VERSION.nupkg"
+  curl -fsSL "$url" -o "$pkg" >&2
+  unzip -p "$pkg" runtimes/win-x64/native/conpty.dll > "$tmp/conpty.dll"
+  unzip -p "$pkg" build/native/runtimes/x64/OpenConsole.exe > "$tmp/OpenConsole.exe"
+  [[ -s "$tmp/conpty.dll" && -s "$tmp/OpenConsole.exe" ]] ||
+    fail "ConPTY NuGet package $CONPTY_NUGET_VERSION missing x64 binaries"
+  mkdir -p "$dir"
+  mv -f "$tmp/conpty.dll" "$dll.$$"
+  mv -f "$tmp/OpenConsole.exe" "$exe.$$"
+  mv -f "$dll.$$" "$dll"
+  mv -f "$exe.$$" "$exe"
+  printf '%s\n' "$dir"
+)
 
 build_windows() (
   set -e
@@ -24,10 +53,12 @@ build_windows() (
   mkdir "$scratch/windows-build.lock" || fail "Windows build in progress in $scratch"
   trap 'rmdir "$scratch/windows-build.lock"' EXIT
   unset HRC_PTY_BUILD_VT
+  conpty_dir="$(fetch_conpty)"
   target=x86_64-pc-windows-msvc
   (cd crates && cargo xwin build --locked --release --target "$target" \
     -p hrc-native -p hrc-pty -p hrc-keeper) >&2
   cp "$CARGO_TARGET_DIR/$target/release/"{rusthrc,hrc-pty,hrc-keeper}.exe "$out/bin/"
+  cp "$conpty_dir/"{conpty.dll,OpenConsole.exe} "$out/bin/"
   cp crates/hrc-keeper/{register.ps1,unregister.ps1,control.ps1,logon.xml} "$out/keeper/"
   cp scripts/hrc-owner.ps1 "$out/"
   bun -e '
@@ -71,6 +102,15 @@ owner() {
   fi
   ssh -o BatchMode=yes -o ConnectTimeout=10 alphawin \
     "pwsh.exe -NoProfile -File praesidium/var/hrc-owner/hrc-runtime-current/hrc-owner.ps1 $*" | tr -d '\r'
+}
+
+check_conpty() {
+  local out
+  out="$(ssh -o BatchMode=yes -o ConnectTimeout=10 alphawin \
+    'pwsh.exe -NoProfile -Command "Test-Path -LiteralPath praesidium\var\hrc-owner\hrc-runtime-current\bin\conpty.dll -PathType Leaf; Test-Path -LiteralPath praesidium\var\hrc-owner\hrc-runtime-current\bin\OpenConsole.exe -PathType Leaf"' | tr -d '\r')" ||
+    fail "could not inspect bundled ConPTY files on alphawin"
+  [[ "$out" == $'True\nTrue' ]] ||
+    fail "selected alphawin release is missing conpty.dll or OpenConsole.exe (got: ${out//$'\n'/, })"
 }
 
 # ASP is a sole service. Only agent-spaces deploys it.
@@ -129,6 +169,7 @@ case "$1" in
   owner) shift; owner "$@" ;;
   readback)
     owner readback -Commit "$2"
+    check_conpty
     check_aspd "$3" "$(owner status)" ;;
   *) fail 'expected build, initial, prepare, owner or readback' ;;
 esac

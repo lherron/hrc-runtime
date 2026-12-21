@@ -327,6 +327,8 @@ fn start(args: &ServeArgs, socket: PathBuf, ipc_dir: &Path) -> anyhow::Result<Ar
         std::process::id(),
         args.runtime_id.as_deref().unwrap_or("-")
     ));
+    #[cfg(windows)]
+    platform::init_conpty()?;
     if !args.broker_argv.is_empty() {
         spawn_broker(&shared, &args.broker_argv, args.broker_stderr.as_deref())?;
     }
