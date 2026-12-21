@@ -166,6 +166,57 @@ fn conflict(scope: &str, kind: &str, key: &str, declared: &str, directed: &str) 
     }
 }
 
+/// Lance's rule (2026-12-21): every `<agent>@<project>:primary` seat lives on
+/// max3, on every node and for every agent. One constant, not per-node config.
+pub const PRIMARY_HOME: &str = "max3";
+const PRIMARY_RULE: &str =
+    "every :primary seat starts on max3, whichever node summons it (Lance, 2026-12-21).";
+
+pub fn is_primary(scope: &str) -> bool {
+    hrc_common::scope::ScopeRef::parse(scope).is_ok_and(|s| s.task == Some("primary"))
+}
+
+/// A pin or placement home the profile declares for a `:primary` scope.
+fn primary_declaration<'a>(
+    scope: &str,
+    placement: Option<&'a Value>,
+) -> Option<(&'static str, String, &'a str)> {
+    let placement = placement?;
+    if let Some(key) = pin_key(scope)
+        && let Some(pin) = placement["pins"][&key].as_str()
+    {
+        return Some(("[placement.pins]", key, pin));
+    }
+    super::policy::home_declaration(Some("primary"), &placement["homes"])
+        .map(|(key, node)| ("[placement.homes]", key.to_owned(), node))
+}
+
+/// The node a scope's policy declares as its home, before any binding: the
+/// `:primary` rule, a pin, or a placement home. `None` when nothing names one.
+pub async fn declared_home(server: &Shared, scope: &str) -> Option<String> {
+    if hrc_common::scope::validate_scope(scope).is_err() {
+        return None;
+    }
+    if is_primary(scope) {
+        return Some(PRIMARY_HOME.into());
+    }
+    let super::policy::Policy::Resolved { policy, .. } = policy_for(server, scope).await else {
+        return None;
+    };
+    let placement = &policy["placement"];
+    let node = match pin_key(scope).and_then(|key| placement["pins"][&key].as_str()) {
+        Some(pin) => pin,
+        None => {
+            super::policy::home_declaration(
+                super::policy::scope_parts(scope).2,
+                &placement["homes"],
+            )?
+            .1
+        }
+    };
+    (!reserved(node)).then(|| node.to_owned())
+}
+
 /// resolveDesignatedHome: pin, placement home, directive, explicit_local,
 /// provisioning.node (omission means here).
 #[allow(clippy::result_large_err)]
@@ -184,6 +235,31 @@ fn designated_home(
         constraint: None,
         designation: None,
     };
+    if is_primary(scope) {
+        if let Some((kind, key, node)) = primary_declaration(scope, placement)
+            && node != PRIMARY_HOME
+        {
+            return Err(refuse(
+                "primary-home-conflict",
+                format!(
+                    "{scope} is a :primary seat, and {PRIMARY_RULE} The agent profile's {kind} \"{key}\" = \"{node}\" contradicts it. Remove that line."
+                ),
+            ));
+        }
+        if let Some(d) = directed.as_deref().filter(|d| *d != PRIMARY_HOME) {
+            return Err(conflict(
+                scope,
+                "the :primary rule",
+                "primary",
+                PRIMARY_HOME,
+                d,
+            ));
+        }
+        return Ok(Designated {
+            constraint: Some(("task-default", "primary".into())),
+            ..plain(PRIMARY_HOME.into(), "task-default")
+        });
+    }
     if let (Some(key), Some(placement)) = (pin_key(scope), placement)
         && let Some(pin) = placement["pins"][&key].as_str()
     {

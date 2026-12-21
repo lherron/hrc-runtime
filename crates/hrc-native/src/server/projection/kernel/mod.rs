@@ -4,9 +4,12 @@ mod handlers;
 use super::{Shared, call_local, federation, stderr_json};
 use anyhow::{Context, anyhow};
 use cardo_app::parts::{self, Args, Health, Lock, Paths, Record, Setup, Start, StartedBy};
+use cardo_runtime::service::DispatchFailure;
+use federation::seat_forward::SummonFailure;
 use hrc_domain::{
     HrcError, annotation,
     owner::{OwnerCall, OwnerReply},
+    summon::Summon,
 };
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc, time::Instant};
@@ -38,6 +41,31 @@ impl OwnerCall for LocalOwner {
 }
 
 impl LocalOwner {
+    /// T-17111: a summon whose home is another node goes there whole; the
+    /// home runs this same summon. A summon on its home is unchanged.
+    fn summon(&self, args: Value) -> Result<Value, DispatchFailure> {
+        let summon = Summon::parse(args.clone())?;
+        let scope = summon.scope().to_owned();
+        self.runtime
+            .block_on(async {
+                match federation::seat_forward::summon_home(&self.server, &scope).await {
+                    Ok(None) => Ok(None),
+                    Ok(Some(home)) => {
+                        federation::seat_forward::forward_summon(&self.server, &scope, &home, &args)
+                            .await
+                            .map(Some)
+                    }
+                    Err(e) => Err(e.into()),
+                }
+                .map_err(|f: SummonFailure| DispatchFailure {
+                    code: f.code,
+                    message: f.message,
+                    details: f.details,
+                })
+            })?
+            .map_or_else(|| summon.run(self), Ok)
+    }
+
     async fn dispatch(
         &self,
         method: &str,
@@ -79,6 +107,27 @@ impl LocalOwner {
         params.append_pair("localOnly", "true");
         Ok(format!("{}?{}", annotation::ROUTE, params.finish()))
     }
+}
+
+/// The home's half of a forwarded summon: this node's kernel summon, run
+/// off tokio's workers as the kernel's own connection threads run it.
+pub(super) async fn summon_here(server: &Shared, summon: Summon) -> Result<Value, SummonFailure> {
+    let owner = LocalOwner {
+        server: server.clone(),
+        runtime: tokio::runtime::Handle::current(),
+    };
+    tokio::task::spawn_blocking(move || summon.run(&owner))
+        .await
+        .map_err(|e| SummonFailure {
+            code: "internal_error".into(),
+            message: format!("summon task failed: {e}"),
+            details: json!({}),
+        })?
+        .map_err(|f| SummonFailure {
+            code: f.code,
+            message: f.message,
+            details: f.details,
+        })
 }
 
 pub(super) struct Kernel {
@@ -143,7 +192,7 @@ fn paths(runtime: &Path) -> anyhow::Result<Paths> {
 async fn try_start(server: &Shared) -> anyhow::Result<Kernel> {
     let started = Instant::now();
     let paths = paths(&server.runtime)?;
-    let owner: Arc<dyn OwnerCall> = Arc::new(LocalOwner {
+    let owner = Arc::new(LocalOwner {
         server: server.clone(),
         runtime: tokio::runtime::Handle::current(),
     });

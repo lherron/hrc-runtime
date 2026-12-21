@@ -694,6 +694,26 @@
     {
       "listener": "peer",
       "method": "POST",
+      "route": "/v1/federation/seat-summon"
+    },
+    {
+      "listener": "peer",
+      "method": "POST",
+      "route": "/v1/federation/seat-door"
+    },
+    {
+      "listener": "peer",
+      "method": "GET",
+      "route": "/v1/sessions/revival"
+    },
+    {
+      "listener": "peer",
+      "method": "GET",
+      "route": "/v1/sessions/by-host/:hostSessionId"
+    },
+    {
+      "listener": "peer",
+      "method": "POST",
       "route": "/v1/federation/history/replicate"
     },
     {

@@ -186,7 +186,27 @@ pub async fn door(server: &Shared, headers: &HeaderMap, body: &[u8]) -> Result<R
         MODULE_SCOPE,
     )?;
     let value = super::parse_body(body)?;
+    // T-17111: a seat homed on another node is forced there, authorized here.
+    if let Some(home) = super::federation::seat_forward::door_home(server, &value).await? {
+        parse(&value)?;
+        return super::federation::seat_forward::forward_door(
+            server,
+            &home,
+            "force-new-session",
+            value,
+        )
+        .await;
+    }
+    serve(server, value).await
+}
+
+/// The door after module authorization: here for a local call, or on the
+/// seat's home for an origin-authorized forward.
+pub async fn serve(server: &Shared, value: Value) -> Result<Response, ApiError> {
     let call = parse(&value)?;
+    if let Mode::LaunchSuccessor { host, .. } = &call.mode {
+        super::federation::seat_forward::check_host_scope(server, &value, host)?;
+    }
     let replay = &server.seat_restart;
     let key = call.key.clone();
     if let Mode::Reconcile = call.mode {

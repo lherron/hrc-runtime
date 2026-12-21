@@ -697,7 +697,7 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         revival::get(server, &query)
     } else if method == Method::POST && uri.path() == revival::ROUTE {
         match parse_body(&body) {
-            Ok(value) => revival::post(server, &headers, value).await,
+            Ok(value) => revival::door(server, &headers, value).await,
             Err(e) => Err(e),
         }
     } else if method == Method::POST && uri.path() == "/v1/sessions/resume-continuation" {

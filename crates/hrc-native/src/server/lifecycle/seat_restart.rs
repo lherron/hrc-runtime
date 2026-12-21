@@ -194,7 +194,10 @@ fn parse(body: &Value) -> Result<(Option<Call>, Option<String>), ApiError> {
     };
     let key = text(map, "idempotencyKey")?;
     if is_true(map, "reconcile")? {
-        unknown_fields(map, &["idempotencyKey", "reconcile", "onBehalfOf"])?;
+        unknown_fields(
+            map,
+            &["idempotencyKey", "reconcile", "onBehalfOf", "scopeRef"],
+        )?;
         if key.is_none() {
             return Err(ApiError::bad(
                 "reconcile requires idempotencyKey",
@@ -216,7 +219,13 @@ fn parse(body: &Value) -> Result<(Option<Call>, Option<String>), ApiError> {
     let op = if is_true(map, "cancel")? {
         unknown_fields(
             map,
-            &["hostSessionId", "cancel", "onBehalfOf", "idempotencyKey"],
+            &[
+                "hostSessionId",
+                "cancel",
+                "onBehalfOf",
+                "idempotencyKey",
+                "scopeRef",
+            ],
         )?;
         Op::Cancel {
             host: text(map, "hostSessionId")?.ok_or_else(|| {
@@ -238,6 +247,7 @@ fn parse(body: &Value) -> Result<(Option<Call>, Option<String>), ApiError> {
                 "force",
                 "idempotencyKey",
                 "onBehalfOf",
+                "scopeRef",
             ],
         )?;
         let when = match map.get("when").and_then(Value::as_str) {
@@ -275,7 +285,34 @@ pub async fn door(server: &Shared, headers: &HeaderMap, body: &[u8]) -> Result<R
         MODULE_SCOPE,
     )?;
     let value = super::parse_body(body)?;
+    // T-17111: a seat homed on another node restarts there, authorized here.
+    if let Some(home) = super::federation::seat_forward::door_home(server, &value).await? {
+        parse(&value)?;
+        return super::federation::seat_forward::forward_door(server, &home, "seat-restart", value)
+            .await;
+    }
+    serve(server, value).await
+}
+
+/// The door after module authorization: here for a local call, or on the
+/// seat's home for an origin-authorized forward.
+pub async fn serve(server: &Shared, value: Value) -> Result<Response, ApiError> {
     let (call, key) = parse(&value)?;
+    if let Some(Call {
+        op:
+            Op::Restart {
+                req: restart::Request { host, .. },
+                ..
+            }
+            | Op::Cancel { host },
+        ..
+    }) = &call
+    {
+        super::federation::seat_forward::check_host_scope(server, &value, host)?;
+    }
+    // The routing selector is not part of the replayed request.
+    let mut value = value;
+    value.as_object_mut().unwrap().remove("scopeRef");
     let replay = &server.seat_restart;
     let Some(call) = call else {
         let key = key.unwrap();

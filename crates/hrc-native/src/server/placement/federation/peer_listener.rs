@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 
 /// Labels for metrics and the capability test only. The `match` in
 /// `route_request` decides what a peer is served.
-pub const ROUTE_KEYS: [&str; 34] = [
+pub const ROUTE_KEYS: [&str; 38] = [
     "GET /v1/federation/health",
     "POST /v1/runtimes/read",
     "GET /v1/sessions/work",
@@ -52,6 +52,10 @@ pub const ROUTE_KEYS: [&str; 34] = [
     "POST /v1/federation/interrupt",
     "POST /v1/federation/steer",
     "POST /v1/federation/seat-image",
+    "POST /v1/federation/seat-summon",
+    "POST /v1/federation/seat-door",
+    "GET /v1/sessions/revival",
+    "GET /v1/sessions/by-host/:hostSessionId",
     "POST /v1/federation/history/replicate",
     "POST /v1/federation/history/query",
     "POST /v1/federation/history/checkpoint",
@@ -125,6 +129,8 @@ async fn handle(State(server): State<Shared>, request: Request) -> Response {
     let key = format!("{} {}", request.method(), request.uri().path());
     let route = if ROUTE_KEYS.contains(&key.as_str()) {
         request.uri().path().to_owned()
+    } else if request.method() == Method::GET && by_host_id(request.uri().path()).is_some() {
+        "/v1/sessions/by-host/:hostSessionId".to_owned()
     } else {
         "unmatched".to_owned()
     };
@@ -142,6 +148,12 @@ async fn handle(State(server): State<Shared>, request: Request) -> Response {
         },
     };
     entry.observe(server.accounting.clone(), response)
+}
+
+/// `/v1/sessions/by-host/{id}` with exactly one non-empty id segment.
+fn by_host_id(path: &str) -> Option<&str> {
+    path.strip_prefix("/v1/sessions/by-host/")
+        .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
 fn record(body: &[u8]) -> Result<Map<String, Value>, Invalid> {
@@ -263,7 +275,7 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
                 "startedAt": server.started_at,
                 "observedAt": timestamp(),
                 // Only what this daemon serves; the rest is absent, not false.
-                "capabilities": {"locate":true,"health":true,"runtimeProjection":true,"federatedSessionRead":true,"exactStart":true,"fencedSteer":true,"seatImage":true,"streams":["pty","screen"]},
+                "capabilities": {"locate":true,"health":true,"runtimeProjection":true,"federatedSessionRead":true,"exactStart":true,"fencedSteer":true,"seatImage":true,"seatForward":true,"streams":["pty","screen"]},
             });
             let caps = health["capabilities"].as_object_mut().unwrap();
             // Bun's capability order: runtimeProjection, collectiveHistory, ...,
@@ -478,6 +490,26 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
                 .await
                 .unwrap_or_else(IntoResponse::into_response))
         }
+        // T-17111: reads the seat-restart module makes on the seat's home.
+        ("GET", crate::server::revival::ROUTE) => {
+            Ok(local(server, method, uri, &headers, Body::empty()).await)
+        }
+        ("GET", p) if by_host_id(p).is_some() => {
+            Ok(local(server, method, uri, &headers, Body::empty()).await)
+        }
+        ("POST", super::seat_forward::SUMMON_PATH) => {
+            let body = record(&body)?;
+            if body.keys().any(|k| k != "originNode" && k != "args")
+                || !body.get("args").is_some_and(Value::is_object)
+            {
+                return Err(Invalid);
+            }
+            Ok(super::seat_forward::receive_summon(server, peer, Value::Object(body)).await)
+        }
+        ("POST", super::seat_forward::DOOR_PATH) => {
+            let body = record(&body)?;
+            Ok(super::seat_forward::receive_door(server, peer, Value::Object(body)).await)
+        }
         ("POST", super::seat_image::PATH) => Ok(super::seat_image::receive(server, body)
             .await
             .unwrap_or_else(IntoResponse::into_response)),
@@ -648,7 +680,7 @@ mod tests {
 
     #[test]
     fn allowlist_names_the_session_writes_once() {
-        assert_eq!(ROUTE_KEYS.len(), 34);
+        assert_eq!(ROUTE_KEYS.len(), 38);
         assert_eq!(
             ROUTE_KEYS.iter().collect::<HashSet<_>>().len(),
             ROUTE_KEYS.len()

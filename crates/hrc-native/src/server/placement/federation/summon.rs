@@ -142,7 +142,7 @@ fn conflict(
 /// The enforced refusal: directive refusals keep their typed codes.
 fn refusal(request: &SummonRequest<'_>, e: &gate::Evaluation) -> ApiError {
     let directive = match e.reason {
-        "placement-directive-conflict" => {
+        "placement-directive-conflict" | "primary-home-conflict" => {
             Some((StatusCode::CONFLICT, "placement_directive_conflict"))
         }
         "unknown-node" => Some((StatusCode::UNPROCESSABLE_ENTITY, "unknown_node")),

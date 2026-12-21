@@ -146,8 +146,17 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
   `peer_upgrade_required` (T-11933). The "now lives on" refusal has not been hit on live (0 lines in the current owner
   log) and needs a second node to drive: source-only. Clear-context and auto-rotate refuse a retired scope (09b63946,
   source-only).
-- Peer health now also advertises `exactStart`, `fencedSteer` and `seatImage`, and the peer listener serves 34 routes
-  (source count at d6b2297e, `peer_listener.rs`; new `POST /v1/federation/steer` and `/v1/federation/seat-image`).
+- Peer health now also advertises `exactStart`, `fencedSteer`, `seatImage` and `seatForward`, and the peer listener
+  serves 38 routes (source count, T-17111; `POST /v1/federation/steer`, `/v1/federation/seat-image`, and since T-17111
+  `POST /v1/federation/seat-summon`, `POST /v1/federation/seat-door`, `GET /v1/sessions/revival`,
+  `GET /v1/sessions/by-host/:hostSessionId`).
+- Since T-17111 a seat starts and restarts on its home from any node. The kernel's `seat.summon` (plain, `fresh`,
+  `continuation`) goes whole to the home's `seat-summon` when the seat is bound elsewhere or, unbound, declared
+  elsewhere (pin, placement home, or the `:primary` rule: every `:primary` seat lives on max3, `gate.rs PRIMARY_HOME`).
+  The seat-restart module doors (`/v1/seats/restart`, its reconcile, `/v1/seats/force-new-session`, recap
+  `POST /v1/sessions/revival`) authorize the module at the origin and route by an optional `scopeRef` to the home's
+  `seat-door`. Logs: `seat.summon.forwarded|received`, `seat.door.forwarded|received|refused`. Isolated proof:
+  `~/praesidium/var/wrkq-artifacts/T-17111/e2e/seat_forward_e2e.py` (two private owners, one named max3).
   Peer runtime rows carry `contextReading` (5a55d927, T-16967): `runtime list --all-nodes` on 2026-12-21 had it on 3 of
   20 svc rows and 4 of 38 alphawin rows, while local rows (here and in `runtime list`) never carry it (0 of 3725; read
   it with `runtime inspect`).

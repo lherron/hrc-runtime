@@ -438,6 +438,9 @@ pub fn get(server: &Shared, query: &HashMap<String, String>) -> Result<Response,
             .map(|key| required(Some(key), "requestId"))
             .transpose()?,
     };
+    if let Some(scope) = query.get("scopeRef") {
+        federation::seat_forward::check_host_scope(server, &json!({"scopeRef":scope}), fence.host)?;
+    }
     let store = server.read()?;
     let node = server.federation.node_id();
     let value = match fence.key {
@@ -601,7 +604,34 @@ fn mint(server: &Shared, fence: &Fence<'_>, body: &Value, key: &str) -> Result<A
     Attempt::read(&server.read()?.sqlite, key)?.ok_or_else(|| fence.missing())
 }
 
-pub async fn post(server: &Shared, headers: &HeaderMap, body: Value) -> Result<Response, ApiError> {
+/// Who reached the recap door: a local caller, whose headers carry the
+/// module's identity, or the seat's home receiving an origin-authorized
+/// forward (T-17111), whose origin already ran that check.
+#[derive(Clone, Copy)]
+pub enum Caller<'a> {
+    Local(&'a HeaderMap),
+    Peer,
+}
+
+/// `POST /v1/sessions/revival`. A recap for a seat homed on another node is
+/// authorized here and runs there.
+pub async fn door(server: &Shared, headers: &HeaderMap, body: Value) -> Result<Response, ApiError> {
+    if body["mode"] == "recap"
+        && let Some(home) = federation::seat_forward::door_home(server, &body).await?
+    {
+        authorize(server, Caller::Local(headers), &body)?;
+        return federation::seat_forward::forward_door(server, &home, "revival", body).await;
+    }
+    post(server, Caller::Local(headers), body).await
+}
+
+pub async fn post(server: &Shared, caller: Caller<'_>, body: Value) -> Result<Response, ApiError> {
+    // The routing selector is checked against the host, never stored.
+    let mut body = body;
+    let scope = body
+        .as_object_mut()
+        .and_then(|m| m.remove("scopeRef"))
+        .map(|scope| json!({"scopeRef":scope}));
     let map = body
         .as_object()
         .ok_or_else(|| ApiError::bad("body must be a JSON object", None))?;
@@ -624,6 +654,9 @@ pub async fn post(server: &Shared, headers: &HeaderMap, body: Value) -> Result<R
         generation: generation(body["expectedGeneration"].as_i64())?,
         key: Some(key),
     };
+    if let Some(scope) = &scope {
+        federation::seat_forward::check_host_scope(server, scope, fence.host)?;
+    }
     let retry = match map.get("retryStart") {
         None => false,
         Some(Value::Bool(true)) => true,
@@ -640,14 +673,14 @@ pub async fn post(server: &Shared, headers: &HeaderMap, body: Value) -> Result<R
         let attempt = Attempt::read(&store.sqlite, key)?;
         if let Some(attempt) = &attempt {
             attempt.check(&fence, Some(&body), retry)?;
-            authorize(server, headers, &body)?;
+            authorize(server, caller, &body)?;
             // Ordinary replays only observe, including while a launch is in flight.
             let answer = receipt(&store, key, attempt, node)?;
             if !retry || answer["outcome"] != "start_retry" {
                 return Ok(Json(answer).into_response());
             }
         } else {
-            authorize(server, headers, &body)?;
+            authorize(server, caller, &body)?;
             if retry {
                 return Err(fence.missing());
             }
@@ -723,16 +756,18 @@ pub async fn post(server: &Shared, headers: &HeaderMap, body: Value) -> Result<R
     Ok(Json(job.await.map_err(anyhow::Error::from)??).into_response())
 }
 
-fn authorize(server: &Shared, headers: &HeaderMap, body: &Value) -> Result<(), ApiError> {
+fn authorize(server: &Shared, caller: Caller<'_>, body: &Value) -> Result<(), ApiError> {
     match body["mode"].as_str() {
         Some("recap") => {
-            authorize_principal(
-                server,
-                headers,
-                "revive a reaped session with recap",
-                seat_restart::MODULE_PRINCIPAL,
-                seat_restart::MODULE_SCOPE,
-            )?;
+            if let Caller::Local(headers) = caller {
+                authorize_principal(
+                    server,
+                    headers,
+                    "revive a reaped session with recap",
+                    seat_restart::MODULE_PRINCIPAL,
+                    seat_restart::MODULE_SCOPE,
+                )?;
+            }
             if body["retryStart"] != true {
                 required(body["transcriptRuntimeId"].as_str(), "transcriptRuntimeId")?;
                 required(body["firstTurn"].as_str(), "firstTurn")?;

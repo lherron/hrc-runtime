@@ -92,6 +92,13 @@ impl Summon {
         Ok(args)
     }
 
+    /// The seat's scope, without its `/lane:main`.
+    pub fn scope(&self) -> &str {
+        self.session_ref
+            .strip_suffix("/lane:main")
+            .unwrap_or(&self.session_ref)
+    }
+
     pub fn run(self, owner: &dyn OwnerCall) -> Result<Value, DispatchFailure> {
         Ok(self.start(owner)?)
     }

@@ -6,12 +6,12 @@ use hrc_domain::{
     image::{self, SeatImagePut},
     owner::OwnerCall,
     send::{self, SeatSend},
-    summon::{self, Summon},
+    summon,
 };
 use serde_json::Value;
 use std::sync::Arc;
 
-pub(super) fn openings(owner: Arc<dyn OwnerCall>) -> anyhow::Result<Openings> {
+pub(super) fn openings(owner: Arc<super::LocalOwner>) -> anyhow::Result<Openings> {
     let mut openings = Openings::new();
     openings.stop_unsupported("the kernel stops with HRC; restart HRC with `prae node restart`");
     for declaration in hrc_domain::declarations::declarations()["operations"]
@@ -41,9 +41,10 @@ pub(super) fn openings(owner: Arc<dyn OwnerCall>) -> anyhow::Result<Openings> {
     Ok(openings)
 }
 
-fn run(name: &str, args: Value, owner: &dyn OwnerCall) -> Result<Value, DispatchFailure> {
+fn run(name: &str, args: Value, local: &super::LocalOwner) -> Result<Value, DispatchFailure> {
+    let owner: &dyn OwnerCall = local;
     match name {
-        summon::OPERATION => Summon::parse(args)?.run(owner),
+        summon::OPERATION => local.summon(args),
         send::OPERATION => SeatSend::parse(args)?.run(owner),
         image::OPERATION => SeatImagePut::parse(args)?.run(owner),
         annotation::GET => AnnotationGet::run(args, owner),
