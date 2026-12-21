@@ -131,6 +131,10 @@ pub(crate) fn run(args: SeatArgs) -> i32 {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         set
     };
+    // Resolved once, before the stdin thread exists: this asks whether stdin is
+    // a terminal, and on Windows that query on a pipe waits for a read already
+    // blocked on it. Asked per attempt, an idle pane hung until a key arrived.
+    let caller = hrc_common::caller::resolve(None);
     let raw = Arc::new(RawMode::enter());
     let writer: Writer = Arc::new(Mutex::new(None));
     #[cfg(windows)]
@@ -188,6 +192,7 @@ pub(crate) fn run(args: SeatArgs) -> i32 {
     }
     let code = Client {
         args,
+        caller,
         status,
         byte_log,
         writer,
@@ -201,6 +206,7 @@ pub(crate) fn run(args: SeatArgs) -> i32 {
 
 struct Client {
     args: SeatArgs,
+    caller: String,
     status: Status,
     byte_log: Option<File>,
     writer: Writer,
@@ -260,10 +266,9 @@ impl Client {
             }
         }
         let pairs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let caller = hrc_common::caller::resolve(None);
         let (mut reader, stream, opened) =
             match hrc_platform::handshake(socket, HANDSHAKE, |r, w| {
-                codec::open(r, w, &pairs, &caller)
+                codec::open(r, w, &pairs, &self.caller)
             }) {
                 Ok(Open::Upgraded {
                     reader,
