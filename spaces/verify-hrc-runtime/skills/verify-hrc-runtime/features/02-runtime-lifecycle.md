@@ -265,7 +265,8 @@ seat's `hrc restart` is refused `not_authorized`, rc 1. (Operator only: `restart
 Driven 2026-12-21 (T-17040 upkeep) on a native scratch (release-20261221053734330-57381, d6b2297e): generations 1–2 (`OK`, `SENT`, resume
 `OK, SENT`), terminate `runtime_busy` rc 1 at t+2, `--force-restart` replacing a live runtime (`FR`), the same-runtime
 `--no-viewer` start, `--force` terminate (stayed `terminated` for 20 s), restart `not_authorized` (caller anonymous), the
-one-start model (`sonnet`, context reading `claude-sonnet-5-5`), `seat screen`, handoff and seat-work verbs and their
+one-start model (`sonnet`, context reading `claude-sonnet-5-5` on Claude Code 2.1.353; the installed Claude decides
+what the alias means, and from 2.1.354 expect `claude-sonnet-5-6`), `seat screen`, handoff and seat-work verbs and their
 refusals; evidence `~/praesidium/var/wrkq-artifacts/T-17040/{02-runtime-lifecycle,evidence/t-17040}`. Not driven: the
 restart success, busy and `provision` legs and revival `recap` (operator or module only), the retired-scope rotate
 refusal (09b63946; a single-node scratch has no retirement, source-only), payload stubs and the superseded-predecessor drop
