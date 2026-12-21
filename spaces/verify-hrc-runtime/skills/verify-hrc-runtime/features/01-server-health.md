@@ -11,9 +11,11 @@ daemon `crates/hrc-native/src/main.rs` (`server serve` dispatch), `server.rs` (`
 
 - `~/.bun/bin/hrc server status` (human) and `--json`: pid, socket responsiveness, lock, tmux, `daemon {pid, pidAlive,
   pidFileExists}`, `.schema {readable, storeVersion, releaseVersion, pending, schemaAhead}`
-  (`0146_session_index_ignores_annotation_deletes` on 2026-12-14; 0144 was `steer_admissions`, 0145
-  `member_continuity_selectors` (4e251299); `0131_runtime_live_indexes` is the baseline,
-  and a scratch's `store.created` names `baseline 0131` plus `forward [0132 … 0146]`, fifteen ids), `release` (`mode`, `releaseId`, `hrcBuild.sourceCommit`, `aspContracts`,
+  (`0148_session_index_ignores_attach_activity` on 2026-12-21; 0147 is `transcript_turn_identity` (6f673aaf, kept
+  turns, T-16753), 0148 keeps `runtime.attached` out of session activity (bf421fbc), 0146
+  `session_index_ignores_annotation_deletes`, 0145 `member_continuity_selectors`, 0144 `steer_admissions`;
+  `0131_runtime_live_indexes` is the baseline, and a scratch's `store.created` names `baseline 0131` plus
+  `forward [0132 … 0148]`, seventeen ids, 2026-12-21), `release` (`mode`, `releaseId`, `hrcBuild.sourceCommit`, `aspContracts`,
   `runningEqualsInstalled`), `binaryPath`, `node` (`nodeId`, `nodeIdProvenance` declared|derived, `mode`,
   `configPath`, `configExists`, `peerCount`, `peers`) and `api.aspd`. Live: `atomic`, and `binaryPath` (=
   `current_exe`) is the signed fixed exe `~/praesidium/var/hrc-owner/bin/rusthrc` that the plist now runs
@@ -171,7 +173,7 @@ single-node identity and four `+` doctor rows, its serve log says `store.created
 {owner:"rusthrc", role:"native"}` (no guard: native boot creates the store and binds), and `--listen-socket rel` and
 `--front` refuse rc 1 before any store access.
 
-Driven 2026-12-14 (T-16515 upkeep) live read-only and on a native scratch (both release-20261214031518169-66792, 2c2a4223), evidence
-`~/praesidium/var/wrkq-artifacts/T-16515/{01-server-health,live,evidence/t-16515}` (schema 0146, `forward` 0132–0146; 4
-peers; 11358 bindings, 505 dormant; `placement-skew` cut at load 50–65, `ok` with strict rc 0 at load 12; 10 startup
-phases; `store.lock_accounting`, `sqlite.wal_checkpoint`; the stdin-close stop and the keeper refusal).
+Driven 2026-12-21 (T-17040 upkeep) live read-only and on a native scratch (both release-20261221053734330-57381, d6b2297e), evidence
+`~/praesidium/var/wrkq-artifacts/T-17040/{01-server-health,live,evidence/t-17040}` (schema 0148, `forward` 0132–0148; 4
+peers; 11850 bindings, 507 dormant; `placement-skew` ok and strict rc 0 at load 9–11; 10 startup phases;
+`store.lock_accounting`; `--listen-socket rel` and `--front` rc 1).

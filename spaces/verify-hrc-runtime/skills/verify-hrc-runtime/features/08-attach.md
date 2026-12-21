@@ -117,6 +117,19 @@ ghostmux kill-surface -t <id> --force
   session name carries the full runtime id (source-only, 2026-11-16: `crates/hrc-native/src/server/broker/startup/sweeps.rs#lease_sweep`; last driven
   2026-10-26, T-11864).
 
+- A runtime the daemon marks detached at boot writes `runtime.attached` when it comes back (bf421fbc; schema 0148 keeps
+  that event out of session activity). Live 2026-12-21 (`T-17040/08-attach/drive-reattach-event.txt`): the 05:38Z
+  restart wrote 10 `runtime.detached` and 10 `runtime.attached` within the same three minutes (60 attached and 142
+  detached in the newest 300000 events). A scratch has no boot-detached runtime, so it shows neither; an `hrc attach`
+  client writes only the supervisor's `client.attached`/`client.detached`.
+- Windows (alphawin): the supervisor loads the release's bundled `bin\conpty.dll` by full path, falls back to the
+  inbox ConPTY, and logs `conpty provider bundled <path>` or `conpty provider inbox` to
+  `var\logs\hrc-runtime\hrcpty\<rt>.log`; a `conpty.dll` that is not a regular file fails the start (T-16989,
+  `crates/hrc-pty/src/serve/windows.rs`). 2 of 2 matching lines in alphawin's 38 supervisor logs said `bundled` on
+  2026-12-21 (`T-17040/08-attach/drive-windows.txt`, its `conpty-provider.ps1` piped to `ssh alphawin powershell
+  -Command -`). `hrc-pty attach` on Windows reads its size from `CONOUT$` when stdout is a pipe (4ab34c1b) and keeps the
+  column on a bare LF (f316a2d4): source-only, they need an attach from a Windows terminal.
+
 ## Proven when
 
 The ghostmux tab shows the claude TUI with this seat's own last turn (the word the scratch drove), the supervisor log has one
@@ -126,9 +139,10 @@ descriptor whose `argv` is `hrc-pty attach --socket <run>/bipc/…/hrcpty.sock` 
 keys, twice concurrently; `--dry-run` on a runtimeId is rc 2; a no-TTY scope attach times out (124) and leaves
 no client.
 
-Driven 2026-12-14 (T-16515 upkeep) on a native scratch (release-20261214031518169-66792, 2c2a4223), tabularasa `claude-hrcpty` runtime `rt-9be53fc4`
-(resumed generation 2): descriptor ×2 concurrent, `--dry-run` scope and runtimeId refusal rc 2, ghostmux tab
-attach/detach (`client.attached`/`client.detached`, exit 0, runtime `ready`), no-TTY rc 124, no client left, the
-read-only `--seat` client, the local `mode=read-only` gap; evidence
-`~/praesidium/var/wrkq-artifacts/T-16515/{08-attach,evidence/t-16515}`. Not driven: the supervisor's `humanIdleMs` status
-(ops socket, unmapped).
+Driven 2026-12-21 (T-17040 upkeep) on a native scratch (release-20261221053734330-57381, d6b2297e), tabularasa `claude-hrcpty` runtime `rt-338e9b7d`
+(generation 2, after a `--force-restart`): descriptor ×2 concurrent, `--dry-run` scope plan and runtimeId refusal rc 2,
+ghostmux tab attach/detach (`client.attached`/`client.detached`, exit 0, runtime `ready`), no-TTY rc 124, no client
+left; live `runtime.attached` after the 05:38Z restart; alphawin's ConPTY provider over ssh; evidence
+`~/praesidium/var/wrkq-artifacts/T-17040/{08-attach,evidence/t-17040}`. Not driven: the read-only `--seat` client and
+the local `mode=read-only` gap (last 2026-12-14, T-16515), the supervisor's `humanIdleMs` status (ops socket,
+unmapped), a Windows-terminal attach.

@@ -8,10 +8,10 @@ Proven when. The last lines of each file name the drive that last proved it and 
 | 1 | Server health (`server status`, `doctor` (rows built at `/v1/doctor`, peer rows), `info`, `server subscribers`, `server tmux status`, release block, the harness guard (Bun only; `rusthrc server serve` has none)) | [01-server-health.md](01-server-health.md) | live read-only; scratch |
 | 2 | Runtime lifecycle (`start`, `show`, `ls`, `runtime list/inspect/status/capture/terminate`, `session list/resolve/get/meta get`, `session annotation list`, `peek`, `seat screen`, `send`, `summon`, `resume`, `restart`, `handoff create/list/get/acknowledge`, `seat work get/set`) | [02-runtime-lifecycle.md](02-runtime-lifecycle.md) | scratch |
 | 3 | Turns and monitor (`turn`, `turn --attach`, `monitor show/watch/wait/events/transcript/stats/search/session-report`) | [03-turns-monitor.md](03-turns-monitor.md) | scratch; live read-only |
-| 4 | HTTP API on the daemon socket (`/v1/health`, `/v1/events/tail` paging, selectors and refusals, `/v1/events/head`, `/v1/events/page`, `/v1/streams/open` refusals, retired routes) | [04-http-api.md](04-http-api.md) | scratch |
+| 4 | HTTP API on the daemon socket (`/v1/health`, `/v1/events/tail` paging, selectors and refusals, `/v1/events/head`, `/v1/events/page`, `/v1/streams/open` refusals, retired routes, seat images, kept-turn and recovered-prompt doors) | [04-http-api.md](04-http-api.md) | scratch |
 | 5 | Placement and federation (`target locate`, `target bindings`, doctor's node/federation/placement rows) | [05-placement-federation.md](05-placement-federation.md) | live read-only; scratch |
 | 6 | Install and release (atomic release, manifest, `runningEqualsInstalled`, the owner tree and staging, release pruning and held releases, the dirty guard) | [06-install-release.md](06-install-release.md) | live read-only; install needs operator |
-| 7 | Maintenance (`admin runs`, `admin metrics`, `admin status`, `runtime diagnostics`, `runtime sweep/prune/prune-window` dry-runs, `capture status`, `broker-verify candidates`, `worktrees audit`, `admin participants release` refusals, native nightly retention) | [07-maintenance.md](07-maintenance.md) | scratch; live read-only |
+| 7 | Maintenance (`admin runs`, `admin metrics`, `admin status`, `runtime diagnostics`, `runtime sweep/prune/prune-window` dry-runs, `capture status`, `broker-verify candidates`, `worktrees audit`, `admin participants release` refusals, `admin load-turns`, `admin recover-prompts`, native nightly retention) | [07-maintenance.md](07-maintenance.md) | scratch; live read-only |
 | 8 | Attach (`~/.bun/bin/hrc attach` in a real TTY through ghostmux to an `hrc-pty` seat, detach, the attach descriptor, `hrc-pty attach --seat`) | [08-attach.md](08-attach.md) | scratch |
 
 Since 2026-10-26 the installed CLI and the live daemon are native (`rusthrc`); `hv scratch up` starts the
@@ -24,7 +24,9 @@ are named in their features but are operator steps, never driven by this skill.
 Also not mapped, from the live surface on 2026-10-05 (T-10350), rechecked 2026-10-26 (T-11864), 2026-11-02
 (T-12291, native CLI), 2026-11-09 (T-12756), 2026-11-16 (T-13633), 2026-11-23 (T-14430), 2026-11-30 (T-14885; no change either
 time) and 2026-12-07 (T-15929; one new verb, `admin participants release`, mapped in
-feature 7) and 2026-12-14 (T-16515; no change; per-verb flags had moved on 12-07, e.g. `runtime terminate --force`; `index/` in those tasks' artifacts; gone
+feature 7) and 2026-12-14 (T-16515; no change; per-verb flags had moved on 12-07, e.g. `runtime terminate --force`) and
+2026-12-21 (T-17040: `admin events` gone, T-16819; new `admin recover-prompts`, T-16741, mapped in feature 7 beside
+`admin load-turns`; `runtime sweep|prune` help now says each deletes nothing); `index/` in those tasks' artifacts; gone
 since T-12756: `hrc index status|rebuild`, `hrc admin runtime`, `hrc capture release|recover`, `hrc runtime send`, all
 `unknown command`; new: `seat screen`, `runtime prune-window`, now mapped in features 2 and 7):
 

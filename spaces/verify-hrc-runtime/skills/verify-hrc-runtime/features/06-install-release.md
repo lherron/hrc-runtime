@@ -50,7 +50,7 @@ Windows node: `scripts/windows-release.sh`, `scripts/hrc-owner.ps1`, `docs/fleet
   `hrcBuild.sourceCommit`, aspContracts, installedAt, processStartedAt, `runningEqualsInstalled`);
   `binaryPath`/`packagePath` are `current_exe`, so they follow the plist: `…/var/hrc-owner/bin/rusthrc` and
   `…/var/hrc-owner/bin` on 2026-11-16 (the owner link spelling through 2026-11-09); schema
-  `0146_session_index_ignores_annotation_deletes`, `pending: []` (2026-12-14). `runningEqualsInstalled` compares releasePath with `releasePath/../../hrc-runtime-current`, the
+  `0148_session_index_ignores_attach_activity`, `pending: []` (2026-12-21). `runningEqualsInstalled` compares releasePath with `releasePath/../../hrc-runtime-current`, the
   OWNER link, so after `just install` without `hrc-owner.sh stage` it still reads `true` (seen live on 2026-12-07,
   Gotchas; `crates/hrc-native/src/server/front/release.rs#Release.capture`). Install moves `~/.bun` current, stage moves the owner's, only `hrc
   server restart` moves "running": compare `basename "$(readlink ~/.bun/install/hrc-runtime-current)"` with
@@ -106,6 +106,12 @@ Windows node: `scripts/windows-release.sh`, `scripts/hrc-owner.ps1`, `docs/fleet
   Git archive and ships a tarball with no JS packages. `hrc-owner.ps1` stages it and repoints the
   `hrc-runtime-current` junction, and `hrc-keeper.exe`, started by a scheduled task, runs and relaunches the daemon
   from that junction. There is no signed fixed exe. The macOS install ships no keeper.
+  Since d6b2297e (T-16989) the Windows release also ships Microsoft's ConPTY, `bin/conpty.dll` and
+  `bin/OpenConsole.exe` (NuGet 1.25.261218001, cached on max3 under `var/cache/hrc-runtime/conpty/`), and readback
+  checks them. Read over ssh 2026-12-21 (`T-17040/06-install-release/drive-windows.txt`): alphawin's
+  `hrc-runtime-current\bin` held `conpty.dll` (117048 B), `OpenConsole.exe`, `hrc-keeper.exe`, `hrc-pty.exe` and
+  `rusthrc.exe`, manifest `release-20261221T031933Z-d6b2297e5872-nyAwk61O` at d6b2297e, and its seat supervisors log
+  `conpty provider bundled <release>\bin\conpty.dll` (feature 8).
 - Only the daemon migrates, at boot under the store lock (T-12840 §3, T-12854); the Bun `hrc-owner.sh activate`
   door and the Bun-to-rusthrc switch were deleted in T-13056. Scratch proof:
   `scripts/hrc-owner-schema-e2e.sh` (keep-manual; `~/praesidium/var/wrkq-artifacts/T-13056`).
@@ -176,6 +182,14 @@ cd ~/praesidium/hrc-runtime && bun scripts/install-dirty-guard.ts --source-root=
   agent-spaces' activation") and proves the aspd pid under `.frontDoor.label` (default `com.praesidium.raspd`)
   (source-only, 2026-11-23: `justfile`; deploys are operator-only here).
 
+- `just verify` is now the crate graph, the shared scope fixtures and the cargo leg when Rust inputs changed
+  (`just --show verify`, 2026-12-21; `just architecture-records` is gone, df153edb); post-push verify measures from
+  the last green commit (7a0c1dd5). The `.inputs` digest no longer covers `packages/hrc-core/package.json` (source-only).
+- A test fixture can leave a supervisor running from the owner link rather than the fixed exe: on 2026-12-21 one
+  `hrc-runtime-current/bin/hrc-pty serve --socket /tmp/amp-7045-1/hrcpty.sock --runtime-id
+  runtime_admission_matrix_…`, started 2026-12-19, beside 47 on `bin/hrc-pty`. It is not a seat and holds no release
+  outside the owner link; don't count it as a supervisor that missed the fixed exe.
+
 ## Proven when
 
 `~/.bun` current, owner current, both manifests, the fixed exe's `--version` and `server status` name the same
@@ -189,9 +203,10 @@ supervisors run `bin/hrc-pty`; a native scratch
 reports `unmanaged` and leaves both trees unchanged; the dirty guard passes on a clean tree and names the files
 on a dirty one. Install → stage → restart is operator-only and is proven on the operator's run.
 
-Driven 2026-12-14 (T-16515 upkeep, live read-only + native scratch): CLI, owner link, fixed exe and daemon all
-release-20261214031518169-66792, 2c2a4223: `~/praesidium/var/wrkq-artifacts/T-16515/{06-install-release,live}` (trees
-identical before and after the scratch, 1 and 5 releases; both fixed exes signed; 55 supervisors on the owner's
-`bin/hrc-pty`; dirty guard rc 0 on a clean tree; `schema-state` `current`; the same five aspContracts at
-`0.1.1-dev.20261211161905`; `fleet-status`). Not driven: install, stage, restart, backup offload and every `deploy-*` (needs operator);
+Driven 2026-12-21 (T-17040 upkeep, live read-only + native scratch): CLI, owner link, fixed exe and daemon all
+release-20261221053734330-57381, d6b2297e (= HEAD = origin/main): `~/praesidium/var/wrkq-artifacts/T-17040/{06-install-release,live}`
+(trees identical before and after both scratches, 1 and 8 releases, the 3 outside the newest 5 each held by live
+`hrc-pty attach` clients; both fixed exes signed; 47 supervisors on the owner's `bin/hrc-pty`; dirty guard rc 0 on a
+clean tree; `schema-state` `current`, schema 0148; the five aspContracts at `0.1.1-dev.20261220044051`; alphawin's
+ConPTY bundle over ssh). Not driven: install, stage, restart, backup offload and every `deploy-*` (needs operator);
 the dirty guard's refusal (no dirty source today); delta's systemd owner and alphawin's keeper (other nodes).

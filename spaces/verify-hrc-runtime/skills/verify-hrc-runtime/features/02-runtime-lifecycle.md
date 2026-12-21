@@ -150,7 +150,17 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
 - New birth refusals (source-only, 2026-11-16): `cwd_missing` (`crates/hrc-native/src/server/broker/compile.rs#require_cwd`), aspd errors as 422
   `aspd_refused` / `aspd_compile_rejected` (7c58dede). Live task births get `SCRATCH=var/scratch/<project>/<task>`;
   an hv scratch birth gets none (its root is not named `hrc`, `crates/hrc-native/src/server/broker/dispatch_env.rs#scratch_dir`).
-- Not driven here: `start --force-restart|--new-session|--no-viewer|--app-server-viewer|--on-conflict`,
+- `~/.bun/bin/hrc start <scope> --force-restart -p …` (58b5977b, T-16730): ends the live runtime, even mid-turn, and
+  births a fresh one on the same host session and generation that resumes the conversation. The old runtime's
+  `runtime.terminated` reads `{reason: "replaced by a forced restart", source: "force-restart", droppedContinuation:
+  false}`; the busy check is only in the terminate door. A plain `start` (or `--no-viewer`) on a live seat exits 0
+  and returns the same `runtimeId` ("a live runtime keeps its own presentation"). Driven 2026-12-21 on a scratch:
+  generation 2 `rt-cee94744` replaced by `rt-338e9b7d`, which answered `FR`
+  (`T-17040/02-runtime-lifecycle/drive.txt`).
+- Every birth records the selection ASP launched, and stored intents (`sessions.last_applied_intent_json`) no longer
+  carry `initialPrompt` or `attachments` (764e419f): the scratch's three intents held only `placement`, `harness`,
+  `execution`, `provision` (and `summonDirectives` on the `+model` seat) (2026-12-21; no older-release control).
+- Not driven here: `start --new-session|--app-server-viewer|--on-conflict`,
   `~/.bun/bin/hrc run` (feature 8 covers attach), `~/.bun/bin/hrc restartme`, `session rotate`, `session drop-continuation`, `runtime
   interrupt`, and the native metadata writes `session meta set|clear`, `session retitle`.
 
@@ -252,10 +262,11 @@ whose transcript recalls `OK, SENT`; a seat gated on `busy` is refused `runtime_
 seat's `hrc restart` is refused `not_authorized`, rc 1. (Operator only: `restart` births generation+1 that answers
 `NONE`, and refuses a busy seat `runtime_busy`.)
 
-Driven 2026-12-14 (T-16515 upkeep) on a native scratch (release-20261214031518169-66792, 2c2a4223): generations 1–2 (`OK`, `SENT`, `TWO`, resume
-`OK, SENT, TWO`), terminate `runtime_busy` rc 1 at t+2, `--force` (stayed `terminated` for 16 s), the idempotent
-terminate, restart `not_authorized` (busy and idle), the one-start model, revival, the tool-policy refusals, screen
-reads without activity, handoff and seat-work verbs, a Codex seat; evidence
-`~/praesidium/var/wrkq-artifacts/T-16515/{02-runtime-lifecycle,evidence/t-16515}`. Not driven: the restart success, busy
-and `provision` legs and revival `recap` (operator or module only), payload stubs and the superseded-predecessor drop
+Driven 2026-12-21 (T-17040 upkeep) on a native scratch (release-20261221053734330-57381, d6b2297e): generations 1–2 (`OK`, `SENT`, resume
+`OK, SENT`), terminate `runtime_busy` rc 1 at t+2, `--force-restart` replacing a live runtime (`FR`), the same-runtime
+`--no-viewer` start, `--force` terminate (stayed `terminated` for 20 s), restart `not_authorized` (caller anonymous), the
+one-start model (`sonnet`, context reading `claude-sonnet-5-5`), `seat screen`, handoff and seat-work verbs and their
+refusals; evidence `~/praesidium/var/wrkq-artifacts/T-17040/{02-runtime-lifecycle,evidence/t-17040}`. Not driven: the
+restart success, busy and `provision` legs and revival `recap` (operator or module only), the retired-scope rotate
+refusal (09b63946; a single-node scratch has no retirement, source-only), payload stubs and the superseded-predecessor drop
 (last driven 2026-11-30, T-14885), the Codex continuation rules 72a1b3a1 and db0574af beyond a plain resume.

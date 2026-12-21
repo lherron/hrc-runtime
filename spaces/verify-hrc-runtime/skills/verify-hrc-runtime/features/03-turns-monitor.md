@@ -62,6 +62,22 @@ is native (`crates/hrc-cli/src/monitor/search.rs`, with the SQLite FTS5 index in
   scopeRef, generation, seqFrom, seqTo, terminalStatus, userText, finalText, snippet, score, …}], index}`
   (2026-11-16). Listed under `hrc monitor --help`, no longer in the agent-view top-level help.
   It needs neither Bun on PATH nor the retained CLI package (T-13053, T-13058).
+  Hits carry `laneRef` (2026-12-21); a kept turn whose events were pruned also carries `eventsGone` and `nodeId`, and
+  the human output says "[transcript in the lake]" (source-only: `transcript_index.rs`, `monitor/search.rs`; a fresh
+  scratch has no pruned turn). A recovered prompt (feature 7) folds into its turn's `userText` in the index
+  (`TWO\n\nprobe recovered prompt`, 2026-12-21) but `monitor transcript` does not show it.
+- Fenced steer (T-16601, HTTP only: `hrc turn` sends no fences): `POST /v1/submissions/steer` with
+  `fences: {expectedHostSessionId, expectedGeneration}` plus an `idempotencyKey`. On the scratch (2026-12-21,
+  `T-17040/03-turns-monitor/drive-fenced-steer.txt`, rerun with its `fsteer.sh`): a fence missing either field, one
+  with `followLatest`, `freshContext` beside fences, and no key are each 400 `malformed_request` with
+  `deliveryEvidence: not_written`; a wrong generation is 409 `stale_context` "generation fence is stale" with
+  `{expectedGeneration, activeGeneration, deliveryEvidence: not_written, keyLookup: miss}`; a good fence is 202
+  `admitted` and its repeat returns the same `submissionId`/`runId` with `replayed: true` and one `turn.completed`.
+  Rows whose seat is active and homed here carry `capabilities: {fencedSteer: true}` (`GET /v1/sessions/get`,
+  session index); a scratch seat's home is `unbound`, so it has none, while live `clod@…:T-17040` had it. A steer for a
+  seat homed elsewhere runs on its home node (`POST /v1/federation/steer`, peer capability `fencedSteer`; source-only).
+  An unresolved delivery reports `steer_delivery_indeterminate`, and a broker milestone `delivery_unconfirmed` with a
+  `reason` reaches the seat's timeline (76f4a8fe; source-only, needs the fault-shim rig).
 - `~/.bun/bin/hrc monitor session-report --runtime <id> [--json]`: `{target, runtimeId, scopeLabel, finalSummary,
   finalSummaryRecovery}`; on a ready runtime `finalSummary: null`, `state: terminal_fenced`, "runtime is ready;
   report-only summary recovery skipped" (2026-11-02, T-12291).
@@ -179,8 +195,9 @@ the turns; `search` finds the prompt; `wait --until idle` exits 10;
 `turn --attach` with nothing in flight exits 6; an invalid condition exits 2; `--until-all turn-finished` on a set
 exits 2 and `$T $T --until-all idle` on a resumed scope exits 10 with only the live runtime armed.
 
-Driven 2026-12-14 (T-16515 upkeep) on a native scratch (release-20261214031518169-66792, 2c2a4223), scratch `t-16515`: warm turns `TWO` and `THREE`, a
-cold-scope turn `COLD` (two `render_frame` lines), a `turn-finished` wait armed before its turn (exit 0, `after-arm`),
-the set wait beside a dead generation, the prefix wait, the wait refusals, search, `turnTiming` with the steer control:
-`~/praesidium/var/wrkq-artifacts/T-16515/{03-turns-monitor,evidence/t-16515}`. Not driven this pass: the failed-turn and
-start-refused transcripts (last read live 2026-11-30, T-14885).
+Driven 2026-12-21 (T-17040 upkeep) on a native scratch (release-20261221053734330-57381, d6b2297e), scratch `t-17040`: the warm turn
+`TWO` (`effectiveDoor: steer`), the wait refusals, the set wait (exit 10 `already_true`), search (`laneRef`), the fenced
+steer refusals, replay and one turn, session-report:
+`~/praesidium/var/wrkq-artifacts/T-17040/{03-turns-monitor,evidence/t-17040}`. Not driven this pass: the cold-scope
+turn and `turn-finished` armed before its turn (last 2026-12-14, T-16515), the failed-turn and start-refused
+transcripts (last read live 2026-11-30, T-14885), `delivery_unconfirmed` and a cross-node fenced steer.

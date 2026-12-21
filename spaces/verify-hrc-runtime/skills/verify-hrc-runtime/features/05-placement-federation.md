@@ -136,17 +136,32 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
   agrees.
 - `/v1/federation/health` is served only on the peer listener, not the unix socket (source-only, 2026-11-02:
   `crates/hrc-native/src/server/placement/federation/peer_listener.rs#route_request`). `var/logs/hrc-runtime/hrc-server.log` is the Bun log, frozen 2026-10-26T15:37Z.
+- A scope this node retired (`federation retire`) reads as retired here (2026-12-21,
+  `T-17040/05-placement-federation/drive-retired.txt`): `target locate mable@hrc-runtime:alphawin --json` has
+  `ledger.state retired` (home max3), authority `bound` to alphawin from the registry, notes `pin-honored` and
+  `scope-retired`, and a `retirement {retiredNodeId, reason, retiredAt}` block; `GET /v1/targets/by-session-ref` for
+  it is 404 `unknown_session` (ad3a5b9f, T-16419; was 500), while the live control scope answers 200. A start for a
+  retired scope names its new home ("is permanently retired on <node> and now lives on <home>. Summon it there.",
+  `gate.rs`, d38feaf2) and exact starts forward there; peers serve forwarded exact starts, roster-start stays
+  `peer_upgrade_required` (T-11933). The "now lives on" refusal has not been hit on live (0 lines in the current owner
+  log) and needs a second node to drive: source-only. Clear-context and auto-rotate refuse a retired scope (09b63946,
+  source-only).
+- Peer health now also advertises `exactStart`, `fencedSteer` and `seatImage`, and the peer listener serves 34 routes
+  (source count at d6b2297e, `peer_listener.rs`; new `POST /v1/federation/steer` and `/v1/federation/seat-image`).
+  Peer runtime rows carry `contextReading` (5a55d927, T-16967): `runtime list --all-nodes` on 2026-12-21 had it on 3 of
+  20 svc rows and 4 of 38 alphawin rows, while local rows (here and in `runtime list`) never carry it (0 of 3725; read
+  it with `runtime inspect`).
 
 ## Proven when
 
 `target locate` shows your task scope bound in the ledger to max3 with a live runtime observed, a remote scope
 bound to its home node with nothing observed here (its reads answering `x-hrc-home-node`), and
 `--fail-on-skew` exits 0 where doctor's `placement-skew` reports no disagreement; `target bindings`
-`scan.scanned` agrees with doctor's binding count when neither scan was cut (11358 = 11358 on 2026-12-14; births between the two reads can put them a few apart); doctor shows one `federation-peer:` row per peer; `runtime list
+`scan.scanned` agrees with doctor's binding count when neither scan was cut (11851 = 11851 on 2026-12-21; births between the two reads can put them a few apart); doctor shows one `federation-peer:` row per peer; `runtime list
 --all-nodes` shows every peer `answered` on a rerun (alphawin only while it is on); the scratch shows derived, single-node, no bindings, no TCP listener.
 
-Driven 2026-12-14 (T-16515 upkeep, live read-only + native scratch, both release-20261214031518169-66792, 2c2a4223):
-`~/praesidium/var/wrkq-artifacts/T-16515/05-placement-federation` (`--fail-on-skew` rc 0 on minisvc; three cut scans,
-then bindings 11358 = doctor's; 4 peers, all five nodes `answered`; session facets across five nodes; project markers;
+Driven 2026-12-21 (T-17040 upkeep, live read-only + native scratch, both release-20261221053734330-57381, d6b2297e):
+`~/praesidium/var/wrkq-artifacts/T-17040/05-placement-federation` (`--fail-on-skew` rc 0 on minisvc; bindings 11851 =
+doctor's, scans 6.0–6.5 s, uncut; 4 peers, all five nodes `answered`; the retired scope; `contextReading` per node;
 scratch single-node, no TCP listener). Not driven: `federation retire` and `rebuild-registry` writes
-(operator), the peer listener (32 routes by source count; needs a peer bearer token).
+(operator), the peer listener (34 routes by source count; needs a peer bearer token), a forwarded start or steer.

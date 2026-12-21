@@ -62,13 +62,24 @@ retention: `broker/ledger_prune.rs`, `broker/ledger_prune/retention.rs` and
   HTTP forms are 400 (T-16753).
 - `~/.bun/bin/hrc admin load-turns --file <jsonl> [--yes] [--json]` and `GET /v1/transcript-turns?scopeRef=…`: load and
   read turns kept past the window. Never `--yes` on live: a loaded turn can't be removed.
+- `~/.bun/bin/hrc admin recover-prompts --file <jsonl> [--yes] [--json]` (18ba46ae, T-16741; `POST
+  /v1/recovered-prompts`): adds user messages HRC never recorded, taken from the harness's session files, one JSON
+  record per line `{rowUuid, sessionId, kind: opened_turn|mid_turn, submittedAt, deliveredAt, text, imageCount,
+  sourceFile}`; starts no turn; previews unless `--yes`, and `--yes` writes permanent rows (never on live without the
+  owner's say). On the scratch (2026-12-21, `T-17040/07-maintenance/drive-recover-prompts.txt`): an unknown harness
+  session previews `runtime_not_found` ("no runtime on this node reported this session"), a bad `kind` `invalid`, the
+  seat's own continuation key (`sessions.continuation_json.key`) `recovered` with the `runtimeId`, `invocationId`,
+  `runId` and `anchorSeq` it would join, and nothing written (rc 0 each); `--yes` wrote one `turn.user_prompt` and a
+  second `--yes` answered `already_recovered`. The prompt then folds into its turn in `monitor search` (feature 3).
+- `hrc admin events drain` is deleted (4d951237, T-16819): `hrc admin events …` is `unknown command: events`, rc 2
+  (2026-12-21).
 - `~/.bun/bin/hrc runtime prune-window [--window D] [--max-minutes N] [--dry-run|--yes] [--json]` (5a27be45, T-12855): the
   mark-gated prune the nightly job runs (POST `/v1/runtimes/prune` `markGated: true`), which selects every
   unavailable runtime whatever its transport, hrcpty included. Since 66bcf5e0 it also admits terminal participant
   runtimes that cannot reattach (once skipped `external_lifecycle_owner`), releases held evidence whose frozen
   `release.json` is gone, and runs an orphan pass over rows with no runtime row; `--json` gains
   `deletedExternalTerminal`, `deletedAfterEvidenceSettled`, `orphanRuntimesDeleted`, `orphanRuntimesRemaining` and
-  the `wouldDelete*` / `orphanRowsWouldDelete` dry-run twins (the human output omits them; scratch, 2026-11-30). It needs a window (`--window` or the daemon's
+  the `wouldDelete*` / `orphanRowsWouldDelete` dry-run twins (the human output omits them; scratch, 2026-11-30). Since 6f673aaf (T-16753) it also reports `turnsKept`, the turns under 64K characters it kept as transcript rows before deleting their events (`0` on the scratch dry-runs, 2026-12-21). It needs a window (`--window` or the daemon's
   `HRC_RUNTIME_PRUNE_WINDOW`) and the lake's `<state>/prune-mark.json`: on the scratch it answered
   `stopReason: no_window` (`detail.env`), and with `--window 1s` `no_mark` (`detail.path`), rc 0, nothing deleted
   (2026-11-16, `T-13633/09-new-verbs/drive.txt`). A concurrent second call is 409 `prune_in_progress` (source-only). Dead ready/busy hrcpty seats are staled
@@ -103,7 +114,13 @@ retention: `broker/ledger_prune.rs`, `broker/ledger_prune/retention.rs` and
   backlog is gone. Only 7 rotated files are kept (oldest 2026-11-28 on 2026-11-30), so a pass sees one to
   three nights (one on 2026-12-07; one on 2026-12-14, when the files reached back about a day and a half: 12-13
   `complete`, prune `deleted` 130, `maxWriteHoldMs` 662, retention 20000 pages, hold 481 ms;
-  `07-maintenance/drive-live-retention.txt`). The daemon's session sweep logs
+  `07-maintenance/drive-live-retention.txt`). On 2026-12-21 the 08:40Z read held no night: the oldest of the 7 files
+began 2026-12-20T18:15Z (the current file grew 57 MB in 3.3 h), so the 12-20 reports were gone within a day (product
+gap T-17063). If the rotated files no longer reach back to the last 10:00Z, read the next night live after 10:01Z.
+That night (`T-17040/07-maintenance/drive-nightly.txt`) wrote `prune.report` `complete`, `eligible` = `deleted`
+157, `turnsKept` 814 (6f673aaf: turns kept as transcript rows before their events go), hold 916 ms, `window 14d`,
+and `retention.report` `complete`, 20000 pages, hold 108 ms, `imagesRemoved` 0 (T-16986: seat images older than
+7 days are aged out). The daemon's session sweep logs
   `session.retention_sweep_complete` (off with `HRC_SESSION_RETENTION_SWEEP_ENABLED=0`; since 2c2a4223 an annotation delete no longer
   postpones its idle archive, feature 4).
 - The node-local Praesidium `seat-retirement` module decides eligibility,
@@ -187,7 +204,9 @@ names the scratch runtime with `state: open`, `broker-verify candidates` lists e
 `retention.report` and `prune.report` per night the rotated files still hold, and the open product gap (status vacuous T-12306) still reproduces or is gone with a commit to cite.
 T-12303 covers hrcpty maintenance on a native scratch (artifact directory `T-12303`).
 
-Driven 2026-12-14 (T-16515 upkeep) on a native scratch (release-20261214031518169-66792, 2c2a4223) and live read-only (both `admin runs` dry-runs 0 on
-each; live `runtime sweep --dry-run` matched 8, skipped 8; 3 diagnostics trips; the silent-run sparing; `participants release` refusals; `prune-window` at `no_window`/`no_mark`; worktrees audit 70 matched, 61
-would prune; the 12-13 night; T-12306 still reproduces):
-evidence `~/praesidium/var/wrkq-artifacts/T-16515/{07-maintenance,evidence/t-16515}`.
+Driven 2026-12-21 (T-17040 upkeep) on a native scratch (release-20261221053734330-57381, d6b2297e) and live read-only (both `admin runs` dry-runs 0 on
+each; live `runtime sweep --dry-run` matched 25, skipped 25; 0 diagnostics trips; `prune --dispose-retained-evidence`
+409 and the bare `prune --yes` usage error; `prune-window` at `no_window`/`no_mark` with `turnsKept`; worktrees audit
+11 matched, 3 would prune; `recover-prompts` previews and one scratch `--yes`; `admin events` gone; the 12-21 night,
+read live; T-12306 still reproduces):
+evidence `~/praesidium/var/wrkq-artifacts/T-17040/{07-maintenance,evidence/t-17040}`.

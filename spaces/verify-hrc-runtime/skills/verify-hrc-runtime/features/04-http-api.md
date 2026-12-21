@@ -3,7 +3,8 @@
 The daemon's HTTP surface on its unix socket, served by `rusthrc server serve`. Every native `hrc` verb rides it
 (serve.log `client: rusthrc/0.1.0`), alongside the harness broker
 (`harness-broker/0.1.0`); ACP and the viewer are its other clients; the hosted kernel enters the dispatcher
-in-process. 108 method+path routes at 2c2a4223 (source count, unchanged since ccfebf45 on 2026-12-07: 103 at 66bcf5e0 plus POST
+in-process. 112 method+path routes at d6b2297e (source count, 2026-12-21: the 108 at 2c2a4223 plus GET and POST
+`/v1/transcript-turns`, POST `/v1/recovered-prompts` and POST `/v1/sessions/images`, none removed; the 108 were 103 at 66bcf5e0 plus POST
 `/v1/participants/release`, GET and POST `/v1/sessions/revival`, POST `/v1/sessions/member-continuities/read` and
 `/v1/sessions/annotation-presence/read`; the 103 were 98 at 439a7d34 plus POST `/v1/runtimes/read`,
 `/v1/sessions/read` (65d0d507) and the module doors `/v1/runtimes/retire`, `/v1/seats/restart`,
@@ -34,6 +35,18 @@ observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`d
   is required: name yourself. `waitFor` with `wait: true`, or any other value, is 400; on enqueue it is 422
   `unknown_field`. Failure paths: T-15450's artifacts.
 - `GET /v1/health` → `{"ok":true}`.
+- New since 2026-12-14, driven on the scratch 2026-12-21 (`T-17040/04-http-api/drive-new-routes.txt`):
+  - `POST /v1/sessions/images` `{sessionRef, data}` (T-16986, `seat.image.put`): padded base64 of a PNG, JPEG, GIF or
+    WebP up to 20 MiB, written under `<run>/images/<uuid>.<ext>` → 200 `{path, node, mediaType, bytes}` and one
+    `seat.image.stored` log line; a non-image is 415 `image_type_unsupported`, no `data` is 400. Over 20 MiB is 413, a
+    seat homed on a peer is forwarded (peer capability `seatImage`), an unknown home is 503 `session_home_unknown`
+    (source-only). Nightly retention ages images older than 7 days (feature 7).
+  - `GET /v1/transcript-turns?scopeRef=…[&limit=1..200&cursor=…]` (T-16753): `{nodeId, turns, nextCursor}`, only
+    kept turns whose events are gone (empty on a fresh scratch and, on live, for a 7-day-old task); missing `scopeRef`,
+    an unknown key, `limit` 0 or 201 and a foreign cursor are each 400. `POST /v1/transcript-turns` (what `hrc admin
+    load-turns` posts) and `POST /v1/recovered-prompts` (`hrc admin recover-prompts`, feature 7) preview unless
+    `yes: true`; `yes: "y"` and an empty `records` are 400. The socket's 0600 mode is the only authentication: the
+    recovered-prompts door checks no caller (`hosting.rs` comment).
 - `GET /v1/events/head` → `{hrcSeq, brokerCommit}` (`{"hrcSeq":124,"brokerCommit":106}`, 2026-11-02, T-12291).
 - `GET /v1/events/tail?limit=N[&beforeHrcSeq=S&ledgerIncarnationId=I][&<filters>]`: newest page in
   ascending `hrcSeq`, with `ledgerIncarnationId`, `headHrcSeq` (the global head, not the page's) and
@@ -160,6 +173,12 @@ curl -s -w ' http=%{http_code}' --unix-socket $S 'http://hrc/v1/events/page?limi
 curl -s -w ' http=%{http_code}' --unix-socket $S 'http://hrc/v1/events/page?afterSeq=0&limit=5&ledgerIncarnationId=bogus'   # 409
 for p in /v1/registrations/gc /v1/bridges /v1/launches /v1/messages/wait /v1/in-flight-input /v1/runtimes/capture/release; do curl -s -o /dev/null -w "$p %{http_code}\n" --unix-socket $S http://hrc$p; done   # 404
 grep -o 'route.not_served[^}]*}' /tmp/hv/<task>/serve.log; grep -o '"event":"server.listening"[^}]*}' /tmp/hv/<task>/serve.log
+SR=agent:tabularasa:project:hrc-runtime:task:hvprobe/lane:main; PNG=<base64 of any small PNG>
+curl -s -w ' http=%{http_code}' --unix-socket $S -X POST -H 'content-type: application/json' -d "{\"sessionRef\":\"$SR\",\"data\":\"$PNG\"}" http://hrc/v1/sessions/images   # 200 {path,node,mediaType,bytes}
+curl -s -w ' http=%{http_code}' --unix-socket $S -X POST -H 'content-type: application/json' -d "{\"sessionRef\":\"$SR\",\"data\":\"$(printf hi | base64)\"}" http://hrc/v1/sessions/images   # 415
+curl -s -w ' http=%{http_code}' --unix-socket $S 'http://hrc/v1/transcript-turns?scopeRef=agent:tabularasa:project:hrc-runtime:task:hvprobe'   # {nodeId, turns: [], nextCursor: null}
+curl -s -w ' http=%{http_code}' --unix-socket $S 'http://hrc/v1/transcript-turns?scopeRef=x&bogus=1'   # 400 unknown field
+curl -s -w ' http=%{http_code}' --unix-socket $S -X POST -H 'content-type: application/json' -d '{"records":[]}' http://hrc/v1/recovered-prompts   # 400
 L=~/praesidium/var/run/hrc/hrc.sock    # live, read-only: remote-homed scope vs local control
 curl -s -D- -o /dev/null --unix-socket $L 'http://hrc/v1/events/tail?limit=1&scopeRef=agent:mable:project:hrc-runtime:task:minisvc' | grep -iE '^HTTP|x-hrc-home-node'
 curl -s -D- -o /dev/null --unix-socket $L 'http://hrc/v1/events/tail?limit=1&scopeRef=agent:clod:project:hrc-runtime:task:<task>' | grep -iE '^HTTP|x-hrc-home-node'
@@ -211,8 +230,12 @@ each; serve.log shows `owner rusthrc`; on live a remote-homed scope's tail carri
 control does not; the batch reads answer their 400s and `omitState`/`nextCursor` shapes; the module doors refuse an
 anonymous caller 403; a broker-events follow ends `daemon_stopping` at scratch down.
 
-Driven 2026-12-14 (T-16515 upkeep) on a native scratch (release-20261214031518169-66792, 2c2a4223), scratch `t-16515` (114 events at the read; pages
-112-114, 109-111 down to [1,2,3] `truncated: false`; seven `turn.completed`, one per completed run; `latestGeneration`;
-steer admission, the new reads and refusals, module-door 403s, slow/cancel log lines, `daemon_stopping` at down) and
-live read-only for the routed tail and session list (`x-hrc-home-node: svc`; the tail's local control has none):
-`~/praesidium/var/wrkq-artifacts/T-16515/{04-http-api,05-placement-federation,evidence/t-16515}`.
+Driven 2026-12-21 (T-17040 upkeep) on a native scratch (release-20261221053734330-57381, d6b2297e), scratch `t-17040` (141 events at the read; pages
+139-141, 136-138 down to [1,2,3] `truncated: false`; eight `turn.completed`, one per completed run; `latestGeneration`;
+the tail and page refusals; six retired routes and a control 404; the four new routes) and live read-only for the routed
+tail (`x-hrc-home-node: svc`; the local control has none) and a transcript-turns page:
+`~/praesidium/var/wrkq-artifacts/T-17040/{04-http-api,evidence/t-17040}`; a second scratch `t-17040b` drove the batch
+reads (`{}` 400, `omitState` drops the state, an unknown id absent, `sessions/read` named ids all returned with
+`not_found` for a missing one), the four module doors 403 with four `server.lifecycle.refused` lines, and the follows at
+`down` (`daemon_stopping` on broker-events; lifecycle ends on its last row): `04-http-api/drive-extra.txt`,
+`evidence/t-17040b`.
