@@ -307,6 +307,12 @@ pub fn canonical_root(
         .filter(|r| !r.is_empty())
     {
         let root = resolve(&self::cwd(), &expand_home(raw));
+        if !root.exists() {
+            return Err(format!(
+                "{project} has no checkout on this node: its registered root {} does not exist here. Start the seat on a node that has the checkout, or give it a home there with [placement] in the agent profile",
+                root.display()
+            ));
+        }
         if !is_canonical_checkout(&root) {
             let kind = if is_linked_checkout(&root) {
                 "is a linked worktree"

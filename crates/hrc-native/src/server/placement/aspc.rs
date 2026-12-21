@@ -286,6 +286,26 @@ fn scope_identity(scope: &str) -> Result<Value, ApiError> {
     Ok(identity)
 }
 
+/// A scope homed on another node is placed there. This node can still place it
+/// when it holds the checkout (exact starts then forward home); when it cannot,
+/// the refusal names the seat's home, not this node's missing paths.
+async fn foreign_placement(server: &super::Server, scope: &str, error: ApiError) -> ApiError {
+    let home = super::federation::session_home::home(server, scope).await;
+    match (home["state"].as_str(), home["nodeId"].as_str()) {
+        (Some("foreign"), Some(node)) => ApiError::domain(
+            StatusCode::CONFLICT,
+            "foreign_seat",
+            format!(
+                "{scope} lives on {node}; this node ({}) cannot place it: {}",
+                server.federation.node_id(),
+                error.message
+            ),
+            Some(json!({"home":node,"scopeRef":scope,"cause":error.code})),
+        ),
+        _ => error,
+    }
+}
+
 pub async fn resolve_intent(server: &super::Server, input: Value) -> Result<Value, ApiError> {
     object(&input)?;
     let mode = run_mode(&input)?.to_owned();
@@ -342,7 +362,11 @@ pub async fn resolve_intent(server: &super::Server, input: Value) -> Result<Valu
                 ));
             }
         }
-        let placement = resolve_placement(server, json!({"scopeRef":scope,"runMode":mode})).await?;
+        let placement =
+            match resolve_placement(server, json!({"scopeRef":scope,"runMode":mode})).await {
+                Ok(placement) => placement,
+                Err(error) => return Err(foreign_placement(server, scope, error).await),
+            };
         body["agentId"] = placement["agentId"].clone();
         body["agentRoot"] = placement["agentRoot"].clone();
         if placement.get("projectId").is_some() {
