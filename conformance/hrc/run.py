@@ -66,7 +66,7 @@ def main():
     if args.cardo is None and args.suite != 'wire':
         # cardo's workspace gets its own target dir per pinned rev: sharing HRC's
         # crates/target built the cardo CLI against stale cardo artifacts after a
-        # pin move (a8d7b7e -> c363992: cardo-runtime saw an older cardo-core).
+        # pin move (9cfb419 -> 9c7755e: cardo-runtime saw an older cardo-core).
         target = ROOT / f'crates/target/cardo-conformance/{rev}-build'
         subprocess.run(['cargo', 'build', '--manifest-path', str(checkout / 'Cargo.toml'),
                         '--locked', '-p', 'cardo-cli', '--bin', 'cardo', '--target-dir', str(target)], check=True, env=git_environment())

@@ -4,7 +4,7 @@ scratch daemon (kernel_fold.substrate: scratch HRC_STATE_DIR/HRC_RUNTIME_DIR,
 fake aspd, private wrkqd). Never the live daemon or the live kernel socket.
 
 Failure modes: a kernel connection costs the daemon more than one fd (cardo
-wire dups, fixed in cardo 2d62819, T-12170); a closed connection keeps an fd
+wire dups, fixed in cardo 54b3a9e, T-12170); a closed connection keeps an fd
 until another client connects.
 
 Phases, each measured with lsof on the scratch daemon pid:
