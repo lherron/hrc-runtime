@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 
 /// Labels for metrics and the capability test only. The `match` in
 /// `route_request` decides what a peer is served.
-pub const ROUTE_KEYS: [&str; 38] = [
+pub const ROUTE_KEYS: [&str; 39] = [
     "GET /v1/federation/health",
     "POST /v1/runtimes/read",
     "GET /v1/sessions/work",
@@ -43,6 +43,7 @@ pub const ROUTE_KEYS: [&str; 38] = [
     "GET /v1/events/page",
     "GET /v1/events/bounded-stream",
     "GET /v1/runs",
+    "GET /v1/transcript-turns",
     "POST /v1/federation/locate",
     "POST /v1/federation/observed-runtimes",
     "POST /v1/federation/roster-start",
@@ -423,6 +424,11 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
             }
             Ok(local(server, method, uri, &headers, Body::empty()).await)
         }
+        // One seat's turns kept past the event window (T-16753). The local
+        // handler requires scopeRef; the load is POST and stays local.
+        ("GET", "/v1/transcript-turns") => {
+            Ok(local(server, method, uri, &headers, Body::empty()).await)
+        }
         ("POST", "/v1/federation/locate") => {
             let body = record(&body)?;
             let scope = required(&body, "scopeRef")?;
@@ -683,7 +689,7 @@ mod tests {
 
     #[test]
     fn allowlist_names_the_session_writes_once() {
-        assert_eq!(ROUTE_KEYS.len(), 38);
+        assert_eq!(ROUTE_KEYS.len(), 39);
         assert_eq!(
             ROUTE_KEYS.iter().collect::<HashSet<_>>().len(),
             ROUTE_KEYS.len()

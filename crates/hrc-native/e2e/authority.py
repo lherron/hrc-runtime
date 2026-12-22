@@ -10,6 +10,7 @@ import re
 import secrets
 import sqlite3
 from http.client import HTTPConnection
+from urllib.parse import urlencode
 
 from lifecycle_fixture import ROOT, LifecycleFixture
 from foundation import UnixHTTP
@@ -176,6 +177,17 @@ def peers(f):
         for auth in (None, secrets.token_hex(24)):
             assert call(port, path, auth=auth)[0] == 401, path
     assert call(peer, 'federation/health')[0] == 200
+
+    # A peer reads one named seat's kept turns, exactly as this node answers.
+    seats = {row['scope_ref'] for row in f.s.rows('SELECT scope_ref FROM transcript_turns') if row['scope_ref']}
+    kept = {}
+    for seat in seats:
+        path = 'transcript-turns?' + urlencode(dict(scopeRef=seat))
+        kept[seat] = f.s.http('GET', '/v1/' + path)
+        assert call(peer, path) == kept[seat], seat
+        assert call(peer, path, auth=None)[0] == 401
+    assert any(reply['turns'] for _, reply in kept.values()), kept
+    assert call(peer, 'transcript-turns')[0] == 400
 
     # Every route of the main socket that peers are not served. A new arm in
     # the peer listener's `match` fails here until ROUTE_KEYS names it too.

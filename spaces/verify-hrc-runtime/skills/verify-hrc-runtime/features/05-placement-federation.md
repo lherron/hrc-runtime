@@ -147,7 +147,7 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
   log) and needs a second node to drive: source-only. Clear-context and auto-rotate refuse a retired scope (09b63946,
   source-only).
 - Peer health now also advertises `exactStart`, `fencedSteer`, `seatImage` and `seatForward`, and the peer listener
-  serves 38 routes (source count, T-17111; `POST /v1/federation/steer`, `/v1/federation/seat-image`, and since T-17111
+  serves 39 routes (source count, 2026-12-22, with `GET /v1/transcript-turns` for one named seat's kept turns; `POST /v1/federation/steer`, `/v1/federation/seat-image`, and since T-17111
   `POST /v1/federation/seat-summon`, `POST /v1/federation/seat-door`, `GET /v1/sessions/revival`,
   `GET /v1/sessions/by-host/:hostSessionId`).
 - Since T-17111 a seat starts and restarts on its home from any node. The kernel's `seat.summon` (plain, `fresh`,
