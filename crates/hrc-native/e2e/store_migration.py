@@ -174,7 +174,9 @@ def main():
         stop(a2)
         a2_log.close()
         reboot = lines((args.artifacts / 'a2-serve.log').read_text())
-        assert not any(l.get('event', '').startswith('store.') for l in reboot), reboot
+        # Only migration events: a loaded host also logs store.write_slow here.
+        migration = {'store.migrating', 'store.created', 'store.migrated', 'store.migration_failed'}
+        assert not any(l.get('event') in migration for l in reboot), reboot
         assert ids(db) == store_ids and migrated_rows(db) == 0
         results.append({'case': 'lock_released_and_current_reboot', 'pass': True})
     finally:
