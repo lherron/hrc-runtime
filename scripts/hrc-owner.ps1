@@ -65,6 +65,29 @@ function Remove-OldReleases {
     }
 }
 
+# Peers reach HRC on TCP 18490 over the tailnet. Without this rule, a boot that
+# opens the port while Tailscale still reads as a Public network makes Windows
+# prompt, and the answer can leave Block rules on the release path. Block beats
+# Allow, so those prompt-made rules go too. No other firewall rule is touched.
+function Set-PeerRule {
+    try {
+        if (!(Get-NetFirewallRule -Name 'praesidium-hrc-peer' -ErrorAction SilentlyContinue)) {
+            New-NetFirewallRule -Name 'praesidium-hrc-peer' -DisplayName 'Praesidium HRC peer port (Tailscale)' `
+                -Description 'Inbound TCP 18490 from the tailnet. Kept by the hrc-runtime alphawin deploy.' `
+                -Direction Inbound -Action Allow -Profile Any -Protocol TCP -LocalPort 18490 `
+                -InterfaceAlias 'Tailscale' | Out-Null
+            Write-Host 'Added firewall rule praesidium-hrc-peer'
+        }
+        foreach ($filter in Get-NetFirewallApplicationFilter -All) {
+            if ($filter.Program -notlike "$releases\*\bin\rusthrc.exe" -and $filter.Program -ne $exe) { continue }
+            $rule = Get-NetFirewallRule -Name $filter.InstanceID
+            if ($rule.DisplayName -ne 'rusthrc.exe' -or $rule.Direction -ne 'Inbound') { continue }
+            $rule | Remove-NetFirewallRule
+            Write-Host "Removed prompt-made firewall rule: $($rule.Action) $($rule.Profile) $($filter.Program)"
+        }
+    } catch { Write-Warning "Peer firewall rule not maintained; other nodes may not reach this HRC: $_" }
+}
+
 function Install-Release {
     if ($Commit -cnotmatch '^[a-f0-9]{40}$' -or (Get-FileHash $Archive).Hash -ne $Digest) {
         throw 'Missing commit or archive checksum mismatch'
@@ -153,6 +176,7 @@ switch ($Action) {
         New-Item -ItemType Directory -Force $releases | Out-Null
         $lock = [IO.File]::Open("$owner\stage.lock",'OpenOrCreate','Write','None')
         try { Install-Release } finally { $lock.Dispose() }
+        if ($Namespace -eq "$env:USERPROFILE\praesidium") { Set-PeerRule }
     }
     register {
         if (!(Test-Path $config -PathType Leaf)) { throw "Configure $config before registration" }

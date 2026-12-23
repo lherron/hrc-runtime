@@ -154,7 +154,12 @@ next sign-in or reboot, because keepers inherit the desktop's environment.
 * The wrkq client has no Windows self-update. mable@wrkq runs
   `just install-windows-client` in wrkq after each release that changes
   the RPC schema. HRC runs that client from Path.
-* Tailscale's inbound rule already admits the peer port, 18490.
+* `stage` keeps one inbound firewall rule, `praesidium-hrc-peer`: TCP 18490 on
+  the Tailscale interface. Tailscale's own rule covers Private networks only,
+  and its adapter can read as Public for a moment at boot. `stage` also removes
+  the rules that Windows' "allow access" prompt makes for a release's
+  `rusthrc.exe`, because a Block among them cuts this node off from its peers.
+  If it can't, it warns and the deploy continues.
 * With the interactive user signed
   in, run the following from the profile in pwsh.
 
