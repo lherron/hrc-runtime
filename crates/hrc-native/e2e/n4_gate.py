@@ -7,7 +7,7 @@ POST /v1/targets/ensure (the ensure-target door), so each reaches the gate's
 whole precedence: retirement fence, local ledger authority, registry-first
 binding, then declared policy from this suite's own agent profiles (PROFILES,
 served by a private raspd, never the live agents or the live aspd), node=
-directives, birth designations and capability observation.
+directives, birth designations, capability observation and address suffixes.
 
 The scratch HOME holds no harness login, so every case whose authority
 resolves here (ledger-local, registry-local, designated-here, undeclared,
@@ -46,6 +46,7 @@ PROFILES = {
 # Cases whose scope is not hunter:<case>; all but animan's carry a '<phase>-' task prefix.
 CASE_SCOPES = {'local-default': ('hunter', 'fresh'), 'repeat-local-default': ('hunter', 'fresh'),
                'task-default': ('animan', 'primary'), 'roster-home': ('animan', 'minisvc-nova'), 'directive-conflict': ('animan', 'primary'),
+               'suffix-peer': ('hunter', 's1'),
                'participant-only': ('arris', 'p1'), 'configured-default': ('tabularasa', 'c1'),
                **{f'directive-{k}': ('tabularasa', f'd{i}') for i, k in enumerate(('here', 'peer', 'unknown', 'local', 'bad'), 1)}}
 
@@ -72,6 +73,7 @@ EXPECT = {
     'configured-default': (409, 'stale_context', 'routed-elsewhere', 'max3'),  # tabularasa provisioning.node
     'directive-here': (409, 'stale_context', HERE, 'n4a'),
     'directive-peer': (409, 'stale_context', 'routed-elsewhere', 'n4b'),
+    'suffix-peer': (409, 'stale_context', 'routed-elsewhere', 'n4b'),  # a mail address's +node=n4b, resolved then ensured
     'directive-unknown': (422, 'unknown_node', 'unknown-node', None),
     'directive-local': (422, 'invalid_provision_value', 'invalid-provision-value', None),
     'directive-bad': (422, 'invalid_provision_value', 'invalid-provision-value', None),
@@ -213,6 +215,31 @@ def main():
                 'sessionRef': ref + '/lane:main', 'runtimeIntent': intent or {}})
             observations[f'{phase}:{name}'] = {'status': status, 'body': value}
 
+        def suffixes(phase, t):
+            """The `+key=value` block of a mail address, as the declaration door takes it.
+            Failures: ignored (the birth follows the sender), a bad block skipped,
+            or a seat with a home silently served there."""
+            def resolve(ref, block, **extra):
+                return s.http('POST', '/v1/declarations/resolve', {'scopeRef': ref, 'materializationIntent': block, **extra})
+            for block in ('+node=n4b', 'node=n4b', ' +model=opus+node=n4b '):
+                status, value = resolve(scope('hunter', t('s1')), block)
+                assert status == 200 and value['intent']['provision']['node'] == 'n4b', (block, status, value)
+                assert ('model=' in block) == (value['intent'].get('summonDirectives') == {'model': 'opus'}), (block, value)
+            ensure(phase, 'suffix-peer', scope('hunter', t('s1')), value['intent'])
+            for block in ('+nod=n4b', '+opus', '+node=', '+', '+yolo=true', '+node=n4a+node=n4b', '+remote=yes'):
+                status, value = resolve(scope('hunter', t('s2')), block)
+                error = value['error']
+                assert (status, error['code'], error['detail']['reason'], error['detail']['field']) == (
+                    422, 'invalid_provision_value', 'invalid-provision-value', 'materializationIntent'), (block, value)
+            for task, home, other in (('registry-foreign', 'n4b', 'n4a'), ('registry-local', 'n4a', 'n4b'), ('ledger-local', 'n4a', 'n4b')):
+                status, value = resolve(scope('hunter', task), f'+node={other}')
+                error = value['error']
+                assert (status, error['code'], error['detail']['homeNodeId']) == (409, 'placement_directive_conflict', home), (task, value)
+                status, value = resolve(scope('hunter', task), f'+node={home}')
+                assert status == 200, (task, value)
+            status, value = resolve(scope('hunter', t('s3')), '+node=n4b', provision={'node': 'n4a'})
+            assert status == 400 and value['error']['detail']['field'] == 'materializationIntent', value
+
         def rows(phase):
             registry = []
             with sqlite3.connect(f'file:{registry_path}?mode=ro', uri=True) as db:
@@ -250,6 +277,7 @@ def main():
             # animan's [placement.homes] primary = max3; the directive disagrees.
             ensure(phase, 'directive-conflict', scope('animan', 'primary'), {'provision': {'node': 'n4a'}})
             ensure(phase, 'repeat-local-default', scope('hunter', t('fresh')))
+            suffixes(phase, t)
             rows(phase)
             s.down(proc)
         check(observations, args.artifacts, now)

@@ -62,20 +62,6 @@ pub struct Summon {
     caller: Option<String>,
 }
 
-/// The aspc directive keys a summon may set. aspc also takes yolo and
-/// sandbox, but HRC's resolve drops them, so the op refuses them rather than
-/// accept an override that would never apply.
-const PROVISION_KEYS: [&str; 8] = [
-    "harness",
-    "model_provider",
-    "model",
-    "reasoning_effort",
-    "presentation",
-    "node",
-    "approval",
-    "remote",
-];
-
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Continuation {
@@ -162,10 +148,10 @@ impl Summon {
             }
         }
         for (key, value) in args.provision.iter().flatten() {
-            if !PROVISION_KEYS.contains(&key.as_str()) {
+            if !hrc_common::directives::KEYS.contains(&key.as_str()) {
                 return Err(invalid(&format!(
                     "provision key {key} is not supported; use one of {}",
-                    PROVISION_KEYS.join(", ")
+                    hrc_common::directives::KEYS.join(", ")
                 )));
             }
             if !(value.is_string() || value.is_boolean() || value.is_number()) {

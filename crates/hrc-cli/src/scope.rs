@@ -141,7 +141,7 @@ impl Qualified {
         };
         let resolved = parts.qualify(input, &opts).map_err(Error::failure)?;
         if let Some(directives) = directives {
-            validate_directives(directives)?;
+            hrc_common::directives::parse(directives).map_err(Error::failure)?;
         }
         let lane = resolved.lane_id().to_owned();
         Ok(Self {
@@ -304,64 +304,6 @@ fn placement_client() -> Result<Daemon> {
         error.domain = Some(json!({"code":"runtime_unavailable","message":error.message,"detail":{"code":"hrc_daemon_missing_socket","socketPath":socket}}));
         error
     })
-}
-fn validate_directives(block: &str) -> Result<()> {
-    const KEYS: &[&str] = &[
-        "harness",
-        "model_provider",
-        "model",
-        "reasoning_effort",
-        "presentation",
-        "node",
-        "yolo",
-        "sandbox",
-        "approval",
-        "remote",
-    ];
-    let mut seen = std::collections::HashSet::new();
-    for t in block.split('+') {
-        if t.is_empty() {
-            return Err(Error::failure(
-                "empty provisioning directive: expected \"+key=value\" or a bare token from a closed namespace",
-            ));
-        }
-        let Some((k, v)) = t.split_once('=') else {
-            return Err(Error::failure(format!(
-                "unknown provisioning directive \"{t}\": bare tokens resolve only inside the closed namespaces (registered model aliases, reasoning effort values); every other key must be spelled \"key=value\" (node= is explicit-only)"
-            )));
-        };
-        if ["yolo", "sandbox"].contains(&k) {
-            return Err(Error::failure(format!(
-                "provisioning directive \"{t}\" is denied: \"{k}\" can only be set in the agent profile (denied keys: yolo, sandbox)"
-            )));
-        }
-        if !KEYS.contains(&k) {
-            return Err(Error::failure(format!(
-                "unknown provisioning key \"{k}\" in directive \"{t}\"{}; overridable keys: harness, model_provider, model, reasoning_effort, presentation, node, approval, remote",
-                if k.contains('.') {
-                    " — nested harness tables are profile-only and the grammar has no dotted keys"
-                } else {
-                    ""
-                }
-            )));
-        }
-        if v.is_empty() {
-            return Err(Error::failure(format!(
-                "provisioning directive \"{t}\" has an empty value"
-            )));
-        }
-        if !seen.insert(k) {
-            return Err(Error::failure(format!(
-                "provisioning key \"{k}\" is set more than once in the directive block"
-            )));
-        }
-        if ["presentation", "remote"].contains(&k) && !["true", "false"].contains(&v) {
-            return Err(Error::failure(format!(
-                "invalid value \"{v}\" for provisioning key \"{k}\": expected true or false"
-            )));
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

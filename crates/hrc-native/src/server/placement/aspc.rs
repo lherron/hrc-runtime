@@ -306,6 +306,43 @@ async fn foreign_placement(server: &super::Server, scope: &str, error: ApiError)
     }
 }
 
+/// The `+key=value` block an address carried (`clod@proj:T-1+node=svc`), as
+/// `provision`. A block it cannot read is refused, and so is a node other than
+/// the seat's home: a directive places a birth and never moves a seat, and an
+/// existing session is never gated. An unread home is left to the gate.
+async fn address_provision(
+    server: &super::Server,
+    scope: &str,
+    suffix: &str,
+) -> Result<Value, ApiError> {
+    let block = suffix.trim();
+    let provision = hrc_common::directives::parse(block.strip_prefix('+').unwrap_or(block))
+        .map_err(|message| {
+            ApiError::domain(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_provision_value",
+                message,
+                Some(json!({"field":"materializationIntent","scopeRef":scope,"reason":"invalid-provision-value","retryable":false})),
+            )
+        })?;
+    if let Some(node) = provision.get("node").and_then(Value::as_str) {
+        let home = super::federation::session_home::home(server, scope).await;
+        if let Some(home) = home["nodeId"].as_str().filter(|home| *home != node) {
+            return Err(ApiError::domain(
+                StatusCode::CONFLICT,
+                "placement_directive_conflict",
+                format!(
+                    "{scope} already lives on {home}; node=\"{node}\" cannot move it. Address it without +node, or name {home}."
+                ),
+                Some(
+                    json!({"scopeRef":scope,"homeNodeId":home,"reason":"placement-directive-conflict","retryable":false}),
+                ),
+            ));
+        }
+    }
+    Ok(provision.into())
+}
+
 pub async fn resolve_intent(server: &super::Server, input: Value) -> Result<Value, ApiError> {
     object(&input)?;
     let mode = run_mode(&input)?.to_owned();
@@ -346,7 +383,17 @@ pub async fn resolve_intent(server: &super::Server, input: Value) -> Result<Valu
         return Err(bad("provision", "provision must be an object"));
     }
     let mut body = input.clone();
+    let suffix = optional_string(&input, "materializationIntent")?;
+    if suffix.is_some() && (input.get("scopeRef").is_none() || input.get("provision").is_some()) {
+        return Err(bad(
+            "materializationIntent",
+            "materializationIntent needs scopeRef and cannot be combined with provision",
+        ));
+    }
     if let Some(scope) = optional_string(&input, "scopeRef")? {
+        if let Some(suffix) = suffix {
+            body["provision"] = address_provision(server, scope, suffix).await?;
+        }
         for field in [
             "agentId",
             "agentRoot",

@@ -85,17 +85,9 @@ pub(crate) fn intent(
         body["initialPrompt"] = prompt.into();
     }
     if let Some((_, directives)) = args.positionals.first().and_then(|s| s.split_once('+')) {
-        let mut scalars = json!({});
-        for directive in directives.split('+') {
-            if let Some((key, value)) = directive.split_once('=') {
-                scalars[key] = if ["remote", "presentation"].contains(&key) {
-                    Value::Bool(value == "true")
-                } else {
-                    value.into()
-                };
-            }
-        }
-        body["provision"] = scalars;
+        body["provision"] = hrc_common::directives::parse(directives)
+            .map_err(Error::failure)?
+            .into();
     }
     let response = client.post("/v1/declarations/resolve", body)?;
     for warning in response["declaration"]["warnings"]
