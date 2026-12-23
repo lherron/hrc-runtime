@@ -45,11 +45,13 @@ RUNTIMES = {
     'archived-unbound': ('rel-unneeded', 'terminated', 40, ['offline_reader_unsupported_unbound_release']),
     'revivable': ('rel-revivable', 'stale', 2, ['recovered']),
     'launch-over': ('rel-launch-over', 'terminated', 3, ['recovered']),
+    'launch-over-stale': ('rel-launch-over', 'stale', 30, ['recovered']),
 }
 # operation -> (runtime, release, status)
 OPERATIONS = {
     'op-prepared': ('rt-not-recorded-yet', 'rel-prepared', 'prepared'),
     'op-over': ('launch-over', 'rel-launch-over', 'starting'),
+    'op-over-stale': ('launch-over-stale', 'rel-launch-over', 'starting'),
     'op-completed': ('archived-done', 'rel-unneeded', 'completed'),
 }
 EXPECT = {

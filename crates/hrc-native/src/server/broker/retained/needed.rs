@@ -50,19 +50,27 @@ fn runtime_need(db: &Connection, id: &str, now: i64) -> Result<Option<(String, S
     Ok(reason.map(|reason| (release, reason)))
 }
 
-/// Launches between preparation and their recorded outcome.
-fn prepared(db: &Connection) -> Result<Vec<String>> {
+/// Launches between preparation and their recorded outcome. One whose runtime is
+/// over never finishes, whatever its operation still says.
+fn prepared(db: &Connection, now: i64) -> Result<Vec<String>> {
     let mut stmt = db.prepare(
-        "SELECT o.operation_id, o.preparation_json FROM runtime_operations o \
-         LEFT JOIN runtimes r ON r.runtime_id = o.runtime_id \
-         WHERE o.status NOT IN ('completed','failed') AND o.preparation_json IS NOT NULL \
-         AND (r.status IS NULL OR r.status NOT IN ('terminated','failed'))",
+        "SELECT operation_id, runtime_id, preparation_json FROM runtime_operations \
+         WHERE status NOT IN ('completed','failed') AND preparation_json IS NOT NULL",
     )?;
     let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut releases = Vec::new();
-    for (operation, raw) in rows {
+    for (operation, runtime, raw) in rows {
+        if row(db, &runtime)?.is_some_and(|r| r.eligible(now)) {
+            continue;
+        }
         let record: Value = serde_json::from_str(&raw).map_err(|e| {
             anyhow::anyhow!("operation {operation} has unreadable preparation: {e}")
         })?;
@@ -80,7 +88,7 @@ pub async fn read(server: &Shared) -> Result<Value> {
         *needs.entry(release).or_default().entry(reason).or_default() += 1;
     };
     // Launches first: one that finishes during the walk is then seen as a runtime.
-    for release in prepared(&reader.sqlite)? {
+    for release in prepared(&reader.sqlite, now)? {
         need(release, "prepared".into());
     }
     let mut slice = std::time::Instant::now();
