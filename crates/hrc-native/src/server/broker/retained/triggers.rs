@@ -34,7 +34,8 @@ async fn candidates(server: &Shared) -> Result<(Vec<Candidate>, usize, usize)> {
 }
 static PASS: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
 /// runRetainedEvidencePass: at most 20 bound terminal runtimes whose evidence
-/// is unattempted, retryable, or eligible for final-page repair. Returns whether
+/// is unattempted, retryable, halted within the retry budget, or eligible for
+/// final-page repair. Returns whether
 /// eligible work is still pending.
 pub async fn pass(server: &Shared) -> bool {
     let _single = PASS.lock().await;
@@ -116,7 +117,8 @@ pub(super) fn pending_row(db: &Connection, r: &Row, now: i64, startup_pass: bool
             .reason
             .as_deref()
             .is_some_and(|reason| reason == "not_attempted" || classify(reason) == "retryable")
-            || (startup_pass && pending_final_page_repair(db, r, &release)?)))
+            || (startup_pass
+                && (pending_final_page_repair(db, r, &release)? || pending_halt_retry(db, r)?))))
 }
 /// scheduleRetainedEvidenceRecovery: one background attempt after a
 /// harness-broker runtime is recorded terminated; delayed so the exiting

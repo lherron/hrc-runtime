@@ -381,6 +381,30 @@ fn hydrated(db: &Connection, stored: &str) -> String {
     }
 }
 
+/// Whether the stored row's envelope has the same content, apart from the
+/// payload. The hash is over serialized bytes, and the broker's ledger orders
+/// keys differently from its socket, so a live envelope read back offline never
+/// matches by hash.
+fn stored_envelope_equals(
+    db: &Connection,
+    invocation: &str,
+    seq: i64,
+    persisted: &Value,
+) -> Result<bool> {
+    let stored: Option<String> = db.query_row(
+        "SELECT broker_envelope_json FROM broker_invocation_events WHERE invocation_id = ? AND seq = ?",
+        params![invocation, seq],
+        |r| r.get(0),
+    )?;
+    let mut expected = persisted.clone();
+    if let Some(m) = expected.as_object_mut() {
+        m.shift_remove("payload");
+    }
+    Ok(stored
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .is_some_and(|stored| stored == expected))
+}
+
 enum Appended {
     New,
     Existing(String),
@@ -405,7 +429,10 @@ fn append_raw(
         .query_row("SELECT broker_event_json, run_id, harness_generation, turn_attempt, projection_status FROM broker_invocation_events WHERE invocation_id = ? AND seq = ?", params![invocation, seq], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         .optional()?;
     if let Some((stored, run, g, a, status)) = existing {
-        if hydrated(db, &stored) != input_json || run.as_deref() != run_id || g != hg || a != ta {
+        let stored = hydrated(db, &stored);
+        let same = stored == input_json
+            || serde_json::from_str::<Value>(&stored).is_ok_and(|stored| stored == payload);
+        if !same || run.as_deref() != run_id || g != hg || a != ta {
             return Err(conflict(envelope));
         }
         return Ok(Appended::Existing(status));
@@ -616,7 +643,11 @@ fn project_in(
         .query_row("SELECT envelope_hash FROM broker_projection_dispositions WHERE invocation_id = ? AND seq = ?", params![invocation_id, seq], |r| r.get(0))
         .optional()?;
     if let Some(prior) = prior {
-        if prior != hash {
+        // `append_raw` has compared an existing row's payload and owner.
+        if prior != hash
+            && !(matches!(appended, Appended::Existing(_))
+                && stored_envelope_equals(db, invocation_id, seq, &persisted)?)
+        {
             return Err(conflict(envelope));
         }
         return Ok(outcome(true));

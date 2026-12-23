@@ -292,6 +292,19 @@ fn latest(
         .map(|(o, a, d)| (o, a, serde_json::from_str(&d).unwrap_or(json!({})))))
 }
 
+/// A halted projection names a defect in HRC, not in the evidence, so a later
+/// build may finish it: the startup pass tries again within the retry budget.
+fn pending_halt_retry(db: &Connection, row: &Row) -> Result<bool> {
+    let Some(invocation) = target_invocation(db, row)? else {
+        return Ok(false);
+    };
+    Ok(
+        latest(db, &row.runtime_id, &invocation)?.is_some_and(|(outcome, attempts, _)| {
+            outcome == "projection_halted" && attempts < RETRY_BUDGET
+        }),
+    )
+}
+
 /// Admit the old final-page cursor defect for a fresh read. Use the gap recorded
 /// in the audit, since the write fence also runs after replay closes that gap.
 fn pending_final_page_repair(db: &Connection, row: &Row, release: &Release) -> Result<bool> {
@@ -1056,6 +1069,30 @@ pub(crate) mod tests {
             .filter(|h| h["callerTag"].as_str().is_some_and(|t| t.contains(file)))
             .cloned()
             .collect()
+    }
+
+    // The broker's ledger and its socket order an envelope's keys differently, so
+    // the byte hash never matches across them. An envelope the live path already
+    // applied must read back as the same event, and changed content must not.
+    #[tokio::test]
+    async fn retained_replay_of_a_live_envelope_ignores_key_order() -> Result<()> {
+        use super::projection;
+        let (_scratch, server, _) = observed(1)?;
+        server.write(|store| -> Result<()> {
+            let db = &store.sqlite;
+            db.execute("INSERT INTO broker_invocations(invocation_id,operation_id,runtime_id,broker_protocol,broker_driver,invocation_state,capabilities_json,spec_hash,start_request_hash,selected_profile_hash,spec_projection_json,created_at,updated_at) VALUES('inv','op','filler-0000','harness-broker/0.2','test','ready','{}','h','h','h','{}','now','now')", [])?;
+            let parse = |text: &str| serde_json::from_str::<Value>(text);
+            let wire = r#"{"invocationId":"inv","seq":1,"time":"2026-01-01T00:00:00Z","type":"invocation.exited","payload":{"signal":null,"exitCode":0},"correlation":{"runtimeId":"filler-0000","hostSessionId":"h"}}"#;
+            let ledger = r#"{"correlation":{"hostSessionId":"h","runtimeId":"filler-0000"},"invocationId":"inv","payload":{"exitCode":0,"signal":null},"seq":1,"time":"2026-01-01T00:00:00Z","type":"invocation.exited"}"#;
+            let mut mem = projection::Memory::default();
+            projection::apply(db, &mut mem, &parse(wire)?)?;
+            assert!(projection::apply_retained(db, &mut mem, &parse(ledger)?)?.idempotent);
+            for (from, to) in [(r#""exitCode":0"#, r#""exitCode":1"#), (r#""hostSessionId":"h""#, r#""hostSessionId":"x""#)] {
+                let error = projection::apply_retained(db, &mut mem, &parse(&ledger.replace(from, to))?).unwrap_err();
+                assert!(error.is::<projection::Conflict>(), "{to}: {error:#}");
+            }
+            Ok(())
+        })
     }
 
     #[tokio::test]
