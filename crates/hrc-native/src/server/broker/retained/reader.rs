@@ -49,7 +49,13 @@ pub async fn call(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     // Windows programs abort at start without SystemRoot (exit 0xC0000409).
-    for key in ["PATH", hrc_common::home_key(), "TMPDIR", "LANG", "SystemRoot"] {
+    for key in [
+        "PATH",
+        hrc_common::home_key(),
+        "TMPDIR",
+        "LANG",
+        "SystemRoot",
+    ] {
         if let Ok(v) = std::env::var(key) {
             cmd.env(key, v);
         }
