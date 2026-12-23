@@ -12,8 +12,14 @@ Tart guest VM hosted on max3, and **delta** is an x86_64 Linux workstation.
 Use `just deploy-svc`, `deploy-max3`, `deploy-hrcdev`, or `deploy-delta` to
 target one node. Alphawin consumes a Windows release built on max3 via
 `just deploy-alphawin`. Use `just fleet-status` for a read-only parity table and
-`just deploy-fleet` to bring svc, hrcdev, and Delta to the builds max3 is running,
+`just deploy-fleet` to bring svc and Delta to the builds max3 is running,
 and alphawin to max3's HRC build.
+
+**hrcdev is off and out of the multi-node recipes** (Lance, 2026-12-23). Its VM
+is stopped and its disk image is kept off max3. `deploy-fleet` and
+`deploy-chain` skip it, and `fleet-status` shows it as unreachable. When it is
+back, run `just deploy-hrcdev` to catch it up, then put it back in both recipes:
+first for a store migration, after max3 for a code release.
 
 **The deploy installs aspd and HRC in dependency order**, each with its own
 release target. Darwin uses the LaunchAgents below. Delta uses systemd user units.
@@ -53,17 +59,17 @@ literals. `deploy-max3` defaults to `origin/main` (both repos). Any ref works:
 `just deploy-svc origin/main origin/main`. `deploy-fleet` resolves `@max3` **once** and passes the literals to every
 node. Letting each node resolve it would race a concurrent max3 install. It
 runs max3 first, which re-proves max3's running target and publishes it, and
-then svc, hrcdev, Delta, and alphawin. To move the fleet forward, bring max3 to latest first
+then svc, Delta, and alphawin. To move the fleet forward, bring max3 to latest first
 (`deploy-max3`), then run `deploy-fleet`.
 
 `just deploy-chain <full HRC SHA> [<satellite ASP SHA>|current] [code|migration]` waits for the
-SHA's green post-push verify, then deploys svc, max3, hrcdev, Delta, and alphawin
+SHA's green post-push verify, then deploys svc, max3, Delta, and alphawin
 with force restarts. Alphawin is last because it is a desktop that may be off;
 the chain then ends in `alphawin-failed` or `alphawin-aspd-unresolved` with the
 other nodes already deployed. The default `current` resolves each satellite's ASP target just before
 its deploy. The driver prints its per-run log directory under `$SCRATCH` or
 `~/praesidium/var/scratch/hrc-runtime/primary/`. For a store migration, pass
-`migration` to deploy hrcdev, svc, max3, Delta, and alphawin in that order and compare
+`migration` to deploy the nodes in the same order and compare
 each node's schema before advancing. Delta's comparison uses the staged
 systemd release at `hrc-runtime-current/bin/rusthrc`.
 

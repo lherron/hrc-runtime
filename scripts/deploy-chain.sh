@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Order "code" (default) deploys svc, max3, hrcdev, delta, alphawin. Order
-# "migration", for a release that carries a store migration, deploys hrcdev, svc,
-# max3, delta, alphawin
-# and runs schema-compare.py against each node's store before moving to the next.
+# Deploys svc, max3, delta, alphawin. Order "migration", for a release that
+# carries a store migration, also runs schema-compare.py against each node's
+# store before moving to the next. hrcdev is not in the chain while its VM is
+# off (Lance, 2026-12-23); when it is back it goes first for a migration and
+# after max3 for a code release.
 # This runs under macOS /bin/bash 3.2: no ${x^^}, no associative arrays.
 set -euo pipefail
 
@@ -114,12 +115,6 @@ deploy_node() {
   fi
 }
 
-if [[ "$order" == migration ]]; then
-  nodes=(hrcdev svc max3 delta alphawin)
-else
-  nodes=(svc max3 hrcdev delta alphawin)
-fi
 # alphawin goes last: it is a desktop that may be off, and must not hold up the rest.
-# No load wait before hrcdev: the post-reboot ramp rule was retired (T-12832).
-for node in "${nodes[@]}"; do deploy_node "$node"; done
+for node in svc max3 delta alphawin; do deploy_node "$node"; done
 say "CHAIN_EXIT=done"
