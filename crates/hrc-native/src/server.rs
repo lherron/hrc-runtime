@@ -553,6 +553,11 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         doctor::handle(server, &query).await
     } else if method == Method::GET && uri.path() == "/v1/broker-stats" {
         forensics::stats(server, &query)
+    } else if method == Method::GET && uri.path() == retained::needed::ROUTE {
+        match retained::needed::read(server).await {
+            Ok(value) => Ok(Json(value).into_response()),
+            Err(error) => Err(error.into()),
+        }
     } else if method == Method::GET && uri.path() == "/v1/broker-forensics" {
         forensics::handle(server, &query)
     } else if method == Method::POST && uri.path() == "/v1/transcript-search" {
@@ -910,6 +915,7 @@ fn implemented(method: &Method, path: &str) -> bool {
                 "/v1/federation/runtimes",
                 "/v1/runtime-diagnostics",
                 "/v1/broker-forensics",
+                retained::needed::ROUTE,
                 "/v1/transcript-turns",
             ]
             .contains(&path)

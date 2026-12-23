@@ -77,6 +77,7 @@ Deleted entries stay listed to explain their removal; their source remains in gi
 | Script | Product claim / reason | Verdict |
 | --- | --- | --- |
 | `accounting.py` | Native weighted request metrics, nonempty ledger, streams, writer recovery, cap and retention. | keep-manual |
+| `broker_releases.py` | `GET /v1/broker-releases` over seeded rows: an old archived runtime whose reader must survive is listed beside a release nobody needs, revivable and prepared launches count, and an unreadable row refuses the whole answer (T-15402). In `just cargo-check`. | promote |
 | `broker_projection_failure.py` | Owner projection failure preserves a live hrc-pty runtime and credential, reports degradation and recovers; real broker exit crash-marks; transport-only close with running broker averts condemnation (T-12169). | keep-manual |
 | `error_wire.py` | T-13074 List: follow-on conversion; not native-qualified. 422 assertion retained; product-blocked capability admission. | list |
 | `ensure_archived_successor.py` | Native archived succession: generation, inherited intent/continuation, repeat identity and continuity. | keep-manual |

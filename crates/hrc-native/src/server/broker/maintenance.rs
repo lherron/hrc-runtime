@@ -176,84 +176,36 @@ enum EvidenceHold {
     ReleaseGone,
 }
 
-/// The prune's own statement of the hold in `retained::hold`; it also lets go
-/// when the frozen release is gone. Change both together.
+/// `retained::hold` for prune, on its fenced facts. A participant serves its own
+/// evidence, and marked prune lets go when the frozen release is gone.
 fn evidence_hold(r: &Value, facts: &Value, mark_gated: bool) -> EvidenceHold {
-    if r["controllerKind"] != "harness-broker" {
+    use super::{projection::db::rt_record, retained};
+    if hrc_store::participant_served(&r["runtimeStateJson"]) {
         return EvidenceHold::None;
     }
-    let state = &r["runtimeStateJson"];
-    // A participant serves its own evidence; it has no frozen aspd worker.
-    // Ordinary status/liveness guards and terminal IPC TTL still apply.
-    if hrc_store::participant_served(state) {
-        return EvidenceHold::None;
-    }
-    let Some(release) = super::retained::release(state) else {
-        return EvidenceHold::None;
-    };
-    let broker = &state["broker"];
-    let hosted = runtime_views::hosting(r).is_some_and(|h| {
-        h["substrate"]["kind"] == "leased-tmux" || h["substrate"]["kind"] == "leased-hrcpty"
-    }) && nonempty(&broker["substrate"]["eventLedgerPath"]).is_some();
-    let command = broker["brokerCommand"].as_str().unwrap_or("");
-    let command_ledger = command
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .windows(2)
-        .any(|w| {
-            let flag = w[0].strip_prefix(['\'', '"']).unwrap_or(w[0]);
-            let flag = flag.strip_suffix(['\'', '"']).unwrap_or(flag);
-            flag == "--event-ledger"
-        });
-    if !hosted && nonempty(&broker["eventLedgerPath"]).is_none() && !command_ledger {
-        return EvidenceHold::None;
-    }
-    let raw = std::env::var("HRC_BROKER_HOLD_MAX_AGE_MS").ok();
-    let max = raw
-        .and_then(|s| {
-            if s.trim().is_empty() {
-                Some(0.)
-            } else {
-                runtimes::number(s.trim())
-            }
-        })
-        .filter(|v| v.is_finite() && *v >= 0.)
-        .unwrap_or(604_800_000.);
-    let changed = r["statusChangedAt"]
-        .as_str()
-        .map(hrc_common::js::parse_date)
-        .unwrap_or(f64::NAN);
-    if ["crashed", "dead", "stale", "detached"]
-        .iter()
-        .any(|s| r["status"] == *s)
-        && !(changed.is_finite() && chrono::Utc::now().timestamp_millis() as f64 - changed > max)
-    {
-        return EvidenceHold::Held;
-    }
-    let Some(invocations) = facts["invocations"].as_array() else {
-        return EvidenceHold::None;
-    };
-    let mut open = invocations
-        .iter()
-        .filter(|i| {
-            ![
-                "recovered",
-                "operator_disposed",
-                "offline_reader_unsupported_unbound_release",
-            ]
-            .iter()
-            .any(|s| i["retained_outcome"] == *s)
-        })
-        .peekable();
-    if open.peek().is_none() {
-        EvidenceHold::None
-    } else if mark_gated
-        && !open.any(|i| i["retained_outcome"] == "paused_needs_disposition")
-        && super::retained::frozen_manifest_missing(&release.release_root)
-    {
-        EvidenceHold::ReleaseGone
-    } else {
-        EvidenceHold::Held
+    let row = retained::Row::from_runtime(
+        rt_record(r),
+        r["statusChangedAt"].as_str().map(str::to_owned),
+    );
+    let outcomes = facts["invocations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|i| i["retained_outcome"].as_str())
+        .collect::<Vec<_>>();
+    let now = chrono::Utc::now().timestamp_millis();
+    match retained::hold_over(&row, outcomes.iter().copied(), now).reason {
+        None => EvidenceHold::None,
+        Some(reason)
+            if mark_gated
+                && reason != "revivable"
+                && !outcomes.contains(&Some("paused_needs_disposition"))
+                && retained::release(&row.state)
+                    .is_some_and(|r| retained::frozen_manifest_missing(&r.release_root)) =>
+        {
+            EvidenceHold::ReleaseGone
+        }
+        Some(_) => EvidenceHold::Held,
     }
 }
 fn held(r: &Value, facts: &Value) -> bool {

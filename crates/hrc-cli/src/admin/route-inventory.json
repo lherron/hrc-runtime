@@ -173,6 +173,11 @@
     },
     {
       "listener": "main",
+      "method": "GET",
+      "route": "/v1/broker-releases"
+    },
+    {
+      "listener": "main",
       "method": "POST",
       "route": "/v1/transcript-search"
     },

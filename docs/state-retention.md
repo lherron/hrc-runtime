@@ -243,6 +243,29 @@ This phase uses the daemon's read-discovery, bounded-key writer recheck,
 deadline, pacing and duty-cycle controls. Backup-free deletion is authorized
 for this metadata table (T-11700); ledger deletion still requires the lake mark.
 
+### Installed ASP releases HRC still needs
+
+An archived runtime's evidence can be read only by the broker release it ran
+on, so ASP must not delete that release while the evidence is held.
+`GET /v1/broker-releases` (local socket only, no parameters) names every
+release this node still needs:
+
+```json
+{"nodeId": "max3", "observedAt": "…", "releases": [
+  {"releaseId": "asp-…", "reasons": {"running": 2, "projection_halted": 1}}]}
+```
+
+A reason counts runtimes or launches: `running`, `revivable` (crashed, dead,
+stale or detached for less than the seven-day bound), `prepared` (a launch not
+finished), `not_attempted`, or the held outcome itself. The hold rule is
+`retained::hold_over`, the same one runtime prune and the ipc sweep use.
+
+The answer is whole or it is an error: a row that cannot be read gives a 500
+and no list, and the caller then deletes nothing. It cannot name a launch that
+compiled a moment ago and has no row yet, or a participant whose broker reported
+no release, so ASP also keeps its active, rollback and newest releases and any
+release a process has open.
+
 ## Collaboration state — keep forever
 
 The collaboration tables are also explicit **keep-forever** state. They are not

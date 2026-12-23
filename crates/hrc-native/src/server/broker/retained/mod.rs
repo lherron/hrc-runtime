@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+pub mod needed;
 mod reader;
 mod validate;
 
@@ -323,50 +324,39 @@ fn pending_final_page_repair(db: &Connection, row: &Row, release: &Release) -> R
         )?)
 }
 /// retainedEvidenceHold: the outcome clause applies in every status; a
-/// revivable status holds outright until the hold bound.
+/// revivable status holds outright until the hold bound. `outcomes` is each
+/// invocation's latest outcome, oldest invocation first. Recovery, the ipc
+/// sweep, prune and the needed-releases read all judge by this one rule.
+pub fn hold_over<'a>(
+    row: &Row,
+    outcomes: impl IntoIterator<Item = Option<&'a str>>,
+    now: i64,
+) -> Hold {
+    let ledger_path = (row.broker() && release(&row.state).is_some())
+        .then(|| ledger_path(row))
+        .flatten();
+    let reason = if ledger_path.is_none() {
+        None
+    } else if revivable(&row.status) && !row.revivable_expired(now) {
+        Some("revivable")
+    } else {
+        outcomes
+            .into_iter()
+            .find(|outcome| holds(*outcome))
+            .map(|outcome| outcome.unwrap_or("not_attempted"))
+    };
+    Hold {
+        held: reason.is_some(),
+        reason: reason.map(str::to_owned),
+        ledger_path,
+    }
+}
 pub fn hold(db: &Connection, row: &Row, now: i64) -> Result<Hold> {
-    let none = Hold {
-        held: false,
-        reason: None,
-        ledger_path: None,
-    };
-    if !row.broker() || release(&row.state).is_none() {
-        return Ok(none);
-    }
-    let Some(path) = ledger_path(row) else {
-        return Ok(none);
-    };
-    if revivable(&row.status) && !row.revivable_expired(now) {
-        return Ok(Hold {
-            held: true,
-            reason: Some("revivable".into()),
-            ledger_path: Some(path),
-        });
-    }
+    let mut outcomes = Vec::new();
     for invocation in invocations(db, &row.runtime_id)? {
-        match latest(db, &row.runtime_id, &invocation)? {
-            None => {
-                return Ok(Hold {
-                    held: true,
-                    reason: Some("not_attempted".into()),
-                    ledger_path: Some(path),
-                });
-            }
-            Some((o, _, _)) if holds(Some(&o)) => {
-                return Ok(Hold {
-                    held: true,
-                    reason: Some(o),
-                    ledger_path: Some(path),
-                });
-            }
-            _ => {}
-        }
+        outcomes.push(latest(db, &row.runtime_id, &invocation)?.map(|(outcome, _, _)| outcome));
     }
-    Ok(Hold {
-        held: false,
-        reason: None,
-        ledger_path: Some(path),
-    })
+    Ok(hold_over(row, outcomes.iter().map(Option::as_deref), now))
 }
 fn append_outcome(
     db: &Connection,

@@ -26,6 +26,7 @@ const EXACT: &[(&str, &str)] = &[
     ("POST", "/v1/server/subscribers"),
     ("GET", "/v1/events/head"),
     ("GET", "/v1/broker-forensics"),
+    ("GET", "/v1/broker-releases"),
     ("POST", "/v1/transcript-search"),
     ("POST", "/v1/recovered-prompts"),
     ("GET", "/v1/transcript-turns"),
