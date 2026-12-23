@@ -5,11 +5,11 @@ One scratch node n4a hosts its own binding registry, knows a peer n4b, and
 runs the gate in enforce and then advisory mode. Every case is a fresh
 POST /v1/targets/ensure (the ensure-target door), so each reaches the gate's
 whole precedence: retirement fence, local ledger authority, registry-first
-binding, then declared policy from real agent profiles (animan's placement
-homes, arris participant-only, tabularasa's provisioning.node, hunter with
-none), node= directives, birth designations and capability observation.
+binding, then declared policy from this suite's own agent profiles (PROFILES,
+served by a private raspd, never the live agents or the live aspd), node=
+directives, birth designations and capability observation.
 
-The scratch node has no launchable harness, so every case whose authority
+The scratch HOME holds no harness login, so every case whose authority
 resolves here (ledger-local, registry-local, designated-here, undeclared,
 node=n4a) ends at the capability stage with homeNodeId n4a: that reason is
 the proof the earlier stages allowed it. Seeds are the native writers'
@@ -27,15 +27,22 @@ import json
 from pathlib import Path
 import secrets
 import socket
-
 import sqlite3
+import subprocess
+import time
 
 from n3_scratch import Scratch
 from n4_federation import LEDGER_ACTIVE, LEDGER_RETIRE, REGISTRY_DESIGNATE, REGISTRY_ESTABLISH
 
 TAILNET = '100.73.60.81'
 PROJECT = 'n4-t11872g'
-HERE = 'capability-harness-missing'
+HERE = 'capability-credentials-missing'
+PROFILES = {
+    'hunter': '',
+    'animan': '[placement.homes]\nprimary = "max3"\nminisvc = "svc"\n',
+    'arris': '[placement]\nlaunch = "participant-only"\n',
+    'tabularasa': '',
+}
 # Cases whose scope is not hunter:<case>; all but animan's carry a '<phase>-' task prefix.
 CASE_SCOPES = {'local-default': ('hunter', 'fresh'), 'repeat-local-default': ('hunter', 'fresh'),
                'task-default': ('animan', 'primary'), 'roster-home': ('animan', 'minisvc-nova'), 'directive-conflict': ('animan', 'primary'),
@@ -134,11 +141,15 @@ def main():
     p.add_argument('--owner', choices=['native'], default='native')
     p.add_argument('--binary', type=Path, required=True)
     p.add_argument('--installed-release', type=Path, help='accepted and ignored')
-    p.add_argument('--aspd-socket', type=Path, required=True)
+    p.add_argument('--raspd', type=Path, help='default: the release the installed aspd runs')
     p.add_argument('--scratch-root', type=Path, required=True)
     p.add_argument('--artifacts', type=Path, required=True)
     args = p.parse_args()
-    s = Scratch(args.scratch_root, args.installed_release, args.aspd_socket, args.binary, args.artifacts,
+    if args.raspd is None:
+        running = json.loads((Path.home() / 'praesidium/var/aspd/run/raspd.json').read_text())
+        args.raspd = Path(running['releasePath']) / 'libexec/raspd'
+    aspd_socket = args.scratch_root / 'aspd.sock'
+    s = Scratch(args.scratch_root, args.installed_release, aspd_socket, args.binary, args.artifacts,
                 project_id=PROJECT)
     observations = {}
     now = '2026-10-26T10:00:00.000Z'
@@ -146,6 +157,26 @@ def main():
 
     try:
         s.init_substrate()
+        for agent, placement in PROFILES.items():
+            home = s.root / 'agents' / agent
+            home.mkdir(parents=True)
+            node = 'node = "max3"\n' if agent == 'tabularasa' else ''
+            (home / 'agent-profile.toml').write_text(
+                f'version = 4\n\n[identity]\ndisplay = "{agent}"\n\n[provisioning]\n{node}harness = "claude-hrcpty"\n\n{placement}')
+            (home / 'SOUL.md').write_text(f'{agent}\n')
+        Path(s.env['ASP_HOME']).mkdir(exist_ok=True)
+        s.env.update(ASP_AGENTS_ROOT=str(s.root / 'agents'), HOME=str(s.root))
+        s.env.pop('ANTHROPIC_API_KEY', None)
+        log = (args.artifacts / 'raspd.log').open('w')
+        s.logs.append(log)
+        raspd = subprocess.Popen([str(args.raspd), 'serve', '--socket', str(s.root / 'aspd.sock'), '--metrics-dir', str(s.root / 'raspd-metrics')],
+                                 env=s.env, cwd=s.root, stdout=log, stderr=log)
+        s.owners.append(raspd)
+        for _ in range(100):
+            assert raspd.poll() is None, 'private raspd exited'
+            if (s.root / 'aspd.sock').exists():
+                break
+            time.sleep(.1)
         token = secrets.token_hex(24)
         ports = {'registry': free_port(), 'peer': free_port()}
 

@@ -116,7 +116,7 @@ Deleted entries stay listed to explain their removal; their source remains in gi
 | `n3_submissions.py` | Submission doors: parser refusal codes, absent target unavailable, withdraw refusals, real enqueue/steer/preempt turns. Live model turns. | promote |
 | `n3_subscribers.py` | Subscriber declare/follow/ACK doors on a private DB: undeclared and wrong-token refusals, retained refused for delivery, inclusive retry, stale ACK. Live model turns. | keep-manual |
 | `n4_federation.py` | N4 federation reads on two scratch nodes, recorded for a per-case compare. (protected by T-11872) | keep-manual |
-| `n4_gate.py` | N4 summon gate on a native owner over native-seeded ledger/registry rows, each case a literal. (requires explicit scratch/capture inputs; retained qualification) | keep-manual |
+| `n4_gate.py` | N4 summon gate on a native owner over native-seeded ledger/registry rows, each case a literal. Its own agent profiles, served by a private raspd from the installed ASP release. (requires `--binary`, `--scratch-root`, `--artifacts`) | keep-manual |
 | `n4_history.py` | N4 collective history, origin n4a and authority svc both native, over ~100 messages from the native insert: restart keeps delivered rows, re-enqueues a tampered fingerprint, backfills and tails; reads judged as literals (T-13125). | keep-manual |
 | `n4_listener_stop.py` | Native federation listeners drain on owner shutdown (N5's stop seam). (requires explicit scratch/capture inputs; retained qualification) | keep-manual |
 | `n4_ops.py` | N4 operations reads on one frozen store, each case a literal. (requires explicit scratch/capture inputs; retained qualification) | keep-manual |
