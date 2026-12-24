@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Deploys svc, max3, delta, alphawin. Order "migration", for a release that
+# Deploys svc, max3, alphawin. Order "migration", for a release that
 # carries a store migration, also runs schema-compare.py against each node's
 # store before moving to the next. hrcdev is not in the chain while its VM is
 # off (Lance, 2026-12-23); when it is back it goes first for a migration and
-# after max3 for a code release.
+# after max3 for a code release. delta is not in the chain until its power
+# controller is reset (Lance, 2026-12-24); when it is, it goes after max3.
 # This runs under macOS /bin/bash 3.2: no ${x^^}, no associative arrays.
 set -euo pipefail
 
@@ -116,5 +117,5 @@ deploy_node() {
 }
 
 # alphawin goes last: it is a desktop that may be off, and must not hold up the rest.
-for node in svc max3 delta alphawin; do deploy_node "$node"; done
+for node in svc max3 alphawin; do deploy_node "$node"; done
 say "CHAIN_EXIT=done"
