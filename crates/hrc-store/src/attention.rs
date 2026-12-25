@@ -8,10 +8,12 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+/// An event of the seat's own turns. turn.zombied is not one: the sweep writes
+/// it for a run that went silent long ago, often after newer turns.
 fn is_turn(e: &Value) -> bool {
     e["eventKind"]
         .as_str()
-        .is_some_and(|k| k.starts_with("turn."))
+        .is_some_and(|k| k.starts_with("turn.") && k != "turn.zombied")
 }
 fn seq(e: &Value) -> Option<i64> {
     e["hrcSeq"].as_i64()

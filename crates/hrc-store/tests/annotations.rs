@@ -547,6 +547,17 @@ fn attention_fence() {
         json!({}),
     );
     assert!(put(&mut db, k, &b, Some(&expect)).is_ok());
+    // The sweep settling an old run is not a turn of the seat.
+    event(
+        &db,
+        &host,
+        1,
+        "turn",
+        "turn.zombied",
+        "2026-10-31T12:00:02.500Z",
+        json!({"runId":"run-old"}),
+    );
+    assert!(put(&mut db, k, &b, Some(&expect)).is_ok());
     // The runtime goes away: any expect.attentionAt is stale.
     db.sqlite
         .execute("UPDATE runtimes SET status='terminated'", [])

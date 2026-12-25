@@ -281,11 +281,12 @@ fn candidate(db: &Connection, run: db::Run, cutoff_ms: i64) -> anyhow::Result<Op
         }))
 }
 
-/// Observe the owning invocation without recording a seat observation or
-/// retiring its binding when a probe fails.
-async fn live_broker_turn(server: &Shared, run: &db::Run) -> anyhow::Result<bool> {
+/// The seat state its live broker reports for the runtime this run owns; None
+/// when the run owns none or the broker does not answer. Records no seat
+/// observation, and keeps the binding when a probe fails.
+async fn live_seat(server: &Shared, run: &db::Run) -> anyhow::Result<Option<String>> {
     let Some(runtime_id) = &run.runtime_id else {
-        return Ok(false);
+        return Ok(None);
     };
     let runtime = {
         let store = server.read()?;
@@ -296,17 +297,17 @@ async fn live_broker_turn(server: &Shared, run: &db::Run) -> anyhow::Result<bool
             // An active turn does not protect other queued runs on this runtime.
             && rt.active_run_id.as_deref() == Some(&run.run_id)
     }) else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(invocation) = rt.active_invocation_id.as_deref() else {
-        return Ok(false);
+        return Ok(None);
     };
     if run
         .invocation_id
         .as_deref()
         .is_some_and(|id| id != invocation)
     {
-        return Ok(false);
+        return Ok(None);
     }
     let bound = controller::PROBE_TIMEOUT;
     let probe = async {
@@ -340,13 +341,8 @@ async fn live_broker_turn(server: &Shared, run: &db::Run) -> anyhow::Result<bool
         .await
         .ok()
         .flatten()
-        .is_some_and(|reply| {
-            reply["invocationId"] == invocation
-                && matches!(
-                    reply["seat"]["state"].as_str(),
-                    Some("turn-active" | "turn-observed")
-                )
-        }))
+        .filter(|reply| reply["invocationId"] == invocation)
+        .and_then(|reply| reply["seat"]["state"].as_str().map(str::to_owned)))
 }
 
 fn result(c: &Candidate, status: &str) -> Value {
@@ -362,7 +358,9 @@ fn result(c: &Candidate, status: &str) -> Value {
 }
 
 /// zombieRun: claim the run, clear the runtime's ownership, record turn.zombied.
-fn zombie(db: &Connection, c: &Candidate, threshold: i64) -> anyhow::Result<Value> {
+/// A runtime whose broker still answers goes back to ready: only its run was
+/// lost, and stale would refuse every later delivery to a live seat.
+fn zombie(db: &Connection, c: &Candidate, threshold: i64, live: bool) -> anyhow::Result<Value> {
     let now = hrc_store::timestamp();
     let claimed = db.execute(
         "UPDATE runs SET status='zombie', completed_at=?, updated_at=?, error_code='run_zombie_timeout', error_message=? WHERE run_id=? AND status IN ('accepted','started','running') AND transport='headless' AND completed_at IS NULL",
@@ -378,11 +376,17 @@ fn zombie(db: &Connection, c: &Candidate, threshold: i64) -> anyhow::Result<Valu
     let mut cleared = false;
     let mut runtime_status = None;
     if let Some(rt) = rt.filter(|r| r.active_run_id.as_deref() == Some(&c.run.run_id)) {
-        runtime_status = Some("stale");
-        cleared = db.execute(
-            "UPDATE runtimes SET active_run_id=NULL, status='stale', updated_at=?, last_activity_at=? WHERE runtime_id=? AND active_run_id=?",
-            params![now, now, rt.runtime_id, c.run.run_id],
-        )? > 0;
+        if live {
+            projected::clear_ownership(db, &rt, &now, &now)?;
+            cleared = true;
+            runtime_status = db::runtime(db, &rt.runtime_id)?.map(|r| r.status);
+        } else {
+            runtime_status = Some("stale".to_owned());
+            cleared = db.execute(
+                "UPDATE runtimes SET active_run_id=NULL, status='stale', updated_at=?, last_activity_at=? WHERE runtime_id=? AND active_run_id=?",
+                params![now, now, rt.runtime_id, c.run.run_id],
+            )? > 0;
+        }
     }
     let mut payload = json!({"runId":c.run.run_id});
     if let Some(id) = &c.run.runtime_id {
@@ -398,8 +402,8 @@ fn zombie(db: &Connection, c: &Candidate, threshold: i64) -> anyhow::Result<Valu
         payload["fallbackTimestampSource"] = c.source.into();
     }
     payload["runtimeOwnershipCleared"] = cleared.into();
-    if let Some(s) = runtime_status {
-        payload["runtimeStatus"] = s.into();
+    if let Some(s) = &runtime_status {
+        payload["runtimeStatus"] = s.as_str().into();
     }
     let ev = events::Ev {
         ts: now,
@@ -550,7 +554,8 @@ pub async fn sweep_zombies(
             continue;
         }
         // Never hold the store mutex or zombie transaction across broker I/O.
-        if live_broker_turn(server, &c.run).await? {
+        let seat = live_seat(server, &c.run).await?;
+        if matches!(seat.as_deref(), Some("turn-active" | "turn-observed")) {
             let now = chrono::Utc::now().timestamp_millis();
             let silence = db::parse_ms(&c.observed_at).map(|at| (now - at) as f64 / 1000.0);
             super::stderr_json(
@@ -575,7 +580,7 @@ pub async fn sweep_zombies(
             // A turn may have advanced while the broker RPCs were in flight.
             let r = match db::run(&tx, &c.run.run_id)? {
                 Some(run) => match candidate(&tx, run, cutoff)? {
-                    Some(current) => zombie(&tx, &current, threshold)?,
+                    Some(current) => zombie(&tx, &current, threshold, seat.is_some())?,
                     None => result(c, "skipped"),
                 },
                 None => result(c, "skipped"),

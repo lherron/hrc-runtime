@@ -324,3 +324,40 @@ async fn reconcile_settles_dead_broker_admission_found_off_lock() -> Result<()> 
     assert_eq!(disposition(&server)?.as_deref(), Some("submission.lost"));
     Ok(())
 }
+
+/// Mail that lands seconds after launch opens a second turn, and the launch
+/// turn never ends. A launch turn names no input, only its owning run.
+#[tokio::test]
+async fn a_later_turns_end_settles_the_launch_run_it_overtook() -> Result<()> {
+    let (_scratch, server) = server("off", false)?;
+    seed(&server, "headless", true)?;
+    server.write(|store| -> Result<()> {
+        store.sqlite.execute(
+            "UPDATE runs SET broker_submission_id=NULL, dispatched_input_id=NULL, correlation_json=? WHERE run_id='run'",
+            [json!({"kind":"launch_carried_invoke_turn"}).to_string()],
+        )?;
+        store
+            .sqlite
+            .execute("UPDATE broker_invocations SET run_id='run'", [])?;
+        store.sqlite.execute(
+            "INSERT INTO runtime_operations(operation_id,host_session_id,generation,runtime_id,run_id,operation_kind,controller,startup_method,route_decision_json,status,created_at,updated_at) SELECT 'op',host_session_id,generation,'rt','run','start','harness-broker','launch','{}','completed',?1,?1 FROM runtimes",
+            [AT],
+        )?;
+        Ok(())
+    })?;
+    let turn = |seq, kind: &str, id: &str| {
+        let mut e = envelope(seq, kind, json!({"turnId":id,"status":"completed"}));
+        e["turnId"] = id.into();
+        e
+    };
+    project(&server, &turn(1, "turn.started", "t1")).await?;
+    assert_eq!(run(&server)?.status, "running");
+    project(&server, &turn(2, "turn.started", "t2")).await?;
+    assert!(run(&server)?.completed_at.is_none());
+    project(&server, &turn(3, "turn.completed", "t2")).await?;
+    assert_eq!(run(&server)?.status, "completed");
+    let store = server.read()?;
+    let rt = db::runtime(&store.sqlite, "rt")?.unwrap();
+    assert_eq!((rt.status.as_str(), rt.active_run_id), ("ready", None));
+    Ok(())
+}

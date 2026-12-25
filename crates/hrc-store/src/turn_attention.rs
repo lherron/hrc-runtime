@@ -85,7 +85,7 @@ impl Store {
         }
         let newer: Option<i64> = tx
             .query_row(
-                "SELECT hrc_seq FROM hrc_events WHERE host_session_id=? AND generation=? AND hrc_seq>? AND category='turn' ORDER BY hrc_seq LIMIT 1",
+                "SELECT hrc_seq FROM hrc_events WHERE host_session_id=? AND generation=? AND hrc_seq>? AND category='turn' AND event_kind!='turn.zombied' ORDER BY hrc_seq LIMIT 1",
                 params![c.host, c.generation, c.seq],
                 |r| r.get(0),
             )

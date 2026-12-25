@@ -143,9 +143,14 @@ def main(f, args):
                       and len(positive) == 1 and positive[0]['runtimeId'] == rid and positive[0]['silenceSeconds'] >= .2)
         else:
             passed = (decision['status'] == 'zombied' and decision['runtimeOwnershipCleared']
-                      and run_status == 'zombie' and runtime == {'status': 'stale', 'active_run_id': None}
-                      and zombied == 1
-                      and read in ('credential_unknown', 'credential_revoked') and not positive)
+                      and run_status == 'zombie' and runtime == {'status': 'ready', 'active_run_id': None}
+                      and zombied == 1 and credential_unchanged and read == 'handoff_not_found'
+                      and mail['exit'] == 0 and not positive)
+            # The sweep must leave the live seat reachable: the next turn lands
+            # on the same runtime instead of being refused as a second birth.
+            again = f.call('/v1/turns', {'hostSessionId': seat['hostSessionId'], 'prompt': 'after sweep',
+                                         'runtimeIntent': f.intent})
+            passed = passed and again['runtimeId'] == rid
         results.append({'case': mode, 'pass': passed, 'brokerSeat': seat_state, 'decision': decision,
                         'runStatus': run_status, 'runtime': runtime, 'zombieEvents': zombied,
                         'credentialUnchanged': credential_unchanged, 'authenticatedRead': read,

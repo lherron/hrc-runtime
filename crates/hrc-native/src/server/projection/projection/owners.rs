@@ -35,6 +35,8 @@ fn envelope_input_id(envelope: &Value) -> Option<String> {
 pub struct Stored {
     pub kind: String,
     pub seq: i64,
+    /// The run the row was projected to, if any.
+    pub run_id: Option<String>,
     pub turn_id: String,
     pub harness_generation: Option<i64>,
     pub turn_attempt: Option<i64>,
@@ -85,7 +87,7 @@ pub fn list_stored(
     f: ListFilter<'_>,
 ) -> Result<Vec<Stored>> {
     let mut sql = format!(
-        "SELECT type,seq,harness_generation,turn_attempt,broker_event_json,broker_envelope_json FROM broker_invocation_events INDEXED BY idx_broker_invocation_events_invocation_type_seq WHERE invocation_id = ? AND type IN ({})",
+        "SELECT type,seq,harness_generation,turn_attempt,broker_event_json,broker_envelope_json,run_id FROM broker_invocation_events INDEXED BY idx_broker_invocation_events_invocation_type_seq WHERE invocation_id = ? AND type IN ({})",
         types.iter().map(|_| "?").collect::<Vec<_>>().join(", ")
     );
     let mut args: Vec<rusqlite::types::Value> = vec![db::text(invocation)];
@@ -117,11 +119,12 @@ pub fn list_stored(
             r.get::<_, Option<i64>>(3)?,
             r.get::<_, String>(4)?,
             r.get::<_, Option<String>>(5)?,
+            r.get::<_, Option<String>>(6)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (kind, seq, hg, ta, payload, envelope) = row?;
+        let (kind, seq, hg, ta, payload, envelope, run_id) = row?;
         let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
         let envelope: Value = envelope
             .and_then(|e| serde_json::from_str(&e).ok())
@@ -133,6 +136,7 @@ pub fn list_stored(
         out.push(Stored {
             kind,
             seq,
+            run_id,
             turn_id: turn.to_owned(),
             harness_generation: hg,
             turn_attempt: ta,
@@ -395,10 +399,13 @@ pub fn superseded_runs(db: &Connection, envelope: &Value) -> Result<Vec<String>>
         if s.kind != "turn.started" || s.seq >= target_started || closed(&events, s) {
             continue;
         }
-        let Some(input) = &s.input_id else { continue };
-        let Some(r) = run_for_input(db, input)? else {
-            continue;
+        // A launch turn names no input; its row still names the run it opened.
+        let owner = match (&s.input_id, &s.run_id) {
+            (Some(input), _) => run_for_input(db, input)?,
+            (None, Some(id)) => run(db, id)?,
+            (None, None) => None,
         };
+        let Some(r) = owner else { continue };
         if r.completed_at.is_some() {
             continue;
         }

@@ -291,6 +291,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn accepts_a_classification_behind_a_swept_run() -> anyhow::Result<()> {
+        let (_scratch, server) = server("off", false)?;
+        completed(&server, SCOPE, "turn_inv-a_1");
+        seed(&server, SCOPE, "turn.zombied", &json!({"runId":"run-old"}));
+        let (status, reply) = post(&server, &body("turn_inv-a_1", "attention-v3")).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn refuses_a_classification_behind_a_newer_turn_event() -> anyhow::Result<()> {
         let (_scratch, server) = server("off", false)?;
         completed(&server, SCOPE, "turn_inv-a_1");
