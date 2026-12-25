@@ -33,15 +33,6 @@ pub async fn handle(
             detail,
         )
     };
-    if target != node && caller.caller_kind != "mable-primary" {
-        return Err(refusal(
-            "node_local_cross_node",
-            &format!(
-                "{} is a node-local seat and may act only on its own node {node}",
-                caller.requested_by
-            ),
-        ));
-    }
     let reason = request
         .reason
         .as_deref()
@@ -167,7 +158,7 @@ const PEER_FIELDS: [&str; 9] = [
     "drainTimeoutMs",
 ];
 
-/// server-lifecycle-controller.ts handlePeerRequest: a Mable primary on the
+/// server-lifecycle-controller.ts handlePeerRequest: a Mable operator seat on the
 /// authenticated origin attested this grant; act on this node only.
 pub async fn peer(
     server: &Shared,
@@ -273,9 +264,9 @@ pub async fn peer(
     if caller_kind != "mable-primary" {
         return attestation(format!("callerKind {caller_kind} may not act across nodes"));
     }
-    if !authority::mable_primary(&requested_by) {
+    if !authority::mable_operator(&requested_by) {
         return attestation(format!(
-            "attested requestedBy {requested_by} is not a Mable primary"
+            "attested requestedBy {requested_by} is not a Mable operator seat"
         ));
     }
     let Some(reason) = text("reason") else {

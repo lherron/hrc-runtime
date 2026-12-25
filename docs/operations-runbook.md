@@ -143,9 +143,11 @@ For fleet changes follow [fleet-deployment.md](https://github.com/lherron/hrc-ru
 HRC, aspd, and kernel readbacks. Parity means matching source commits, not
 per-node set versions.
 
-**Restart authority.** Only `mable@<project>:primary` may restart shared
-services on any node. Mable's `minisvc` seat may restart its own svc HRC;
-`mable@hrc-runtime:hrcdev` may restart its own hrcdev HRC. Lance retains
+**Restart authority.** Five Mable seats may restart shared services on any node,
+from any project: `mable@<project>:primary`, `:alphawin`, `:minisvc`, `:hrcdev`
+and `:delta` (Lance, 2026-12-25). HRC gives all five the same authority: stop
+or restart HRC on any node, and archive any runtime on the caller's own node.
+Every other seat is refused, including Mable's task seats. Lance retains
 operator authority. Other agents request the exact action through `wrkc` to
 Mable's appropriate seat. A recipe or task brief grants no lifecycle authority.
 The daemon checks its minted lifecycle credential; a credential-less shell
@@ -373,7 +375,7 @@ also needs a new registration.
 **Losing a host.** The address stays reserved when the host disconnects, exits
 or is evicted, and HRC starts nothing of its own there. Eviction ends the HRC
 runtime and leaves the host's process alone, but that attempt can never attach
-again. Only a Mable primary can free the address, with
+again. Only one of the five Mable operator seats can free the address, with
 `/v1/participants/release`.
 
 **Being asked to come back.** When input arrives for a held address with no

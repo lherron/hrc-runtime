@@ -18,6 +18,8 @@ def main():
     results = []
     with LifecycleFixture(origin_args) as origin, LifecycleFixture(target_args) as target:
         primary = origin.actor('mable')
+        # Another operator seat, on a node it is not named for, holds the same grant.
+        satellite = origin.actor('mable', 'alphawin')
         ordinary = origin.actor('mable', 'not-primary')
         host, port = local_tailnet_address(), free_port()
         token = secrets.token_hex(24)
@@ -32,7 +34,8 @@ def main():
             code, refused = origin.lifecycle(body, ordinary)
             assert code == 403 and refused['error']['detail']['refusal'] == 'not_authorized', (code, refused)
             assert target.facts() == initial and origin.facts() == origin_rows
-            code, response = origin.lifecycle(body, primary)
+            caller = satellite if action == 'restart' else primary
+            code, response = origin.lifecycle(body, caller)
             assert code == 200 and response['accepted'] is True and response['targetNode'] == 'fixture-target', (code, response)
             if action == 'restart':
                 target.awaiting_restart = old
@@ -45,7 +48,7 @@ def main():
                 new = None
             grant = response['grant']
             assert grant['originNode'] == 'fixture-origin' and grant['callerKind'] == 'mable-primary'
-            assert grant['requestedBy'] == primary['sessionRef'].split('/')[0]
+            assert grant['requestedBy'] == caller['sessionRef'].split('/')[0]
             delta = prove_delta(target, initial, action, grant, old, new)
             assert origin.facts() == origin_rows and origin.ready()[0] == origin_pid, 'origin acted on itself'
             results.append(dict(case='peer-granted-' + action, response=response, beforePid=old, afterPid=new,

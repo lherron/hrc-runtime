@@ -47,46 +47,29 @@ pub fn refused(
         refusal_text(action, target, project, detail),
     )
 }
-/// How a refusal names the node's own Mable seat, on a node that has one.
-fn node_seat_text(node: &str) -> &'static str {
-    match node {
-        "svc" => ", this node's Mable seat (mable@<project>:minisvc)",
-        "hrcdev" => ", this node's Mable seat (mable@hrc-runtime:hrcdev)",
-        _ => "",
-    }
-}
-/// A satellite node's own Mable seat: mable@<project>:minisvc on svc,
-/// mable@hrc-runtime:hrcdev on hrcdev, and only where the node id is declared.
-fn node_mable_seat(server: &Server, scope: &str) -> bool {
+/// The Mable seats that hold operator authority, in any project and on every
+/// node (Lance, 2026-12-25).
+const OPERATOR_SEATS: [&str; 5] = ["primary", "alphawin", "minisvc", "hrcdev", "delta"];
+/// How a refusal names them.
+const OPERATORS: &str = "mable@<project>:primary, :alphawin, :minisvc, :hrcdev or :delta";
+/// Whether a scope is one of them: canonical, and role-free.
+pub fn mable_operator(scope: &str) -> bool {
     hrc_common::scope::ScopeRef::parse(scope).is_ok_and(|p| {
-        p.project.is_some()
-            && p.task.is_some()
+        p.agent == "mable"
+            && p.project.is_some()
             && p.role.is_none()
-            && p.agent == "mable"
-            && server.federation.config.node_id_provenance == "declared"
-            && ((p.task == Some("minisvc") && server.federation.node_id() == "svc")
-                || (p.project == Some("hrc-runtime")
-                    && p.task == Some("hrcdev")
-                    && server.federation.node_id() == "hrcdev"))
+            && p.task.is_some_and(|task| OPERATOR_SEATS.contains(&task))
     })
 }
 /// lifecycleRefusalText plus the parenthesized detail.
 pub fn refusal_text(action: &str, target: &str, project: &str, detail: &str) -> String {
-    let node_seat = node_seat_text(target);
     format!(
-        "only mable@<project>:primary{node_seat} or Lance may {action} the HRC server on {target}; request it from mable@{project}:primary ({detail})"
+        "only {OPERATORS}, or Lance, may {action} the HRC server on {target}; request it from mable@{project}:primary ({detail})"
     )
-}
-/// isMablePrimaryScope: a canonical, role-free mable task scope named primary.
-pub fn mable_primary(scope: &str) -> bool {
-    hrc_common::scope::ScopeRef::parse(scope).is_ok_and(|p| {
-        p.agent == "mable" && p.project.is_some() && p.task == Some("primary") && p.role.is_none()
-    })
 }
 /// Operator routes preserve the legacy headerless contract. Any lifecycle
 /// header opts into verified owner authority, including partial credentials.
-/// Termination additionally permits another runtime belonging to this seat,
-/// and any runtime on this node when the caller is the node's own Mable seat.
+/// Termination additionally permits another runtime belonging to this seat.
 pub fn authorize_operator(
     server: &Server,
     headers: &HeaderMap,
@@ -105,14 +88,9 @@ pub fn authorize_operator(
             server.federation.node_id(),
             code,
             format!(
-                "only mable@<project>:primary{}{} may {action}; request it from mable@{}:primary ({detail})",
+                "only {OPERATORS}{} may {action}; request it from mable@{}:primary ({detail})",
                 if own_runtime.is_some() {
-                    node_seat_text(server.federation.node_id())
-                } else {
-                    ""
-                },
-                if own_runtime.is_some() {
-                    " or the runtime's own seat"
+                    ", or the runtime's own seat,"
                 } else {
                     ""
                 },
@@ -122,10 +100,7 @@ pub fn authorize_operator(
     };
     let binding = credentials::verify_caller(server, headers)
         .map_err(|e| refusal(e.code, e.scope_ref.as_deref(), &e.detail))?;
-    if mable_primary(&binding.scope_ref) {
-        return Ok(());
-    }
-    if own_runtime.is_some() && node_mable_seat(server, &binding.scope_ref) {
+    if mable_operator(&binding.scope_ref) {
         return Ok(());
     }
     if let Some(id) = own_runtime {
@@ -197,7 +172,7 @@ pub fn authorize_principal(
     ))
 }
 
-/// Address release requires a verified primary even on the local listener.
+/// Address release requires a verified operator seat even on the local listener.
 pub fn authorize_participant_release(
     server: &Server,
     headers: &HeaderMap,
@@ -206,13 +181,13 @@ pub fn authorize_participant_release(
     let target = server.federation.node_id();
     let binding = credentials::verify_caller(server, headers)
         .map_err(|e| error(action, target, e.code, e.detail))?;
-    if !mable_primary(&binding.scope_ref) {
+    if !mable_operator(&binding.scope_ref) {
         return Err(error(
             action,
             target,
             "not_authorized",
             format!(
-                "only mable@<project>:primary may {action}; caller is {}",
+                "only {OPERATORS} may {action}; caller is {}",
                 binding.scope_ref
             ),
         ));
@@ -233,9 +208,7 @@ pub fn authorize(
         refused(server, action, target, project(e.scope_ref.as_deref()), e.code, &detail)
     })?;
     let scope = &binding.scope_ref;
-    let primary = mable_primary(scope);
-    let local = node_mable_seat(server, scope);
-    if !primary && !local {
+    if !mable_operator(scope) {
         return Err(refused(
             server,
             action,
@@ -247,11 +220,8 @@ pub fn authorize(
     }
     Ok(Authorized {
         requested_by: scope.clone(),
-        caller_kind: if primary {
-            "mable-primary"
-        } else {
-            "mable-node-local"
-        },
+        // The wire name for every operator seat; peers accept no other.
+        caller_kind: "mable-primary",
         project: project(Some(scope)).to_owned(),
     })
 }

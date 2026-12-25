@@ -28,7 +28,7 @@ def expected_refusal(action, flags):
             return 2, flag + ' must be an integer >= 1'
     if action == 'start':
         return 2, 'daemon already running'
-    return 1, '[server_lifecycle_refused] only mable@<project>:primary or Lance may ' + action
+    return 1, '[server_lifecycle_refused] only mable@<project>:primary, :alphawin, :minisvc, :hrcdev or :delta, or Lance, may ' + action
 
 
 @suite

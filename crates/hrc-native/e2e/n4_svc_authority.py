@@ -353,7 +353,7 @@ def plan(bindings, designations, model):
     life('node-local-caller', grant(callerKind='mable-node-local'),
          refused('attestation_refused', 'callerKind mable-node-local may not act across nodes'))
     life('not-mable-primary', grant(requestedBy='agent:clod:project:hrc-runtime:task:primary'),
-         refused('attestation_refused', 'is not a Mable primary'))
+         refused('attestation_refused', 'is not a Mable operator seat'))
     life('reason-missing', grant(reason=None), refused('reason_required', '--reason <text> is required'))
     life('not-a-record', [], (400, {'ok': False, 'error': {'code': 'invalid_request'}}))
     life('stop-accepted', grant(), (200, {'ok': True, 'accepted': True, 'targetNode': 'svc', 'grant': {
@@ -396,7 +396,8 @@ def judge(case, result, model):
         caps = (body or {}).get('capabilities')
         good = status == 200 and body.get('ok') is True and body.get('nodeId') == 'svc' and caps == {
             'locate': True, 'health': True, 'runtimeProjection': True, 'collectiveHistory': True,
-            'serverLifecycle': True, 'federatedSessionRead': True}
+            'serverLifecycle': True, 'federatedSessionRead': True, 'exactStart': True, 'fencedSteer': True,
+            'seatImage': True, 'seatForward': True, 'streams': ['pty', 'screen']}
         return None if good else 'health'
     if want[0] == 'REFUSED':
         _, refusal, needles = want
