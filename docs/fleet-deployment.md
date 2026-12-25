@@ -213,8 +213,8 @@ pinned source commits. Install the normal Rust and Bun toolchain, `just`,
 libghostty-vt from the commit in `crates/hrc-pty/GHOSTTY_COMMIT` using
 `~/praesidium/scriptable-ghostty`. The Darwin release keeps its vendored archive.
 
-The ASP systemd unit is `praesidium-aspd.service`; a fronted deployment also
-has its own raspd unit. Stage the HRC unit from the canonical checkout with
+The ASP systemd unit is `praesidium-raspd.service`: raspd serves alone, and the
+HRC unit starts after it. Stage the HRC unit from the canonical checkout with
 `just install-systemd-owner` and stage the first installed release with
 `bash scripts/hrc-owner.sh stage --initial --expect-commit <sha>`. Linux runs
 the immutable release directly through `hrc-runtime-current`. The unit reads

@@ -1,7 +1,7 @@
 [Unit]
 Description=Praesidium HRC native owner
-Wants=praesidium-aspd.service
-After=praesidium-aspd.service
+Wants=praesidium-raspd.service
+After=praesidium-raspd.service
 
 [Service]
 Type=exec
