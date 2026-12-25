@@ -25,7 +25,9 @@ first for a store migration, after max3 for a code release.
 controller fault keeps dropping its CPU to 400 MHz, and it took most of every
 release's time. `deploy-fleet` and `deploy-chain` skip it, so it stays on its
 last build and `fleet-status` shows it behind. Once its controller is reset, run
-`just deploy-delta` to catch it up, then put it back in both recipes after max3.
+`just deploy-delta @max3 <aspd sha>` to catch it up, then put it back in both
+recipes after max3. Give the full commit of the ASPD that `fleet-status` shows
+for delta: raspd serves alone there, so the recipe refuses to move it.
 
 **The deploy installs aspd and HRC in dependency order**, each with its own
 release target. Darwin uses the LaunchAgents below. Delta uses systemd user units.
