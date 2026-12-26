@@ -7,7 +7,9 @@ Every case starts from the same source bytes (APFS clone), relocates the
 copy's absolute paths under its own scratch root (they name max3's live run
 and state dirs, and the daemon has tmux kill-server paths), writes the case's
 prune-mark.json, boots a private rusthrc, runs the prune and compares the copy
-before and after.
+before and after. A node that prunes nightly keeps no deletable runtime for
+long, so each outcome a case requires has a seeded control. The cases are
+independent and run four at a time.
 
 Usage: ledger_prune.py --binary <rusthrc> --source <state.sqlite> --out <dir>
        Add --copy-mark <prune-mark.json> to exercise the expanded prune.
@@ -23,7 +25,10 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from pathlib import Path
 
@@ -35,6 +40,7 @@ TERMINAL = ('terminated', 'dead', 'stale', 'crashed', 'detached')
 LEDGER_TABLES = ('hrc_events', 'broker_invocation_events')
 GUARD_REASONS = ('external_lifecycle_owner', 'offline_evidence_held', 'active_run', 'unsettled_absorbed_auxiliary',
                  'live_broker_lease', 'live_tmux', 'live_broker_pid', 'missing_hrcpty_substrate')
+WORKERS = 4
 LIVE_VAR = '/Users/lherron/praesidium/var/'
 DAY = 86_400_000
 
@@ -124,8 +130,7 @@ def relocate(path, root):
         for c in cols:
             changed += db.execute(f'UPDATE "{t}" SET "{c}"=replace("{c}",?,?) WHERE instr("{c}",?)>0',
                                   (LIVE_VAR, str(root) + '/relocated-var/', LIVE_VAR)).rowcount
-    db.commit()
-    db.close()
+    settle(db)
     return changed
 
 
@@ -241,6 +246,7 @@ def real_mark(source):
         f"SELECT runtime_id,updated_at FROM runtimes WHERE status IN {TERMINAL} ORDER BY runtime_id")
         if parse(r['updated_at']) < reconciled]
     both = sorted((h[r][0], r) for r in old if r in h and h[r][0] is not None and h[r][1] is not None)
+    assert both, 'the source has no terminal runtime older than 20 days with rows in both ledgers to anchor on'
     owner = both[len(both) // 2][1]
     hk, bk = h[owner]
     mark = {
@@ -317,6 +323,7 @@ def prepared_source(source, root):
             if isinstance(release.get('worker', {}).get('executable'), str):
                 release['worker']['executable'] = str(new / 'absent-worker')
             db.execute('UPDATE runtimes SET runtime_state_json=? WHERE runtime_id=?', (json.dumps(state), rid))
+    db.close()
     relocate(path, root)
     return path
 
@@ -350,76 +357,115 @@ def fixture_rows(db, rid):
     return digests
 
 
+def insert_runtime(db, seat, rid, at, state=None, status='terminated'):
+    db.execute("""
+        INSERT INTO runtimes(runtime_id,host_session_id,scope_ref,lane_ref,generation,transport,
+         status,supports_inflight_input,created_at,updated_at,status_changed_at,controller_kind,runtime_state_json)
+        VALUES (?,?,?,?,?,'headless',?,0,?,?,?,'harness-broker',?)
+    """, (rid, *seat, status, at, at, at, json.dumps(state or {})))
+    db.execute("""
+        INSERT INTO broker_invocations(invocation_id,operation_id,runtime_id,broker_protocol,
+         broker_driver,invocation_state,capabilities_json,spec_hash,start_request_hash,selected_profile_hash,created_at,updated_at)
+        VALUES (?,?,?,'test','test','disposed','{}','test','test','test',?,?)
+    """, (f'inv-{rid}', f'op-{rid}', rid, at, at))
+
+
+def insert_events(db, seat, rid, at, key=None):
+    """One row in each ledger. A negative key is free in any ledger and below
+    every anchor; without one the rows go on the end, above every anchor."""
+    stream = key if key is not None else db.execute(
+        'UPDATE event_stream_cursor SET next_seq=next_seq+1 WHERE id=1 RETURNING next_seq-1').fetchone()[0]
+    db.execute("""
+        INSERT INTO hrc_events(hrc_seq,stream_seq,ts,host_session_id,scope_ref,lane_ref,generation,runtime_id,category,event_kind,payload_json)
+        VALUES (?,?,?,?,?,?,?,?,'runtime','test.held','{}')
+    """, (key, stream, at, *seat, rid))
+    db.execute("""
+        INSERT INTO broker_invocation_events(id,invocation_id,seq,time,type,runtime_id,broker_event_json,projection_status,created_at)
+        VALUES (?,?,1,?,'test.held',?,'{}','projected',?)
+    """, (key, f'inv-{rid}', at, rid, at))
+
+
+def seed_gate2(path, mark):
+    """Two runtimes the mark lets go and one for each reason it holds."""
+    rec = parse(mark['reconciled_at'])
+    old, changed = iso(rec - 2 * DAY), iso(rec + DAY)
+    controls = {'deletable_a': (old, -1), 'deletable_b': (old, -2),
+                'above_anchor': (old, None), 'changed_after_mark': (changed, -3)}
+    db = sqlite3.connect(path)
+    db.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, False)
+    seat = db.execute('SELECT host_session_id,scope_ref,lane_ref,generation FROM sessions LIMIT 1').fetchone()
+    for name, (at, key) in controls.items():
+        insert_runtime(db, seat, f't12855-{name}', at)
+        insert_events(db, seat, f't12855-{name}', at, key)
+    settle(db)
+    return {name: f't12855-{name}' for name in controls}
+
+
+def settle(db):
+    """Commit and close with every page in the main file: owners clone only that."""
+    db.commit()
+    assert db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0] == 0, 'the copy is still open elsewhere'
+    db.close()
+
+
+def seed_external(owner, at, name):
+    """An ended external participant: the real door makes its session,
+    registration and attempt; the rows then say it attached and ended."""
+    scope = f'agent:prune-control:project:hrc-runtime:task:{name}'
+    status, joined = owner.http('POST', '/v1/participants/register', {
+        'registrationMode': 'direct', 'requestedSessionRef': scope, 'hostIncarnationId': f't14823-{name}'})
+    assert status == 200 and joined['created'], joined
+    rid = joined['identity']['runtimeId']
+    with sqlite3.connect(owner.db, timeout=30) as db:
+        seat = db.execute('SELECT host_session_id,scope_ref,lane_ref,generation FROM participant_registrations WHERE scope_ref=?',
+                          (scope,)).fetchone()
+        status = 'detached' if name == 'detached_external' else 'terminated'
+        insert_runtime(db, seat, rid, at, {'status': status, 'lifecycleOwner': 'external'}, status)
+        # An ACTIVE attempt still holds even if its retry budget is spent. It
+        # stays out of the reboot's automatic reconnect.
+        db.execute("""
+            UPDATE participant_registration_attempts
+            SET state=?, establishment_work_state=?, broker_identity_json='{"installed":true}', updated_at=? WHERE runtime_id=?
+        """, (*(('ACTIVE', 'exhausted') if name == 'active_attempt' else ('TERMINAL', 'completed')), at, rid))
+    return rid, seat
+
+
 def seed_expanded_case(owner, mark):
     """Put isolated controls behind and across the real mark."""
     old = iso(min(parse(mark['reconciled_at']), time.time() * 1000 - 14 * DAY) - 2 * DAY)
     controls = {}
+    controls['detached_external'], _ = seed_external(owner, old, 'detached_external')
+    controls['active_attempt'], _ = seed_external(owner, old, 'active_attempt')
+    ended_external, seat = seed_external(owner, old, 'ended_external')
+    deletable = {'ended_external': ended_external, 'missing_release': 't14823-missing_release',
+                 'stale_index': 't14823-stale_index'}
     with sqlite3.connect(owner.db, timeout=30) as db:
-        db.row_factory = sqlite3.Row
-        external = db.execute("""
-            SELECT r.*,a.attempt_id FROM runtimes r
-            JOIN participant_registration_attempts a USING(runtime_id)
-            WHERE r.status='terminated' AND r.updated_at < ? AND a.state='TERMINAL'
-              AND a.establishment_work_state='completed'
-              AND json_extract(r.runtime_state_json,'$.lifecycleOwner')='external'
-            LIMIT 2
-        """, (old,)).fetchall()
-        assert len(external) == 2
-        for name, status, item in zip(('detached_external', 'active_attempt'), ('detached', 'terminated'), external):
-            rid = item['runtime_id']
-            controls[name] = rid
-            db.execute("""
-                UPDATE runtimes SET status=?,updated_at=?,status_changed_at=?,
-                 runtime_state_json=json_set(runtime_state_json,'$.status',?)
-                WHERE runtime_id=?
-            """, (status, old, old, status, rid))
-            if name == 'active_attempt':
-                # An ACTIVE attempt still holds even if its retry budget is
-                # spent. It stays out of the reboot's automatic reconnect.
-                db.execute("""
-                    UPDATE participant_registration_attempts
-                    SET state='ACTIVE', establishment_work_state='exhausted' WHERE attempt_id=?
-                """, (item['attempt_id'],))
-        stale_index_runtime = db.execute("""
-            SELECT r.runtime_id FROM runtimes r
-            JOIN session_index i ON i.host_session_id=r.host_session_id AND i.generation=r.generation
-            WHERE r.status='terminated' AND NOT EXISTS (
-                SELECT 1 FROM session_index_projection_source projected
-                WHERE projected.host_session_id=r.host_session_id
-            ) LIMIT 1
-        """).fetchone()
-        assert stale_index_runtime, 'expected the copy to contain a historical session index row'
-        stale_index_runtime = stale_index_runtime[0]
-        db.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, False)
+        # A session that lost its seat to a newer one can keep an index row the
+        # projection no longer yields; deleting its runtime must not fail there.
+        stale_seat = ('t14823-stale-session', 'agent:prune-control:project:hrc-runtime:task:stale', 'main', 1)
+        db.execute("INSERT INTO sessions(host_session_id,scope_ref,lane_ref,generation,status,created_at,updated_at) VALUES (?,?,?,?,'archived',?,?)",
+                   (*stale_seat, old, old))
         db.execute("""
-            UPDATE runtimes SET updated_at=?, status_changed_at=?,
-             runtime_state_json=json_set(runtime_state_json,'$.broker.brokerPid',NULL)
-            WHERE runtime_id=?
-        """, (old, old, stale_index_runtime))
+            INSERT INTO session_index(host_session_id,scope_ref,lane_ref,generation,agent_id,created_at,effective_status,execution_mode,last_activity_at)
+            VALUES (?,?,?,?,'prune-control',?,'inactive','headless',?)
+        """, (*stale_seat, old, old))
+        assert not db.execute('SELECT 1 FROM session_index_projection_source WHERE host_session_id=?', stale_seat[:1]).fetchone()
+        db.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, False)
+        insert_runtime(db, stale_seat, deletable['stale_index'], old)
         db.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, True)
-        template = external[0]
         release = owner.root / 'present-release'
         release.mkdir()
         (release / 'release.json').write_text('{"releaseId":"test-release","sourceCommit":"copy"}')
-        for name in ('release_present', 'paused_missing_release'):
+        for name in ('release_present', 'paused_missing_release', 'missing_release'):
             rid = f't14823-{name}'
-            controls[name] = rid
+            if name != 'missing_release':
+                controls[name] = rid
             root = release if name == 'release_present' else owner.root / 'missing-release'
-            state = {'executionRelease': {'source': 'aspd', 'releaseId': 'test-release', 'sourceCommit': 'copy',
-                                          'builtAt': old, 'releaseRoot': str(root),
-                                          'worker': {'protocol': 'test', 'executable': str(root / 'worker'), 'argvPrefix': []}},
-                     'broker': {'eventLedgerPath': str(owner.root / 'missing-ledger' / 'events.jsonl')}}
-            db.execute("""
-                INSERT INTO runtimes(runtime_id,host_session_id,scope_ref,lane_ref,generation,transport,
-                 status,supports_inflight_input,created_at,updated_at,status_changed_at,controller_kind,runtime_state_json)
-                VALUES (?,?,?,?,?,'headless','terminated',0,?,?,?,'harness-broker',?)
-            """, (rid, template['host_session_id'], template['scope_ref'], template['lane_ref'],
-                  template['generation'], old, old, old, json.dumps(state)))
-            db.execute("""
-                INSERT INTO broker_invocations(invocation_id,operation_id,runtime_id,broker_protocol,
-                 broker_driver,invocation_state,capabilities_json,spec_hash,start_request_hash,selected_profile_hash,created_at,updated_at)
-                VALUES (?,?,?,'test','test','disposed','{}','test','test','test',?,?)
-            """, (f'inv-{rid}', f'op-{rid}', rid, old, old))
+            insert_runtime(db, seat, rid, old, {
+                'executionRelease': {'source': 'aspd', 'releaseId': 'test-release', 'sourceCommit': 'copy',
+                                     'builtAt': old, 'releaseRoot': str(root),
+                                     'worker': {'protocol': 'test', 'executable': str(root / 'worker'), 'argvPrefix': []}},
+                'broker': {'eventLedgerPath': str(owner.root / 'missing-ledger' / 'events.jsonl')}})
             if name == 'paused_missing_release':
                 db.execute("""
                     INSERT INTO retained_evidence_outcomes(runtime_id,invocation_id,recorded_at,outcome,outcome_class,trigger,detail_json)
@@ -429,16 +475,9 @@ def seed_expanded_case(owner, mark):
         controls['changed_orphan'] = 't14823-after-mark'
         controls['shared_payload'] = 't14823-shared'
         orphan = 't14823-old-orphan'
-        stream_seq = db.execute("""
-            UPDATE event_stream_cursor SET next_seq=next_seq+1 WHERE id=1 RETURNING next_seq-1
-        """).fetchone()[0]
-        row = db.execute("""
-            INSERT INTO hrc_events(stream_seq,ts,host_session_id,scope_ref,lane_ref,generation,runtime_id,category,event_kind,payload_json)
-            VALUES (?,?,?,?,?,?,?,'runtime','test.held','{}')
-            RETURNING hrc_seq
-        """, (stream_seq, old, template['host_session_id'], template['scope_ref'], template['lane_ref'],
-              template['generation'], controls['above_anchor_orphan'])).fetchone()
-        assert row[0] >= mark['anchors']['hrc_events']['key']
+        insert_events(db, seat, controls['above_anchor_orphan'], old)
+        head = db.execute('SELECT MAX(hrc_seq) FROM hrc_events WHERE runtime_id=?', (controls['above_anchor_orphan'],)).fetchone()[0]
+        assert head >= mark['anchors']['hrc_events']['key']
         for key in ('t14823-exclusive', controls['shared_payload'], 't14823-too-new', 't14823-above'):
             db.execute('INSERT INTO payloads VALUES (?,?,?,?)', (key, key, len(key), old))
         db.executemany('INSERT INTO payload_refs VALUES (?,?,?)', [
@@ -448,12 +487,12 @@ def seed_expanded_case(owner, mark):
             ('t14823-too-new', controls['changed_orphan'], iso(parse(mark['reconciled_at']) + 1_000)),
             ('t14823-above', controls['above_anchor_orphan'], old),
         ])
-    return controls, orphan, stale_index_runtime
+    return controls, orphan, deletable
 
 
 def expanded_case(o, mark, record):
     o.up()
-    controls, old_orphan, stale_index_runtime = seed_expanded_case(o, mark)
+    controls, old_orphan, deletable = seed_expanded_case(o, mark)
     protected = {k: rid for k, rid in controls.items() if k != 'shared_payload'}
     with ro(o.db) as db:
         before = {k: fixture_rows(db, rid) for k, rid in protected.items()}
@@ -480,16 +519,8 @@ def expanded_case(o, mark, record):
         orphans_after = direct_orphan_ids(db)
         registration = db.execute("""
             SELECT p.*,a.attempt_id,a.attach_epoch,a.runtime_id FROM participant_registrations p
-            JOIN participant_registration_attempts a USING (registration_id)
-            WHERE NOT EXISTS (SELECT 1 FROM runtimes r WHERE r.runtime_id=a.runtime_id)
-             AND a.attach_epoch=(SELECT MAX(a2.attach_epoch) FROM participant_registration_attempts a2
-                                  WHERE a2.registration_id=p.registration_id)
-             AND p.lifecycle_owner='externally-owned' AND a.broker_identity_json IS NOT NULL
-             AND a.disposition_reason IS NOT 'operator_evict'
-            ORDER BY a.updated_at DESC
-        """).fetchall()
-        registration = next((r for r in registration if r['runtime_id'] in deleted), None)
-        assert registration is not None, 'no pruned runtime still has a readable latest registration attempt'
+            JOIN participant_registration_attempts a USING (registration_id) WHERE a.runtime_id=?
+        """, (deletable['ended_external'],)).fetchone()
         payload = {h for h, in db.execute("SELECT hash FROM payloads WHERE hash LIKE 't14823-%'")}
         old_orphan_gone = not fixture_rows(db, old_orphan)
         below_anchor_counts = {
@@ -521,12 +552,11 @@ def expanded_case(o, mark, record):
            and actual_counts == dry_counts and all(n > 0 for n in actual_counts.values())
            and actual_counts['external'] == len(external_before & deleted) and clean_external
            and actual_counts['orphans'] == len(orphans_before - orphans_after) and rows_match
-           and not any(below_anchor_counts.values()) and old_orphan_gone and payload_ok and stale_index_runtime in deleted,
+           and not any(below_anchor_counts.values()) and old_orphan_gone and payload_ok and set(deletable.values()) <= deleted,
            dryRun=summary(dry), report=summary(applied), externalBefore=len(external_before),
            unprunedExternal=unpruned_external, orphanIdsBefore=len(orphans_before), orphanIdsAfter=sorted(orphans_after),
            remainingUnprotectedBelowAnchorRows=below_anchor_counts, sharedPayloadKept=payload_ok,
-           historicalIndexRuntimeDeleted=stale_index_runtime in deleted,
-           historicalIndexRuntimeSkip=skipped.get(stale_index_runtime))
+           deletableControls={k: 'deleted' if rid in deleted else skipped.get(rid) for k, rid in deletable.items()})
     record('expanded-holds', all(preserved.values()), preserved=preserved, copies=before,
            skipReasons={k: skipped.get(rid) for k, rid in protected.items()})
 
@@ -631,19 +661,26 @@ def main():
                'copyMark': copy_mark, 'cases': {}}
     scratch = tempfile.TemporaryDirectory(prefix='t14823-source-', dir=a.scratch)
     source = a.prepared_source or prepared_source(a.source, Path(scratch.name))
+    controls = {}
+    if mark is not None:
+        seeded = Path(scratch.name) / 'seeded.sqlite'
+        subprocess.run(['cp', '-c', str(source), str(seeded)], check=True)
+        source, controls = seeded, seed_gate2(seeded, mark)
     failures = []
+    recording = threading.Lock()
 
     def record(name, ok, **facts):
-        results['cases'][name] = {'pass': ok, **facts}
-        print(f"{'PASS' if ok else 'FAIL'} {name}", flush=True)
-        if not ok:
-            failures.append(name)
-        (a.out / 'result.json').write_text(json.dumps(results, indent=2, default=str) + '\n')
+        with recording:
+            results['cases'][name] = {'pass': ok, **facts}
+            print(f"{'PASS' if ok else 'FAIL'} {name}", flush=True)
+            if not ok:
+                failures.append(name)
+            (a.out / 'result.json').write_text(json.dumps(results, indent=2, default=str) + '\n')
 
     def new_owner(name, case_mark, window, tz=None):
         return Owner(name, source, a.binary, a.out, case_mark, window, tz=tz, prepared=True)
 
-    if copy_mark is not None:
+    def expanded():
         o = new_owner('expanded', copy_mark, '14d')
         try:
             expanded_case(o, copy_mark, record)
@@ -651,10 +688,23 @@ def main():
             o.stop()
             a.keep or o.cleanup()
 
-    if a.expanded_only:
+    def finish(cases):
+        def guarded(name, case, args):
+            try:
+                case(*args)
+            except Exception as e:
+                record(name, False, error=repr(e), traceback=traceback.format_exc())
+        with ThreadPoolExecutor(WORKERS) as pool:
+            for name, case, *args in cases:
+                pool.submit(guarded, name, case, args)
         results['pass'] = not failures
-        (a.out / 'result.json').write_text(json.dumps(results, indent=2) + '\n')
+        (a.out / 'result.json').write_text(json.dumps(results, indent=2, default=str) + '\n')
+        print(json.dumps({'pass': not failures, 'failures': failures}))
+        scratch.cleanup()
         sys.exit(1 if failures else 0)
+
+    if a.expanded_only:
+        finish([('expanded', expanded)])
 
     def refusal(name, case_mark, stop):
         o = new_owner(name, case_mark, '14d')
@@ -670,107 +720,113 @@ def main():
             a.keep or o.cleanup()
 
     # Gate 1: nothing without a true mark.
-    refusal('g1-no-file', None, 'no_mark')
-    refusal('g1-unreadable', '{"version": 1, "anchors": ', 'mark_unreadable')
-    refusal('g1-version-unknown', dict(mark, version=2), 'mark_version_unknown')
-    refusal('g1-incarnation', dict(mark, hrc_ledger_incarnation_id='0' * 32), 'incarnation_mismatch')
     gone = json.loads(json.dumps(mark))
-    gone['anchors']['hrc_events']['key'] = snapshot(a.source)['max']['hrc_events'] + 1000
-    refusal('g1-anchor-key-absent', gone, 'anchor_mismatch')
+    gone['anchors']['hrc_events']['key'] = snapshot(source)['max']['hrc_events'] + 1000
     moved = json.loads(json.dumps(mark))
     c = moved['anchors']['broker_invocation_events']['created']
     moved['anchors']['broker_invocation_events']['created'] = iso(parse(c) + 1)
-    refusal('g1-anchor-created-differs', moved, 'anchor_mismatch')
+    refusals = [
+        ('g1-no-file', None, 'no_mark'),
+        ('g1-unreadable', '{"version": 1, "anchors": ', 'mark_unreadable'),
+        ('g1-version-unknown', dict(mark, version=2), 'mark_version_unknown'),
+        ('g1-incarnation', dict(mark, hrc_ledger_incarnation_id='0' * 32), 'incarnation_mismatch'),
+        ('g1-anchor-key-absent', gone, 'anchor_mismatch'),
+        ('g1-anchor-created-differs', moved, 'anchor_mismatch'),
+    ]
 
-    # No window: the scheduled task (local clock put at 03:59:30 through TZ)
+    # No window: the scheduled task (local clock put at 03:58:30 through TZ)
     # reports no_window and deletes nothing, with a true mark on disk.
-    o = new_owner('no-window-scheduled', mark, None, tz_for())
-    try:
-        no_window_scheduled(o, record)
-    finally:
-        o.stop()
-        a.keep or o.cleanup()
+    def no_window():
+        o = new_owner('no-window-scheduled', mark, None, tz_for())
+        try:
+            no_window_scheduled(o, record)
+        finally:
+            o.stop()
+            a.keep or o.cleanup()
 
     # Gate 2: only behind the mark, by hand; then the same through the schedule.
-    allowed, refused = expected(a.source, mark, 14 * DAY)
+    allowed, refused = expected(source, mark, 14 * DAY)
     results['expected'] = {'allowed': len(allowed), 'refused': refused}
-    o = new_owner('g2-operator', mark, None)
-    try:
-        o.up()
-        dry = o.cli('--window', '14d', '--dry-run', '--json')
-        human = o.cli('--window', '14d', '--dry-run')
-        rep = o.cli('--window', '14d', '--yes', '--json')
-        o.down()
-        deleted = set(rep['deletedRuntimeIds'])
-        skipped = {s['runtimeId']: s['reason'] for s in rep['skippedRuntimes']}
-        gone_after = set(o.before['runtimes']) - set(o.after['runtimes'])
-        protected = {
-            'anchor_owner': anchor_owner,
-            'above_anchor': next((r for r, why in sorted(refused.items()) if why == 'at_or_above_anchor' and r != anchor_owner), None),
-            'changed_after_mark': next((r for r, why in sorted(refused.items()) if why == 'changed_after_mark'), None),
-        }
-        survivors = {k: (v is not None and v in o.after['runtimes']) for k, v in protected.items()}
-        guard_only = all(skipped.get(r, '').split(':')[0] in GUARD_REASONS for r in allowed - deleted)
-        cascade_gone = True
-        db = ro(o.db)
-        for t in ('hrc_events', 'broker_invocation_events', 'runs', 'broker_invocations', 'runtimes', 'surface_bindings', 'runtime_buffers'):
-            n = db.execute(f"SELECT COUNT(*) FROM {t} WHERE runtime_id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(deleted)),)).fetchone()[0]
-            cascade_gone &= n == 0
-        db.close()
-        totals_add_up = all(
-            o.before['totals'][t] is None or o.before['totals'][t] - rep['rowsDeleted'].get(t, 0) - rep['orphanRowsDeleted'].get(t, 0) == o.after['totals'][t]
-            for t in [*CASCADE, 'payloads'])
-        kept_rows_intact = all(o.before['runtimes'][r] == o.after['runtimes'][r] for r in o.after['runtimes']
-                               if r in o.before['runtimes'] and o.before['runtimes'][r]['status'] in TERMINAL)
-        ok = (rep['stopReason'] == 'complete' and len(deleted) > 0 and deleted <= allowed and deleted == gone_after
-              and all(survivors.values()) and guard_only and cascade_gone and totals_add_up and kept_rows_intact
-              and dry['eligible'] == rep['eligible'] and dry['deleted'] == 0
-              and dry['wouldDelete'] == {t: n for t, n in rep['rowsDeleted'].items() if t != 'payloads'}
-              and session_level_kept(o))
-        record('g2-operator', ok, protected=protected, survivors=survivors, deleted=len(deleted), allowedByMark=len(allowed),
-               allowedButGuarded={r: skipped.get(r) for r in sorted(allowed - deleted)}, skippedByReason=rep['skipped'],
-               guardOnly=guard_only, cascadeGone=cascade_gone, totalsAddUp=totals_add_up, keptRowsIntact=kept_rows_intact,
-               dryRunReport={k: v for k, v in dry.items() if k not in ('deletedRuntimeIds', 'skippedRuntimes')},
-               dryRunHuman=human,
-               report={k: v for k, v in rep.items() if k not in ('deletedRuntimeIds', 'skippedRuntimes')},
-               totalsBefore=o.before['totals'], totalsAfter=o.after['totals'],
-               sessionLevelBefore=o.before['session_level'], sessionLevelAfter=o.after['session_level'],
-               logged=[l['data']['stopReason'] for l in o.reports()])
-        results['g2DeletedRuntimeIds'] = sorted(deleted)
-    finally:
-        o.down() if o.proc and o.proc.poll() is None else None
-        a.keep or o.cleanup()
 
-    o = new_owner('g2-scheduled', mark, '14d', tz_for())
-    try:
-        reps, _ = wait_scheduled(o)
-        rep = reps[0]['data'] if len(reps) == 1 else {}
-    finally:
-        o.stop()
-        a.keep or o.cleanup()
-    # The guards probe the copy's recorded pids on this host, so which of the
-    # mark-allowed runtimes a guard holds can differ run to run; every allowed
-    # runtime is either deleted or guard-skipped.
-    guarded = sum(n for why, n in rep.get('skipped', {}).items() if why.split(':')[0] in GUARD_REASONS)
-    record('g2-scheduled', len(reps) == 1 and rep.get('trigger') == 'schedule' and rep.get('stopReason') == 'complete'
-           and rep.get('deleted', 0) > 0 and rep.get('deleted', 0) + guarded == len(allowed), report=reps)
+    def g2_operator():
+        o = new_owner('g2-operator', mark, None)
+        try:
+            o.up()
+            dry = o.cli('--window', '14d', '--dry-run', '--json')
+            human = o.cli('--window', '14d', '--dry-run')
+            rep = o.cli('--window', '14d', '--yes', '--json')
+            o.down()
+            deleted = set(rep['deletedRuntimeIds'])
+            skipped = {s['runtimeId']: s['reason'] for s in rep['skippedRuntimes']}
+            gone_after = set(o.before['runtimes']) - set(o.after['runtimes'])
+            protected = {
+                'anchor_owner': anchor_owner,
+                'above_anchor': controls['above_anchor'],
+                'changed_after_mark': controls['changed_after_mark'],
+            }
+            survivors = {k: (v is not None and v in o.after['runtimes']) for k, v in protected.items()}
+            guard_only = all(skipped.get(r, '').split(':')[0] in GUARD_REASONS for r in allowed - deleted)
+            cascade_gone = True
+            db = ro(o.db)
+            for t in ('hrc_events', 'broker_invocation_events', 'runs', 'broker_invocations', 'runtimes', 'surface_bindings', 'runtime_buffers'):
+                n = db.execute(f"SELECT COUNT(*) FROM {t} WHERE runtime_id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(deleted)),)).fetchone()[0]
+                cascade_gone &= n == 0
+            db.close()
+            totals_add_up = all(
+                o.before['totals'][t] is None or o.before['totals'][t] - rep['rowsDeleted'].get(t, 0) - rep['orphanRowsDeleted'].get(t, 0) == o.after['totals'][t]
+                for t in [*CASCADE, 'payloads'])
+            kept_rows_intact = all(o.before['runtimes'][r] == o.after['runtimes'][r] for r in o.after['runtimes']
+                                   if r in o.before['runtimes'] and o.before['runtimes'][r]['status'] in TERMINAL)
+            ok = (rep['stopReason'] == 'complete' and {controls['deletable_a'], controls['deletable_b']} <= deleted <= allowed and deleted == gone_after
+                  and all(survivors.values()) and guard_only and cascade_gone and totals_add_up and kept_rows_intact
+                  and dry['eligible'] == rep['eligible'] and dry['deleted'] == 0
+                  and dry['wouldDelete'] == {t: n for t, n in rep['rowsDeleted'].items() if t != 'payloads'}
+                  and session_level_kept(o))
+            record('g2-operator', ok, protected=protected, survivors=survivors, deleted=sorted(deleted), allowedByMark=len(allowed),
+                   allowedButGuarded={r: skipped.get(r) for r in sorted(allowed - deleted)}, skippedByReason=rep['skipped'],
+                   guardOnly=guard_only, cascadeGone=cascade_gone, totalsAddUp=totals_add_up, keptRowsIntact=kept_rows_intact,
+                   dryRunReport={k: v for k, v in dry.items() if k not in ('deletedRuntimeIds', 'skippedRuntimes')},
+                   dryRunHuman=human,
+                   report={k: v for k, v in rep.items() if k not in ('deletedRuntimeIds', 'skippedRuntimes')},
+                   totalsBefore=o.before['totals'], totalsAfter=o.after['totals'],
+                   sessionLevelBefore=o.before['session_level'], sessionLevelAfter=o.after['session_level'],
+                   logged=[l['data']['stopReason'] for l in o.reports()])
+        finally:
+            o.down() if o.proc and o.proc.poll() is None else None
+            a.keep or o.cleanup()
+
+    def g2_scheduled():
+        o = new_owner('g2-scheduled', mark, '14d', tz_for())
+        try:
+            reps, _ = wait_scheduled(o)
+            rep = reps[0]['data'] if len(reps) == 1 else {}
+        finally:
+            o.stop()
+            a.keep or o.cleanup()
+        # The guards probe the copy's recorded pids on this host, so which of the
+        # mark-allowed runtimes a guard holds can differ run to run; every allowed
+        # runtime is either deleted or guard-skipped.
+        guarded = sum(n for why, n in rep.get('skipped', {}).items() if why.split(':')[0] in GUARD_REASONS)
+        record('g2-scheduled', len(reps) == 1 and rep.get('trigger') == 'schedule' and rep.get('stopReason') == 'complete'
+               and rep.get('deleted', 0) > 0 and rep.get('deleted', 0) + guarded == len(allowed), report=reps)
 
     # Deadline: a run whose budget is already spent deletes nothing more and says so.
-    o = new_owner('deadline', mark, '14d')
-    try:
-        o.up()
-        rep = o.cli('--max-minutes', '0.0001', '--yes', '--json')
-        o.down()
-        record('deadline', rep['stopReason'] == 'deadline' and rep['remaining'] > 0 and rep['deleted'] == 0 and rep['orphanRuntimesDeleted'] == 0 and unchanged(o),
-               report={k: v for k, v in rep.items() if k not in ('deletedRuntimeIds', 'skippedRuntimes')})
-    finally:
-        o.down() if o.proc and o.proc.poll() is None else None
-        a.keep or o.cleanup()
+    def deadline():
+        o = new_owner('deadline', mark, '14d')
+        try:
+            o.up()
+            rep = o.cli('--max-minutes', '0.0001', '--yes', '--json')
+            o.down()
+            record('deadline', rep['stopReason'] == 'deadline' and rep['remaining'] > 0 and rep['deleted'] == 0 and rep['orphanRuntimesDeleted'] == 0 and unchanged(o),
+                   report={k: v for k, v in rep.items() if k not in ('deletedRuntimeIds', 'skippedRuntimes')})
+        finally:
+            o.down() if o.proc and o.proc.poll() is None else None
+            a.keep or o.cleanup()
 
-    results['pass'] = not failures
-    (a.out / 'result.json').write_text(json.dumps(results, indent=2, default=str) + '\n')
-    print(json.dumps({'pass': not failures, 'failures': failures}))
-    sys.exit(1 if failures else 0)
+    # The scheduled cases wait on the clock, so they start first.
+    finish([('no-window-scheduled', no_window), ('g2-scheduled', g2_scheduled), ('g2-operator', g2_operator),
+            *([('expanded', expanded)] if copy_mark is not None else []),
+            ('deadline', deadline), *((case[0], refusal, *case) for case in refusals)])
 
 
 if __name__ == '__main__':
