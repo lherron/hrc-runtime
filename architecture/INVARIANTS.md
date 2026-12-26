@@ -5,7 +5,7 @@ How to work in this repository is in [AGENTS.md](../AGENTS.md).
 
 - `hrc.sock` has no authentication but its 0600 mode. A lifecycle credential is proof because HRC issued it. `x-hrc-principal-ref`, `origin` and `onBehalfOf` are only what a caller says about itself.
 - The retire, seat-restart, force-new-session and recap-revival doors each serve one kernel module, which owns the policy. HRC checks safety and acts, and has no idle-seat sweep of its own.
-- The `match` in `peer_listener.rs` is the whole list of what another node may do here, and a new arm gives it to every peer. A peer may read one named seat's kept turns; transcript search and loading turns stay local. A forwarded request is never forwarded again. Federation listeners bind only to tailnet addresses.
+- The seat operations table, `seat_ops.rs`, defines what every peer may do to a seat, and a new row gives it to all of them. Peer routes are served only by the peer listener, and federation listeners bind only to tailnet addresses. A peer may read one named seat's kept turns; transcript search and loading turns stay local. A forwarded request never travels a second hop.
 - Retirement fences the old home's ledger before it releases the binding, and no door seats that scope there again.
 - When the registry, a ledger or wrkq cannot be read, a birth is refused and a read says it is incomplete. Never fall back to this node, and never report empty.
 - Never start an HRC runtime on an address a participant holds. Never signal, stop or send lifecycle calls to a participant's process: HRC only drops its own connection.

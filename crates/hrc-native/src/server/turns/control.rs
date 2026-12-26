@@ -4,6 +4,7 @@
 use super::{
     ApiError, Shared, controller,
     federation::{
+        seat_op::Forwarded,
         seat_ops::INTERRUPT,
         sender::{self, Failure, Unknown},
     },
@@ -42,6 +43,7 @@ struct Terminate {
     actor: Option<String>,
     /// T-14633: skip the door's busy-seat guard.
     force: bool,
+    forwarded: Option<Forwarded>,
 }
 
 fn bad(message: String, field: &str) -> ApiError {
@@ -120,6 +122,7 @@ fn terminate_options(body: &Value) -> Result<Terminate, ApiError> {
         source: raw("source")?,
         actor: raw("actor")?,
         force,
+        forwarded: None,
     })
 }
 
@@ -430,8 +433,21 @@ async fn interrupt_headless(server: &Shared, rt: &db::Rt) -> Result<Response, Ap
 }
 
 pub async fn terminate(server: &Shared, body: Value) -> Result<Response, ApiError> {
+    terminate_for(server, body, None).await
+}
+
+/// `forwarded` names the node and the caller of a terminate that came from
+/// another node, for the ledger.
+pub async fn terminate_for(
+    server: &Shared,
+    body: Value,
+    forwarded: Option<Forwarded>,
+) -> Result<Response, ApiError> {
     let action = action(&body)?;
-    let options = terminate_options(&body)?;
+    let options = Terminate {
+        forwarded,
+        ..terminate_options(&body)?
+    };
     let known = known(server, &action.runtime_id)?;
     let external = controller::external_lifecycle(&known);
     if options.disposition.is_some() && !external {
@@ -511,6 +527,7 @@ pub(crate) async fn retire(
         source: Some(source.into()),
         actor: None,
         force: false,
+        forwarded: None,
     };
     terminate_runtime(server, rt, options).await?;
     Ok(false)
@@ -550,7 +567,7 @@ async fn terminate_runtime(
     o: Terminate,
 ) -> Result<Response, ApiError> {
     if controller::external_lifecycle(rt) {
-        evict_external(server, rt, o.disposition.as_deref())?;
+        evict_external(server, rt, o.disposition.as_deref(), o.forwarded.as_ref())?;
         let mut response = action_response(rt);
         response["droppedContinuation"] = false.into();
         return Ok(Json(response).into_response());
@@ -684,6 +701,7 @@ async fn terminate_runtime(
                 payload[key] = v.as_str().into();
             }
         }
+        Forwarded::record(o.forwarded.as_ref(), &mut payload);
         events::append(db, "runtime.terminated", &ev, &payload)?;
         Ok(())
     })?;
@@ -715,6 +733,7 @@ pub(super) fn evict_external(
     server: &Shared,
     snapshot: &db::Rt,
     disposition: Option<&str>,
+    forwarded: Option<&Forwarded>,
 ) -> Result<(), ApiError> {
     let now = hrc_store::timestamp();
     commit(server, |db| {
@@ -773,6 +792,7 @@ pub(super) fn evict_external(
         if let Some(invocation) = &rt.active_invocation_id {
             payload["invocationId"] = invocation.as_str().into();
         }
+        Forwarded::record(forwarded, &mut payload);
         events::append(db, "runtime.terminated", &ev, &payload)?;
         Ok(())
     })?;

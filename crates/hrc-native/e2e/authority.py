@@ -189,9 +189,10 @@ def peers(f):
     assert any(reply['turns'] for _, reply in kept.values()), kept
     assert call(peer, 'transcript-turns')[0] == 400
 
-    # Every route of the main socket that peers are not served. A new arm in
+    # Every route of the main socket that peers are not served, and none of
+    # them can be reached beside the seat operations table. A new arm in
     # the peer listener's `match` fails here until ROUTE_KEYS names it too.
-    main = set(re.findall(r'\("([A-Z]+)", "/v1/([^"]+)"\)', (SERVER / 'front/accounting_routes.rs').read_text()))
+    main = set(re.findall(r'row\("([A-Z]+)", "/v1/([^"]+)"', (SERVER / 'placement/federation/seat_ops.rs').read_text()))
     listener = (SERVER / 'placement/federation/peer_listener.rs').read_text()
     served = set(re.findall(r'"([A-Z]+) /v1/([^"]+)"', listener.split('ROUTE_KEYS', 1)[1].split('];', 1)[0]))
     refused = main - served

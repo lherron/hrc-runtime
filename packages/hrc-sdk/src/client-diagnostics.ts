@@ -252,6 +252,7 @@ function runtimeFilterParams(filter: RuntimeListFilter | undefined) {
     stale: filter?.stale,
     olderThan: emptyToUndefined(filter?.olderThan),
     scope: emptyToUndefined(filter?.scope),
+    scopeRef: emptyToUndefined(filter?.scopeRef),
     agent: emptyToUndefined(filter?.agent),
     task: emptyToUndefined(filter?.task),
     json: filter?.json,

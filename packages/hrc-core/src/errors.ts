@@ -179,8 +179,16 @@ export const HrcErrorCode = {
    * T-16601 — a fenced steer reached the point where the seat's home may have
    * received it, and no valid answer came back. The text may have landed.
    * Repeat the same request under the same idempotencyKey to learn the outcome.
+   * A steer without fences can answer it too (T-17513). Read the seat before
+   * repeating that one.
    */
   STEER_OUTCOME_UNKNOWN: 'steer_outcome_unknown',
+  /**
+   * T-17513: an end, a clear, a dropped continuation or a literal input was sent
+   * to the seat's home, and no valid answer came back. It may have been done.
+   * Read the seat before repeating it.
+   */
+  HOME_OUTCOME_UNKNOWN: 'home_outcome_unknown',
 } as const
 
 export type HrcErrorCode = (typeof HrcErrorCode)[keyof typeof HrcErrorCode]
@@ -279,6 +287,7 @@ const HRC_ERROR_STATUS_BY_CODE: Record<HrcErrorCode, HrcHttpStatus> = {
   [HrcErrorCode.SESSION_HOME_MALFORMED]: 502,
   [HrcErrorCode.PEER_UPGRADE_REQUIRED]: 409,
   [HrcErrorCode.STEER_OUTCOME_UNKNOWN]: 503,
+  [HrcErrorCode.HOME_OUTCOME_UNKNOWN]: 503,
 }
 
 export function httpStatusForErrorCode(code: HrcErrorCode): HrcHttpStatus {

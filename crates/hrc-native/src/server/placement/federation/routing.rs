@@ -18,6 +18,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Three missed keepalives (HRC_EVENTS_KEEPALIVE_MS = 5s).
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BYTES: usize = 16 * 1024 * 1024;
+const NEXT_CURSOR_HEADER: &str = "x-hrc-next-cursor";
+/// Reads that homes from before T-17513 do not serve to peers.
+const NEWER_READS: [&str; 3] = ["/v1/runtimes", "/v1/seat-handoffs", "/v1/seat-handoffs/get"];
 
 /// What a scoped read forwards when its scope is homed elsewhere.
 pub struct Scoped {
@@ -51,7 +54,13 @@ pub fn scope_of(
     match (method.clone(), path) {
         (
             Method::GET,
-            "/v1/sessions" | "/v1/runs" | "/v1/events/tail" | "/v1/events/bounded-stream",
+            "/v1/sessions"
+            | "/v1/runs"
+            | "/v1/events/tail"
+            | "/v1/events/bounded-stream"
+            | "/v1/runtimes"
+            | "/v1/seat-handoffs"
+            | "/v1/seat-handoffs/get",
         ) => {
             let scope = query
                 .get("scopeRef")
@@ -367,6 +376,7 @@ async fn forward_json(
         .flatten();
     let response = open(server, scoped, scope, home, peer, uri, principal).await?;
     let status = StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::OK);
+    let cursor = response.headers().get(NEXT_CURSOR_HEADER).cloned();
     let text = capped(response, scope, home).await?;
     let Ok(mut body) = serde_json::from_slice::<Value>(&text) else {
         return Err(ApiError::domain(
@@ -378,6 +388,17 @@ async fn forward_json(
     };
     if body.is_object() && body["ok"] == false {
         let error = body.get("error").cloned().unwrap_or(Value::Null);
+        if status == StatusCode::NOT_FOUND
+            && error["code"] == "not_found"
+            && NEWER_READS.contains(&uri.path())
+        {
+            return Err(ApiError::domain(
+                StatusCode::CONFLICT,
+                "peer_upgrade_required",
+                format!("session home {home} does not serve this read to other nodes yet"),
+                Some(json!({"scopeRef":scope,"homeNodeId":home,"retryable":false})),
+            ));
+        }
         return Err(unreachable(
             scope,
             home,
@@ -387,7 +408,11 @@ async fn forward_json(
     if scoped.resolve && status == StatusCode::OK && body["found"] == true {
         body["homeNodeId"] = home.into();
     }
-    Ok(home_json(status, home, &body))
+    let mut response = home_json(status, home, &body);
+    if let Some(cursor) = cursor {
+        response.headers_mut().insert(NEXT_CURSOR_HEADER, cursor);
+    }
+    Ok(response)
 }
 
 /// `forwardBoundedStream`: record-level relay with an idle bound per peer

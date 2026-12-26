@@ -146,7 +146,8 @@ per-node set versions.
 **Restart authority.** Five Mable seats may restart shared services on any node,
 from any project: `mable@<project>:primary`, `:alphawin`, `:minisvc`, `:hrcdev`
 and `:delta` (Lance, 2026-12-25). HRC gives all five the same authority: stop
-or restart HRC on any node, and archive any runtime on the caller's own node.
+or restart HRC on any node, and end, clear or drop the continuation of any seat
+on any node.
 Every other seat is refused, including Mable's task seats. Lance retains
 operator authority. Other agents request the exact action through `wrkc` to
 Mable's appropriate seat. A recipe or task brief grants no lifecycle authority.

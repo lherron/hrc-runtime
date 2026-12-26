@@ -116,6 +116,16 @@ pub fn upgrade_required(home: &str, op: &Op) -> ApiError {
     )
 }
 
+/// Name the home on an error this node raises about it.
+pub fn at(home: &str, mut error: ApiError) -> ApiError {
+    let detail = error.detail.get_or_insert_with(|| json!({}));
+    if detail["reason"] == "peer_upgrade_required" {
+        error.code = "peer_upgrade_required";
+    }
+    detail["homeNodeId"] = home.into();
+    error
+}
+
 /// The health check's own error, for an operation that adds nothing to it.
 pub fn unhealthy(home: &str, op: &Op, cause: Option<String>, status: Option<u16>) -> ApiError {
     let Some(status) = status else {
@@ -206,9 +216,9 @@ fn url(peer: &FederationPeer, path: &str) -> Result<reqwest::Url, Failure> {
 /// The home answers its health check and says that it serves `op`. The
 /// operation itself has not been sent on an error.
 async fn check(server: &Shared, peer: &FederationPeer, op: &Op) -> Result<(), Failure> {
-    let Needs::Capabilities(needed) = op.needs else {
+    if matches!(op.needs, Needs::Nothing) {
         return Ok(());
-    };
+    }
     let failed = |cause: String| Failure::Unhealthy {
         cause: Some(cause),
         status: None,
@@ -235,8 +245,16 @@ async fn check(server: &Shared, peer: &FederationPeer, op: &Op) -> Result<(), Fa
         });
     }
     let offered = &body["capabilities"];
-    if !needed.iter().all(|name| offered[*name] == true) {
-        return Err(Failure::Upgrade { checked: true });
+    let served = match op.needs {
+        Needs::Nothing => true,
+        Needs::Capabilities(names) => names.iter().all(|name| offered[*name] == true),
+        Needs::SeatOp(_) => offered["seatOps"]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|name| name == op.name)),
+    };
+    if served {
+        Ok(())
+    } else {
+        Err(Failure::Upgrade { checked: true })
     }
-    Ok(())
 }

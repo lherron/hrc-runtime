@@ -1,7 +1,7 @@
 # Native workflow tests
 
 `just cargo-check` runs `kernel_fold.py`, `runtime_created.py`, `authority.py`,
-`kernel_fd_cost.py`, `foundation.py`, `store_migration.py`,
+`two_node_seat_ops.py`, `kernel_fd_cost.py`, `foundation.py`, `store_migration.py`,
 `lifecycle_publication.py` and `command_runs.py`, plus the CLI differential.
 Rust tests create stores through the library migrator; Python drivers use
 `rusthrc store migrate`. These native drivers need no Bun for store creation.
@@ -116,6 +116,7 @@ Deleted entries stay listed to explain their removal; their source remains in gi
 | `n3_streams.py` | Replay/live/reconnect streams over an owner restart on real HTTP writes. | keep-manual |
 | `n3_submissions.py` | Submission doors: parser refusal codes, absent target unavailable, withdraw refusals, real enqueue/steer/preempt turns. Live model turns. | promote |
 | `n3_subscribers.py` | Subscriber declare/follow/ACK doors on a private DB: undeclared and wrong-token refusals, retained refused for delivery, inclusive retry, stale ACK. Live model turns. | keep-manual |
+| `two_node_seat_ops.py` | Every operation in the home's `capabilities.seatOps`, asked of one node and run on the seat's home; the caller rule, the limits, the relayed reads, `hrc`, and an old, unreachable or silent home (T-17513). An operation without a case fails. `--old-home <rusthrc>` runs the refusals against a real older home. | gate |
 | `n4_federation.py` | N4 federation reads on two scratch nodes, recorded for a per-case compare. (protected by T-11872) | keep-manual |
 | `n4_gate.py` | N4 summon gate on a native owner over native-seeded ledger/registry rows, each case a literal. Its own agent profiles, served by a private raspd from the installed ASP release. (requires `--binary`, `--scratch-root`, `--artifacts`) | keep-manual |
 | `n4_history.py` | N4 collective history, origin n4a and authority svc both native, over ~100 messages from the native insert: restart keeps delivered rows, re-enqueues a tampered fingerprint, backfills and tails; reads judged as literals (T-13125). | keep-manual |

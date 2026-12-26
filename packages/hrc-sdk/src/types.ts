@@ -426,7 +426,10 @@ export type RuntimeListFilter = {
   status?: string[] | undefined
   stale?: boolean | undefined
   olderThan?: string | undefined
+  /** Every scope with this prefix, on this node only. */
   scope?: string | undefined
+  /** One seat, by its exact scope. Its home node answers (T-17513). */
+  scopeRef?: string | undefined
   agent?: string | undefined
   task?: string | undefined
   json?: boolean | undefined

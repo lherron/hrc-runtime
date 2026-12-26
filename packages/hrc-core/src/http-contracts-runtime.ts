@@ -184,8 +184,14 @@ export type HrcActiveRunContributionResponse = {
 
 export type ClearContextRequest = {
   hostSessionId: string
+  /**
+   * The seat, by its canonical scope. The request runs on that seat's home
+   * node, from any node (T-17513). Without it, only this node is asked.
+   */
+  scopeRef?: string | undefined
   relaunch?: boolean | undefined
   dropContinuation?: boolean | undefined
+  /** Refused for a seat on another node, because it holds this node's paths. */
   runtimeIntent?: HrcRuntimeIntent | undefined
 }
 
@@ -281,6 +287,11 @@ export const OPERATOR_REAP_REASON = 'operator_reap'
 
 export type TerminateRuntimeRequest = {
   runtimeId: string
+  /**
+   * The seat, by its canonical scope. The request runs on that seat's home
+   * node, from any node (T-17513). Without it, only this node is asked.
+   */
+  scopeRef?: string | undefined
   /** Narrow cleanup to the run owned by this logical caller. Omission is operator semantics. */
   ownerRunId?: string | undefined
   dropContinuation?: boolean | undefined
@@ -689,6 +700,11 @@ export type BrokerInspectResponse = {
 
 export type DropContinuationRequest = {
   hostSessionId: string
+  /**
+   * The seat, by its canonical scope. The request runs on that seat's home
+   * node, from any node (T-17513). Without it, only this node is asked.
+   */
+  scopeRef?: string | undefined
   reason?: string | undefined
 }
 

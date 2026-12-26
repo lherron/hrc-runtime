@@ -20,6 +20,21 @@ pub enum Needs {
     Nothing,
     /// Every one of these `capabilities` is `true`.
     Capabilities(&'static [&'static str]),
+    /// `capabilities.seatOps` lists the operation, and
+    /// `POST /v1/federation/seat-op` runs it.
+    SeatOp(SeatOp),
+}
+
+/// The operations that share one peer route.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SeatOp {
+    Terminate,
+    ClearContext,
+    DropContinuation,
+    Capture,
+    CaptureBySelector,
+    LiteralInput,
+    Steer,
 }
 
 /// How the home's answer is read.
@@ -141,10 +156,43 @@ pub static INTERRUPT: Op = Op {
     )
 };
 
+const fn seat_op(name: &'static str, kind: SeatOp, seconds: u64, effect: Effect) -> Op {
+    Op {
+        effect,
+        ..op(
+            name,
+            super::seat_op::PATH,
+            name,
+            Needs::SeatOp(kind),
+            seconds,
+        )
+    }
+}
+pub static TERMINATE: Op = seat_op("terminate", SeatOp::Terminate, 90, Effect::Write);
+/// `relaunch` starts a runtime.
+pub static CLEAR_CONTEXT: Op = seat_op("clear-context", SeatOp::ClearContext, 180, Effect::Write);
+pub static DROP_CONTINUATION: Op = seat_op(
+    "drop-continuation",
+    SeatOp::DropContinuation,
+    90,
+    Effect::Write,
+);
+pub static CAPTURE: Op = seat_op("capture", SeatOp::Capture, 20, Effect::Read);
+pub static CAPTURE_BY_SELECTOR: Op = seat_op(
+    "capture-by-selector",
+    SeatOp::CaptureBySelector,
+    20,
+    Effect::Read,
+);
+pub static LITERAL_INPUT: Op = seat_op("literal-input", SeatOp::LiteralInput, 90, Effect::Write);
+/// A steer without fences. It can start an idle seat.
+pub static STEER: Op = seat_op("steer", SeatOp::Steer, 90, Effect::Write);
+
 pub enum Reach {
     Travels(&'static [&'static Op]),
     Relayed,
-    Local(&'static str),
+    /// Why it does not travel, for the reader who wants it to.
+    Local(#[cfg_attr(not(test), expect(dead_code))] &'static str),
     NotSeat,
 }
 pub struct Route {
@@ -187,9 +235,9 @@ pub static ROUTES: &[Route] = &[
     row("POST", "/v1/seats/restart", Travels(&[&SEAT_DOOR])),
     row("POST", "/v1/seats/force-new-session", Travels(&[&SEAT_DOOR])),
     row("POST", crate::server::revival::ROUTE, Travels(&[&SEAT_DOOR])),
-    row("POST", "/v1/terminate", Local("Runs on this node only.")),
-    row("POST", "/v1/clear-context", Local("Runs on this node only.")),
-    row("POST", "/v1/sessions/drop-continuation", Local("Runs on this node only.")),
+    row("POST", "/v1/terminate", Travels(&[&TERMINATE])),
+    row("POST", "/v1/clear-context", Travels(&[&CLEAR_CONTEXT])),
+    row("POST", "/v1/sessions/drop-continuation", Travels(&[&DROP_CONTINUATION])),
     row("POST", "/v1/sessions/restart", Local("Restarts from other nodes use /v1/seats/restart, which travels.")),
     row("POST", "/v1/sessions/resume-continuation", Local("A summon with `continuation` travels and does this on the home.")),
     row("POST", "/v1/runtimes/restart-self", Local("A seat arms its own restart, on the node it runs on.")),
@@ -197,9 +245,9 @@ pub static ROUTES: &[Route] = &[
     row("POST", "/v1/federation/retire", Local("The home gives up its own binding. No other node can.")),
     row("POST", "/v1/targets/ensure", Local("A summon travels and does this on the home.")),
     // Send to a seat.
-    row("POST", "/v1/submissions/steer", Travels(&[&FENCED_STEER])),
+    row("POST", "/v1/submissions/steer", Travels(&[&FENCED_STEER, &STEER])),
     row("POST", "/v1/interrupt", Travels(&[&INTERRUPT])),
-    row("POST", "/v1/literal-input/by-selector", Local("Runs on this node only.")),
+    row("POST", "/v1/literal-input/by-selector", Travels(&[&LITERAL_INPUT])),
     row("POST", super::seat_image::ROUTE, Travels(&[&SEAT_IMAGE])),
     row("POST", "/v1/submissions/enqueue", Local(MESSAGE)),
     row("POST", "/v1/submissions/invoke", Local(MESSAGE)),
@@ -210,8 +258,8 @@ pub static ROUTES: &[Route] = &[
     row("POST", "/v1/active-run-contributions", Local(MESSAGE)),
     row("POST", "/v1/messages/turn-handoff", Local(MESSAGE)),
     // Look at a seat.
-    row("GET", "/v1/capture", Local("Runs on this node only.")),
-    row("POST", "/v1/capture/by-selector", Local("Runs on this node only.")),
+    row("GET", "/v1/capture", Travels(&[&CAPTURE])),
+    row("POST", "/v1/capture/by-selector", Travels(&[&CAPTURE_BY_SELECTOR])),
     row("GET", "/v1/streams/open", Relayed),
     row("GET", "/v1/sessions", Relayed),
     row("GET", "/v1/sessions/get", Relayed),
@@ -224,13 +272,15 @@ pub static ROUTES: &[Route] = &[
     row("PUT", "/v1/sessions/annotations", Relayed),
     row("POST", "/v1/sessions/annotations/delete", Relayed),
     row("POST", "/v1/sessions/annotations/act", Relayed),
+    // Relayed with an exact `scopeRef`. Without one it lists this node.
+    row("GET", "/v1/runtimes", Relayed),
     row("GET", "/v1/runs", Relayed),
     row("GET", "/v1/events/tail", Relayed),
     row("GET", "/v1/events/bounded-stream", Relayed),
     row("POST", "/v1/seat-handoffs", Local(OWN_HANDOFF)),
     row("POST", "/v1/seat-handoffs/acknowledge", Local(OWN_HANDOFF)),
-    row("GET", "/v1/seat-handoffs", Local(OWN_HANDOFF)),
-    row("GET", "/v1/seat-handoffs/get", Local(OWN_HANDOFF)),
+    row("GET", "/v1/seat-handoffs", Relayed),
+    row("GET", "/v1/seat-handoffs/get", Relayed),
     row("POST", "/v1/runtimes/attach", Local(ATTACH)),
     row("GET", "/v1/attach", Local(ATTACH)),
     row("POST", "/v1/surfaces/bind", Local(ATTACH)),
@@ -264,7 +314,6 @@ pub static ROUTES: &[Route] = &[
     row("POST", "/v1/internal/mail/stop-decision", Local(HOOK)),
     row("POST", "/v1/internal/mail/hint-decision", Local(HOOK)),
     // Many seats at once.
-    row("GET", "/v1/runtimes", NotSeat),
     row("POST", "/v1/runtimes/read", NotSeat),
     row("GET", "/v1/runtimes/live-refs", NotSeat),
     row("POST", "/v1/sessions/read", NotSeat),
@@ -332,4 +381,87 @@ pub fn ops() -> Vec<&'static Op> {
         }
     }
     all
+}
+
+/// The operations `POST /v1/federation/seat-op` runs here, as the health
+/// answer lists them.
+pub fn seat_ops() -> Vec<&'static Op> {
+    let mut all = ops();
+    all.retain(|op| matches!(op.needs, Needs::SeatOp(_)));
+    all
+}
+
+/// The seat operation a local request asks for, when its route has one.
+pub fn seat_op_of(method: &str, path: &str) -> Option<(&'static Op, SeatOp)> {
+    let Travels(ops) = route(method, path)?.reach else {
+        return None;
+    };
+    ops.iter().find_map(|op| match op.needs {
+        Needs::SeatOp(kind) => Some((*op, kind)),
+        _ => None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::federation::{peer_listener, scope_of};
+    use std::collections::{HashMap, HashSet};
+
+    /// A route is served because it has a row, so what is left to check is
+    /// that no route has two and that no reason is empty.
+    #[test]
+    fn every_route_has_one_row_and_every_local_row_a_reason() {
+        let mut seen = HashSet::new();
+        for r in ROUTES {
+            assert!(seen.insert((r.method, r.path)), "{} {}", r.method, r.path);
+            match r.reach {
+                Local(reason) => assert!(reason.ends_with('.'), "{} {}", r.method, r.path),
+                Travels(ops) => assert!(!ops.is_empty(), "{} {}", r.method, r.path),
+                Relayed | NotSeat => {}
+            }
+        }
+        assert!(route("POST", "/v1/no-such-route").is_none());
+    }
+
+    /// The peer listener serves the table's operations, and no other route
+    /// under /v1/federation that acts on a seat.
+    #[test]
+    fn the_peer_listener_serves_exactly_the_operations() {
+        let paths: HashSet<_> = ops().iter().map(|op| format!("POST {}", op.path)).collect();
+        for path in &paths {
+            assert!(peer_listener::ROUTE_KEYS.contains(&path.as_str()), "{path}");
+        }
+        let not_operations = [
+            "GET /v1/federation/health",
+            "GET /v1/federation/stream",
+            "POST /v1/federation/locate",
+            "POST /v1/federation/observed-runtimes",
+            "POST /v1/federation/establish",
+            "POST /v1/federation/server-lifecycle",
+            "POST /v1/federation/history/replicate",
+            "POST /v1/federation/history/query",
+            "POST /v1/federation/history/checkpoint",
+        ];
+        for key in peer_listener::ROUTE_KEYS {
+            if key.contains("/v1/federation/") && !not_operations.contains(&key) {
+                assert!(paths.contains(key), "{key} is not in the table");
+            }
+        }
+    }
+
+    /// A row says `Relayed` exactly when `routing.rs` relays it, or it is the
+    /// stream that `seat_stream_carry` carries.
+    #[test]
+    fn relayed_rows_are_what_routing_relays() {
+        let scope = "agent:clod:project:hrc-runtime";
+        let query = HashMap::from([("scopeRef".to_owned(), scope.to_owned())]);
+        let body = format!(r#"{{"scopeRef":"{scope}","sessionRef":"{scope}/lane:main"}}"#);
+        for r in ROUTES {
+            let relayed =
+                scope_of(&r.method.parse().unwrap(), r.path, &query, body.as_bytes()).is_some();
+            let says = matches!(r.reach, Relayed) && r.path != "/v1/streams/open";
+            assert_eq!(relayed, says, "{} {}", r.method, r.path);
+        }
+    }
 }

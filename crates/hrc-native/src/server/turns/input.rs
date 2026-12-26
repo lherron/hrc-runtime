@@ -103,7 +103,36 @@ impl Literal<'_> {
     }
 }
 
+/// A literal input that did not succeed, and whether it may have been typed.
+enum Untyped {
+    /// Refused before anything reached the terminal or the broker.
+    Certain(ApiError),
+    Unsure(ApiError),
+}
+impl From<ApiError> for Untyped {
+    fn from(error: ApiError) -> Self {
+        Self::Certain(error)
+    }
+}
+
 pub async fn literal_by_selector(server: &Shared, body: Value) -> Result<Response, ApiError> {
+    type_literal(server, body)
+        .await
+        .map_err(|(Untyped::Certain(error) | Untyped::Unsure(error))| error)
+}
+
+/// The same for another node, whose caller also learns from the refusal that
+/// nothing was typed.
+pub async fn literal_for_peer(server: &Shared, body: Value) -> Result<Response, ApiError> {
+    type_literal(server, body)
+        .await
+        .map_err(|error| match error {
+            Untyped::Certain(error) => turns::admission::not_written(error),
+            Untyped::Unsure(error) => error,
+        })
+}
+
+async fn type_literal(server: &Shared, body: Value) -> Result<Response, Untyped> {
     let request = body.clone();
     let (body, session_ref) = selector_request(&body)?;
     if let Some(intent) = body.get("runtimeIntent") {
@@ -112,34 +141,29 @@ pub async fn literal_by_selector(server: &Shared, body: Value) -> Result<Respons
                 return Err(ApiError::bad(
                     "literal input does not accept a tools policy",
                     Some(json!({"field":format!("runtimeIntent.{slot}.tools")})),
-                ));
+                )
+                .into());
             }
         }
     }
     let Some(text) = body.get("text").and_then(Value::as_str).map(str::to_owned) else {
-        return Err(ApiError::bad(
-            "text is required",
-            Some(json!({"field":"text"})),
-        ));
+        return Err(ApiError::bad("text is required", Some(json!({"field":"text"}))).into());
     };
     let Some(session) = runtime_views::find_target_session(server, &session_ref)? else {
-        return Err(unknown_session(&session_ref));
+        return Err(unknown_session(&session_ref).into());
     };
     let host = session["hostSessionId"].as_str().unwrap_or("").to_owned();
     let key = match body.get("idempotencyKey") {
         None => None,
         Some(Value::String(key)) if !key.trim().is_empty() => Some(key.as_str()),
         Some(_) => {
-            return Err(ApiError::bad(
-                "idempotencyKey must be a non-empty string",
-                None,
-            ));
+            return Err(ApiError::bad("idempotencyKey must be a non-empty string", None).into());
         }
     };
     // Replays remain readable even after the recorded runtime stops or its
     // fences expire. A new generation resolves to a different host session.
     if let Some(key) = key {
-        let db = server.read()?;
+        let db = server.read().map_err(ApiError::from)?;
         if let Some(response) = literal_replay(&db.sqlite, &host, key, &request)? {
             return Ok(Json(response).into_response());
         }
@@ -154,7 +178,8 @@ pub async fn literal_by_selector(server: &Shared, body: Value) -> Result<Respons
                 return Err(stale(
                     "host session fence is stale",
                     json!({"expectedHostSessionId":expected,"activeHostSessionId":host}),
-                ));
+                )
+                .into());
             }
             if let Some(expected) = fence["expectedGeneration"].as_i64()
                 && session["generation"].as_i64() != Some(expected)
@@ -162,7 +187,8 @@ pub async fn literal_by_selector(server: &Shared, body: Value) -> Result<Respons
                 return Err(stale(
                     "generation fence is stale",
                     json!({"expectedGeneration":expected,"activeGeneration":session["generation"]}),
-                ));
+                )
+                .into());
             }
         }
     }
@@ -177,13 +203,15 @@ pub async fn literal_by_selector(server: &Shared, body: Value) -> Result<Respons
         return Err(unavailable(
             "no live literal-capable runtime is currently bound",
             json!({"sessionRef":session_ref,"hostSessionId":host}),
-        ));
+        )
+        .into());
     };
     if rt.transport != "tmux" && rt.transport != "hrcpty" {
         return Err(unavailable(
             "runtime does not support literal input",
             json!({"sessionRef":session_ref,"runtimeId":rt.runtime_id,"transport":rt.transport}),
-        ));
+        )
+        .into());
     }
     let enter = body.get("enter") != Some(&Value::Bool(false));
     let literal = Literal {
@@ -212,7 +240,16 @@ pub async fn literal_by_selector(server: &Shared, body: Value) -> Result<Respons
     } else {
         None
     };
-    let response = deliver_literal(server, &literal, &text, enter).await?;
+    let response = deliver_literal(server, &literal, &text, enter)
+        .await
+        .map_err(|error| {
+            // Admission found that the session had rotated, and offered nothing.
+            if error.code == "stale_context" {
+                Untyped::Certain(error)
+            } else {
+                Untyped::Unsure(error)
+            }
+        })?;
     if let Some(id) = application {
         server.write(|db| -> Result<(), ApiError> {
             db.sqlite.execute(
@@ -220,7 +257,7 @@ pub async fn literal_by_selector(server: &Shared, body: Value) -> Result<Respons
                 rusqlite::params![response.to_string(), response["runId"].as_str(), hrc_store::timestamp(), id],
             ).map_err(anyhow::Error::from)?;
             Ok(())
-        })?;
+        }).map_err(Untyped::Unsure)?;
     }
     Ok(Json(response).into_response())
 }

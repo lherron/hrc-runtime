@@ -5,7 +5,7 @@
 use super::{
     foreign_read_home, log,
     seat_ops::FENCED_STEER,
-    sender::{self, Failure},
+    sender::{self, Failure, at},
 };
 use crate::server::{
     ApiError, Shared, runtime_views,
@@ -83,16 +83,6 @@ fn wire(req: &parse::Submission) -> Value {
         body["waitFor"] = "admitted".into();
     }
     body
-}
-
-/// Name the home on an error this node raises about it.
-fn at(home: &str, mut error: ApiError) -> ApiError {
-    let detail = error.detail.get_or_insert_with(|| json!({}));
-    if detail["reason"] == "peer_upgrade_required" {
-        error.code = "peer_upgrade_required";
-    }
-    detail["homeNodeId"] = home.into();
-    error
 }
 
 async fn on_home(

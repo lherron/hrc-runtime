@@ -525,6 +525,7 @@ async fn execute(server: &Shared, intent: Intent, terminal_seq: i64) -> Result<(
             runtime_intent: None,
             reason: Some("self-restart".into()),
             claim: None,
+            forwarded: None,
         },
     )
     .await?;

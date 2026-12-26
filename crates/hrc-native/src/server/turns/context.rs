@@ -2,7 +2,9 @@
 //! runtime-control-handlers/session-rotation.ts rotateSessionContext and
 //! invalidateHostContext).
 use super::{
-    ApiError, Shared, control, controller, lease,
+    ApiError, Shared, control, controller,
+    federation::seat_op::Forwarded,
+    lease,
     projection::{db, events},
     turns::parse,
 };
@@ -22,6 +24,8 @@ pub struct Rotation {
     pub reason: Option<String>,
     /// A claim-and-start's roster_claims row, committed with the successor.
     pub claim: Option<super::start::ClaimRow>,
+    /// The node and caller of a clear that came from another node.
+    pub forwarded: Option<Forwarded>,
 }
 
 /// parseClearContextRequest
@@ -74,12 +78,18 @@ fn request(body: &Value) -> Result<(String, Rotation), ApiError> {
             runtime_intent,
             reason: None,
             claim: None,
+            forwarded: None,
         },
     ))
 }
 
-pub async fn clear_context(server: &Shared, body: Value) -> Result<Response, ApiError> {
-    let (host, rotation) = request(&body)?;
+pub async fn clear_context(
+    server: &Shared,
+    body: Value,
+    forwarded: Option<Forwarded>,
+) -> Result<Response, ApiError> {
+    let (host, mut rotation) = request(&body)?;
+    rotation.forwarded = forwarded;
     let session = {
         let db = server.read()?;
         db.session(&host)?
@@ -139,7 +149,7 @@ async fn invalidate(server: &Shared, host: &str, reason: &str) -> Result<(i64, i
     let mut terminated = 0;
     for rt in runtimes.iter().filter(|r| !lease::unavailable(&r.status)) {
         if controller::external_lifecycle(rt) {
-            control::evict_external(server, rt, None)?;
+            control::evict_external(server, rt, None, None)?;
             terminated += 1;
             continue;
         }
@@ -316,6 +326,7 @@ pub(super) async fn rotate_checked(
         if let Some(r) = &o.reason {
             cleared["reason"] = r.as_str().into();
         }
+        Forwarded::record(o.forwarded.as_ref(), &mut cleared);
         if let Some(claim) = &o.claim {
             claim
                 .insert(&tx, &scope, &next, &now)
@@ -437,6 +448,7 @@ pub async fn auto_rotate(
             runtime_intent: None,
             reason: Some("stale-generation-auto-rotate".into()),
             claim: None,
+            forwarded: None,
         },
     )
     .await?;
@@ -474,7 +486,11 @@ fn rotation_lane(db: &rusqlite::Connection, session: &Value) -> Result<String, A
 }
 
 /// POST /v1/sessions/drop-continuation (handleDropContinuation, dropSessionContinuation)
-pub async fn drop_continuation(server: &Shared, body: Value) -> Result<Response, ApiError> {
+pub async fn drop_continuation(
+    server: &Shared,
+    body: Value,
+    forwarded: Option<Forwarded>,
+) -> Result<Response, ApiError> {
     if !body.is_object() && !body.is_array() {
         return Err(ApiError::bad(
             "request body must be an object",
@@ -546,6 +562,7 @@ pub async fn drop_continuation(server: &Shared, body: Value) -> Result<Response,
             if let Some(r) = &reason {
                 payload["reason"] = r.as_str().into();
             }
+            Forwarded::record(forwarded.as_ref(), &mut payload);
             let ev = events::Ev {
                 ts: now,
                 host_session_id: host.clone(),

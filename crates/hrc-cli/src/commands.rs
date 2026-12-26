@@ -33,8 +33,11 @@ pub(crate) fn execute(args: &Parsed<'_>) -> Result<()> {
         | "admin surface bind" => runtime_control(args),
         "session drop-continuation" | "session rotate" => {
             let client = Daemon::connect()?;
-            let host = crate::selectors::host(&args.positionals[0], &client)?;
-            let mut body = json!({"hostSessionId": host});
+            let found = crate::selectors::host_on_seat(&args.positionals[0], &client)?;
+            let mut body = json!({"hostSessionId": found.id});
+            if let Some(scope) = found.scope {
+                body["scopeRef"] = scope.into();
+            }
             let route = if path == "session rotate" {
                 if args.flag("relaunch") {
                     body["relaunch"] = true.into();
@@ -575,10 +578,19 @@ fn runtime_control_inner(args: &Parsed<'_>) -> Result<()> {
         }
     }
     let client = Daemon::connect()?;
-    let id = crate::selectors::runtime(&args.positionals[0], &client, false)?;
+    let raw = &args.positionals[0];
+    // Only these two act on a seat of another node by its scope.
+    let (id, scope) = if ["runtime capture", "runtime terminate"].contains(&path.as_str()) {
+        let found = crate::selectors::runtime_on_seat(raw, &client)?;
+        (found.id, found.scope)
+    } else {
+        (crate::selectors::runtime(raw, &client, false)?, None)
+    };
     match path.as_str() {
         "runtime capture" => {
-            let result = client.get("/v1/capture", &[("runtimeId".into(), id)])?;
+            let mut query = vec![("runtimeId".into(), id)];
+            query.extend(scope.map(|scope| ("scopeRef".into(), scope)));
+            let result = client.get("/v1/capture", &query)?;
             let output = text(&result["text"]);
             crate::cli_print!("{output}");
             if !output.ends_with('\n') {
@@ -603,6 +615,9 @@ fn runtime_control_inner(args: &Parsed<'_>) -> Result<()> {
         _ => {
             let mut body = json!({"runtimeId":id});
             if path == "runtime terminate" {
+                if let Some(scope) = scope {
+                    body["scopeRef"] = scope.into();
+                }
                 if args.flag("drop-continuation") || args.flag("no-drop-continuation") {
                     body["dropContinuation"] = args.flag("drop-continuation").into();
                 }

@@ -71,15 +71,15 @@ pub async fn preempt_admission(server: &Shared, body: Value) -> Result<Response,
     Ok(Json(json!({"admission":admission})).into_response())
 }
 
+/// Every submission refusal carries a detail object.
+pub fn with_detail(mut error: ApiError) -> ApiError {
+    error.detail.get_or_insert_with(|| json!({}));
+    error
+}
+
 /// All submission doors share Bun's API-error envelope; broker delivery remains
 /// entirely in turns/controller. In particular malformed JSON has detail: {}.
 pub async fn handle(server: &Shared, path: &str, body: &[u8]) -> Result<Response, ApiError> {
-    let with_detail = |mut error: ApiError| {
-        if error.detail.is_none() {
-            error.detail = Some(json!({}));
-        }
-        error
-    };
     let value = super::parse_body(body).map_err(with_detail)?;
     let result = match path {
         "/v1/submissions/withdraw" => withdraw(server, value).await,

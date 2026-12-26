@@ -113,8 +113,8 @@ that reuses an already-current daemon.
 prove a fresh birth on that node answers mail. First make the seat cold: `hrc
 target locate clod@hrc-runtime:<seat> --json` and read
 `.peerResolution.location.observed.runtimes`. A `ready` runtime would be reused,
-so if it has no active run, terminate it on its own node (ssh there, export PATH
-first). Then send the probe through `wrkc say`, the only path that cold-births
+so if it has no active run, end it with `hrc runtime terminate
+clod@hrc-runtime:<seat>`, which works from any node. Then send the probe through `wrkc say`, the only path that cold-births
 a federated scope:
 
 ```bash

@@ -49,7 +49,7 @@ fn unreachable(scope: &str, home: &str, local: &str, cause: Option<String>) -> A
     )
 }
 
-fn home_unknown(scope: &str) -> ApiError {
+pub(super) fn home_unknown(scope: &str) -> ApiError {
     ApiError::domain(
         StatusCode::SERVICE_UNAVAILABLE,
         "session_home_unknown",
@@ -58,7 +58,7 @@ fn home_unknown(scope: &str) -> ApiError {
     )
 }
 
-fn elsewhere(scope: &str, home: &str) -> ApiError {
+pub(super) fn elsewhere(scope: &str, home: &str) -> ApiError {
     ApiError::domain(
         StatusCode::CONFLICT,
         "stale_context",
@@ -142,7 +142,7 @@ pub async fn door_home(server: &Shared, body: &Value) -> Result<Option<String>, 
     }
 }
 
-fn scope_ref(value: &Value) -> Result<&str, ApiError> {
+pub(super) fn scope_ref(value: &Value) -> Result<&str, ApiError> {
     value
         .as_str()
         .filter(|s| hrc_common::scope::validate_scope(s).is_ok())
@@ -399,7 +399,7 @@ pub async fn receive_summon(server: &Shared, peer: &str, body: Value) -> Respons
     .into_response()
 }
 
-fn not_origin(peer: &str, body: &Value) -> ApiError {
+pub(super) fn not_origin(peer: &str, body: &Value) -> ApiError {
     ApiError::domain(
         StatusCode::FORBIDDEN,
         "not_authorized",

@@ -902,6 +902,7 @@ impl Claim {
                     runtime_intent: None,
                     reason: Some(reason.into()),
                     claim: Some(row),
+                    forwarded: None,
                 },
             )
             .await?;

@@ -20,8 +20,9 @@ use hrc_store::timestamp;
 use serde_json::{Map, Value, json};
 
 /// Labels for metrics and the capability test only. The `match` in
-/// `route_request` decides what a peer is served.
-pub const ROUTE_KEYS: [&str; 39] = [
+/// `route_request` decides what a peer is served. What a peer may do to a seat
+/// is the `seat_ops` table, and a test there holds the two together.
+pub const ROUTE_KEYS: [&str; 43] = [
     "GET /v1/federation/health",
     "POST /v1/runtimes/read",
     "GET /v1/sessions/work",
@@ -55,6 +56,10 @@ pub const ROUTE_KEYS: [&str; 39] = [
     "POST /v1/federation/seat-image",
     "POST /v1/federation/seat-summon",
     "POST /v1/federation/seat-door",
+    "POST /v1/federation/seat-op",
+    "GET /v1/seat-handoffs",
+    "GET /v1/seat-handoffs/get",
+    "GET /v1/runtimes",
     "GET /v1/sessions/revival",
     "GET /v1/sessions/by-host/:hostSessionId",
     "POST /v1/federation/history/replicate",
@@ -270,13 +275,17 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
     }
     match (method.as_str(), path.as_str()) {
         ("GET", "/v1/federation/health") => {
+            let seat_ops: Vec<_> = super::seat_ops::seat_ops()
+                .iter()
+                .map(|op| op.name)
+                .collect();
             let mut health = json!({
                 "ok": true,
                 "nodeId": server.federation.node_id(),
                 "startedAt": server.started_at,
                 "observedAt": timestamp(),
                 // Only what this daemon serves; the rest is absent, not false.
-                "capabilities": {"locate":true,"health":true,"runtimeProjection":true,"federatedSessionRead":true,"exactStart":true,"fencedSteer":true,"seatImage":true,"seatForward":true,"streams":["pty","screen"]},
+                "capabilities": {"locate":true,"health":true,"runtimeProjection":true,"federatedSessionRead":true,"exactStart":true,"fencedSteer":true,"seatImage":true,"seatForward":true,"seatOps":seat_ops,"streams":["pty","screen"]},
             });
             let caps = health["capabilities"].as_object_mut().unwrap();
             // Bun's capability order: runtimeProjection, collectiveHistory, ...,
@@ -519,6 +528,18 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
             let body = record(&body)?;
             Ok(super::seat_forward::receive_door(server, peer, Value::Object(body)).await)
         }
+        ("POST", super::seat_op::PATH) => {
+            let body = record(&body)?;
+            Ok(super::seat_op::receive(server, peer, body).await)
+        }
+        // One named seat's handoffs and runtimes (T-17513). Without a scope
+        // each lists this whole node, which stays a local read.
+        ("GET", "/v1/seat-handoffs" | "/v1/seat-handoffs/get" | "/v1/runtimes") => {
+            if !query_has_scope() {
+                return Err(Invalid);
+            }
+            Ok(local(server, method, uri, &headers, Body::empty()).await)
+        }
         ("POST", super::seat_image::PATH) => Ok(super::seat_image::receive(server, body)
             .await
             .unwrap_or_else(IntoResponse::into_response)),
@@ -689,7 +710,7 @@ mod tests {
 
     #[test]
     fn allowlist_names_the_session_writes_once() {
-        assert_eq!(ROUTE_KEYS.len(), 39);
+        assert_eq!(ROUTE_KEYS.len(), 43);
         assert_eq!(
             ROUTE_KEYS.iter().collect::<HashSet<_>>().len(),
             ROUTE_KEYS.len()

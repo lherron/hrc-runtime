@@ -37,16 +37,42 @@ participant without claiming its process. See
 ## Between nodes
 
 Each HRC node answers its configured peers on a separate, token-authenticated
-listener. The `match` in `route_request`, in
-`crates/hrc-native/src/server/placement/federation/peer_listener.rs`, is the
-full list of what a peer can ask. These rules hold across all of it:
+listener, `peer_listener.rs`. A request for a seat runs on the seat's home
+node, whichever node was asked.
+
+The seat operations table is the list of what a node may do to a seat on
+another one. It is `seat_ops.rs`, and like the other files named here it is in
+`crates/hrc-native/src/server/placement/federation`. The daemon serves a route
+only if the table has a row for it, and the row says one of these:
+
+- **Travels:** the request runs on the seat's home. `sender.rs` sends it once
+  and never retries. Ending a seat, clearing it, typing into it and reading its
+  screen share the route `POST /v1/federation/seat-op`, in `seat_op.rs`.
+- **Relayed:** `routing.rs` passes a read or a metadata write, keyed by scope,
+  to the home and returns its answer.
+- **Local:** it runs only on the seat's own node. The row gives the reason.
+- **Not a seat operation:** it is about a node, the fleet or many seats.
+
+To add a route, add its row. To let a new operation travel, add an `Op` to the
+row and a case to `two_node_seat_ops.py`, which fails without one.
+
+The caller of an operation is identified on the node where it was asked,
+because only the daemon that issued a lifecycle credential can verify it. The
+home then decides. From another node, only a Mable operator seat, the seat
+itself, or a local process without a credential may end a seat, clear it or
+drop its continuation.
+
+These rules hold across all of it:
 
 - There is no protocol version. A node learns what a peer serves from
   `capabilities` in its `GET /v1/federation/health` answer.
   `peer_upgrade_required` means that the peer does not serve the request,
   usually because it runs an older release.
-- A peer answers a read for its own node and never forwards it. A read of all
-  nodes asks each one.
+- A peer answers for its own node and never forwards a request again. A read
+  of all nodes asks each one.
+- When a change was sent and its answer was lost, the error is
+  `home_outcome_unknown`, or `steer_outcome_unknown` for a steer. Read the seat
+  before you repeat the request.
 - Finding a seat on a peer gives no right to act on it. Recheck its exact
   scope, lane and host before sending or writing.
 - An unreadable binding registry never means that a scope has no home. The

@@ -147,7 +147,7 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
   log) and needs a second node to drive: source-only. Clear-context and auto-rotate refuse a retired scope (09b63946,
   source-only).
 - Peer health now also advertises `exactStart`, `fencedSteer`, `seatImage` and `seatForward`, and the peer listener
-  serves 39 routes (source count, 2026-12-22, with `GET /v1/transcript-turns` for one named seat's kept turns; `POST /v1/federation/steer`, `/v1/federation/seat-image`, and since T-17111
+  serves 43 routes (source count, 2026-12-26, with `GET /v1/transcript-turns` for one named seat's kept turns; `POST /v1/federation/steer`, `/v1/federation/seat-image`, and since T-17111
   `POST /v1/federation/seat-summon`, `POST /v1/federation/seat-door`, `GET /v1/sessions/revival`,
   `GET /v1/sessions/by-host/:hostSessionId`).
 - Since T-17111 a seat starts and restarts on its home from any node. The kernel's `seat.summon` (plain, `fresh`,
@@ -157,7 +157,13 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
   `POST /v1/sessions/revival`) authorize the module at the origin and route by an optional `scopeRef` to the home's
   `seat-door`. Logs: `seat.summon.forwarded|received`, `seat.door.forwarded|received|refused`. Isolated proof:
   `~/praesidium/var/wrkq-artifacts/T-17111/e2e/seat_forward_e2e.py` (two private owners, one named max3).
-  Peer runtime rows carry `contextReading` (5a55d927, T-16967): `runtime list --all-nodes` on 2026-12-21 had it on 3 of
+- Since T-17513 every seat operation runs on the seat's home from any node, or has a reason not to. The list is
+  `seat_ops.rs`, and the daemon serves a route only if it has a row there. End, clear, drop-continuation, both screen
+  captures, literal input and an unfenced steer go to the home's `POST /v1/federation/seat-op`, and its health answer
+  lists them as `capabilities.seatOps`. Seat handoffs and `GET /v1/runtimes` relay with an exact `scopeRef`. Logs:
+  `seat.op.forwarded|received|refused|outcome_unknown`. Isolated proof, in `just verify`:
+  `crates/hrc-native/e2e/two_node_seat_ops.py`.
+- Peer runtime rows carry `contextReading` (5a55d927, T-16967): `runtime list --all-nodes` on 2026-12-21 had it on 3 of
   20 svc rows and 4 of 38 alphawin rows, while local rows (here and in `runtime list`) never carry it (0 of 3725; read
   it with `runtime inspect`).
 

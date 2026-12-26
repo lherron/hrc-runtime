@@ -713,6 +713,26 @@
     },
     {
       "listener": "peer",
+      "method": "POST",
+      "route": "/v1/federation/seat-op"
+    },
+    {
+      "listener": "peer",
+      "method": "GET",
+      "route": "/v1/seat-handoffs"
+    },
+    {
+      "listener": "peer",
+      "method": "GET",
+      "route": "/v1/seat-handoffs/get"
+    },
+    {
+      "listener": "peer",
+      "method": "GET",
+      "route": "/v1/runtimes"
+    },
+    {
+      "listener": "peer",
       "method": "GET",
       "route": "/v1/sessions/revival"
     },

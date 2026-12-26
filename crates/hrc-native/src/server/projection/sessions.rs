@@ -811,11 +811,26 @@ fn seat_handoffs(
         ApiError::domain(status, code, &message, Some(json!({})))
     };
     let value = match (method.as_str(), path) {
-        ("GET", "/v1/seat-handoffs/get") => server
-            .read()?
-            .resolve_seat_handoff(field("id")?, None)
-            .map_err(fail)?
-            .ok_or_else(|| fail(anyhow::anyhow!("handoff_not_found")))?,
+        ("GET", "/v1/seat-handoffs/get") => {
+            let id = field("id")?;
+            let handoff = server
+                .read()?
+                .resolve_seat_handoff(id, None)
+                .map_err(fail)?
+                .ok_or_else(|| fail(anyhow::anyhow!("handoff_not_found")))?;
+            // A scope finds the seat's home (T-17513), so it has to be right.
+            if let Some(scope) = input["scopeRef"].as_str()
+                && handoff["scopeRef"] != scope
+            {
+                return Err(ApiError::domain(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    format!("handoff {id} does not belong to {scope}"),
+                    Some(json!({"field":"scopeRef","id":id,"scopeRef":scope})),
+                ));
+            }
+            handoff
+        }
         ("GET", "/v1/seat-handoffs") => {
             let scope = input["scopeRef"].as_str();
             let project = input["project"].as_str();

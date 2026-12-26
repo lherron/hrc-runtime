@@ -567,6 +567,7 @@ async fn rotate_and_launch(
                 .into(),
             ),
             claim: None,
+            forwarded: None,
         },
         predecessor,
     )

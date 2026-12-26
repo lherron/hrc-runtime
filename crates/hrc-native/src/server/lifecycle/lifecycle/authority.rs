@@ -67,6 +67,43 @@ pub fn refusal_text(action: &str, target: &str, project: &str, detail: &str) -> 
         "only {OPERATORS}, or Lance, may {action} the HRC server on {target}; request it from mable@{project}:primary ({detail})"
     )
 }
+fn presents_credential(headers: &HeaderMap) -> bool {
+    headers
+        .keys()
+        .any(|key| key.as_str().starts_with("x-hrc-lifecycle-"))
+}
+/// The scope that a caller's lifecycle credential proves. `None` for a caller
+/// that presents none: a process with access to this node's socket. Only this
+/// daemon can verify a credential it issued, so a request that another node
+/// will run is identified here.
+pub fn verified_caller(
+    server: &Server,
+    headers: &HeaderMap,
+    action: &str,
+) -> Result<Option<String>, ApiError> {
+    if !presents_credential(headers) {
+        return Ok(None);
+    }
+    credentials::verify_caller(server, headers)
+        .map(|binding| Some(binding.scope_ref))
+        .map_err(|e| error(action, server.federation.node_id(), e.code, e.detail))
+}
+/// The rule for a seat on another node that ends, clears or drops the
+/// conversation of `scope` (T-17513). `caller` was verified on its own node.
+pub fn authorize_other_node(caller: &str, scope: &str, action: &str) -> Result<(), ApiError> {
+    if caller == scope || mable_operator(caller) {
+        return Ok(());
+    }
+    Err(ApiError::domain(
+        StatusCode::FORBIDDEN,
+        "not_authorized",
+        format!(
+            "only {OPERATORS}, or the seat itself, may {action} {scope} from another node; request it from mable@{}:primary (caller {caller} is not authorized)",
+            project(Some(caller)),
+        ),
+        Some(json!({"caller":caller,"scopeRef":scope})),
+    ))
+}
 /// Operator routes preserve the legacy headerless contract. Any lifecycle
 /// header opts into verified owner authority, including partial credentials.
 /// Termination additionally permits another runtime belonging to this seat.
@@ -76,10 +113,7 @@ pub fn authorize_operator(
     action: &str,
     own_runtime: Option<&str>,
 ) -> Result<(), ApiError> {
-    if !headers
-        .keys()
-        .any(|key| key.as_str().starts_with("x-hrc-lifecycle-"))
-    {
+    if !presents_credential(headers) {
         return Ok(());
     }
     let refusal = |code, scope: Option<&str>, detail: &str| {
@@ -137,10 +171,7 @@ pub fn authorize_principal(
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
     };
-    let lifecycle = headers
-        .keys()
-        .any(|key| key.as_str().starts_with("x-hrc-lifecycle-"));
-    let caller = if lifecycle {
+    let caller = if presents_credential(headers) {
         match credentials::verify_caller(server, headers) {
             Ok(binding) => binding.scope_ref,
             Err(refusal) => format!("unverified runtime ({})", refusal.code),

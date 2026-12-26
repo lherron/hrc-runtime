@@ -181,6 +181,12 @@ pub(crate) fn placement_role(
         Err(e) => Err(e),
     }
 }
+/// A seat selector can name this runtime: it has not ended.
+fn selectable(runtime: &Value) -> bool {
+    !hrc_store::status::SELECTOR_UNAVAILABLE
+        .iter()
+        .any(|s| runtime["status"] == *s)
+}
 impl Snapshot {
     pub(crate) fn fetch(client: &Daemon) -> Result<Self> {
         let runtimes = client.runtimes(vec![])?;
@@ -201,11 +207,7 @@ impl Snapshot {
                 let mut matches = self
                     .runtimes
                     .iter()
-                    .filter(|r| {
-                        !hrc_store::status::SELECTOR_UNAVAILABLE
-                            .iter()
-                            .any(|s| r["status"] == *s)
-                    })
+                    .filter(|r| selectable(r))
                     .filter(|r| {
                         r["scopeRef"] == scope && lane.as_ref().is_none_or(|l| r["laneRef"] == *l)
                     })
@@ -269,25 +271,65 @@ impl Snapshot {
         self.resolve_parsed(raw, parse(raw, Some(client))?, false)
     }
 }
+/// An id, and the scope of the seat that the selector named. HRC finds the
+/// seat's home node by the scope.
+pub(crate) struct OnSeat {
+    pub(crate) id: String,
+    pub(crate) scope: Option<String>,
+}
+impl OnSeat {
+    fn id(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            scope: None,
+        }
+    }
+}
+
 pub(crate) fn runtime(raw: &str, client: &Daemon, latest: bool) -> Result<String> {
+    find_runtime(raw, client, latest, false).map(|found| found.id)
+}
+
+/// The runtime a selector names, on whichever node its seat lives.
+pub(crate) fn runtime_on_seat(raw: &str, client: &Daemon) -> Result<OnSeat> {
+    find_runtime(raw, client, false, true)
+}
+
+fn find_runtime(raw: &str, client: &Daemon, latest: bool, any_node: bool) -> Result<OnSeat> {
     let raw = raw.trim();
     if raw.starts_with("rt-") || raw.starts_with("rt_") {
-        return Ok(raw.into());
+        return Ok(OnSeat::id(raw));
     }
     if raw.starts_with("runtime:")
         && let Selector::Runtime(id) = parse(raw, None)?
     {
-        return Ok(id);
+        return Ok(OnSeat::id(id));
     }
-    let snapshot = Snapshot::fetch(client)?;
+    let mut snapshot = Snapshot::fetch(client)?;
     if snapshot.runtimes.iter().any(|r| r["runtimeId"] == raw) {
-        return Ok(raw.into());
+        return Ok(OnSeat::id(raw));
     }
     if snapshot.sessions.iter().any(|s| s["hostSessionId"] == raw) {
         return Err(mismatch(raw, "hostSessionId"));
     }
-    match snapshot.resolve_parsed(raw, parse(raw, Some(client))?, latest)? {
-        Target::Runtime(id) => Ok(id),
+    let selector = parse(raw, Some(client))?;
+    let scope = match &selector {
+        Selector::Scope(scope, _) => Some(scope.clone()),
+        _ => None,
+    };
+    if any_node
+        && let Some(scope) = &scope
+        && !snapshot
+            .runtimes
+            .iter()
+            .any(|r| r["scopeRef"] == *scope && selectable(r))
+    {
+        // This node runs nothing for the seat. Its home answers this read.
+        let there = client.runtimes(vec![("scopeRef".into(), scope.clone())])?;
+        snapshot.runtimes.extend(there);
+    }
+    match snapshot.resolve_parsed(raw, selector, latest)? {
+        Target::Runtime(id) => Ok(OnSeat { id, scope }),
         Target::Host(_) => Err(mismatch(raw, "host")),
         Target::Message(_) => Err(mismatch(raw, "message")),
         Target::Sequence(_) => Err(mismatch(raw, "message-seq")),
@@ -295,10 +337,19 @@ pub(crate) fn runtime(raw: &str, client: &Daemon, latest: bool) -> Result<String
 }
 
 pub(crate) fn host(raw: &str, client: &Daemon) -> Result<String> {
+    find_host(raw, client, false).map(|found| found.id)
+}
+
+/// The host session a selector names, on whichever node its seat lives.
+pub(crate) fn host_on_seat(raw: &str, client: &Daemon) -> Result<OnSeat> {
+    find_host(raw, client, true)
+}
+
+fn find_host(raw: &str, client: &Daemon, any_node: bool) -> Result<OnSeat> {
     let raw = raw.trim();
-    let snapshot = Snapshot::fetch(client)?;
+    let mut snapshot = Snapshot::fetch(client)?;
     if snapshot.sessions.iter().any(|s| s["hostSessionId"] == raw) {
-        return Ok(raw.into());
+        return Ok(OnSeat::id(raw));
     }
     let mismatch = |kind: &str| {
         Error::selector(
@@ -312,12 +363,22 @@ pub(crate) fn host(raw: &str, client: &Daemon) -> Result<String> {
         return Err(mismatch("runtimeId"));
     }
     let (scope, lane) = match parse(raw, Some(client))? {
-        Selector::Host(id) => return Ok(id),
+        Selector::Host(id) => return Ok(OnSeat::id(id)),
         Selector::Runtime(_) => return Err(mismatch("runtime")),
         Selector::Message(_) => return Err(mismatch("message")),
         Selector::Sequence(_) => return Err(mismatch("message-seq")),
         Selector::Scope(scope, lane) => (scope, lane),
     };
+    if any_node && !snapshot.sessions.iter().any(|s| s["scopeRef"] == scope) {
+        let query = [
+            ("scopeRef".into(), scope.clone()),
+            ("all".into(), "true".into()),
+        ];
+        let there = client.get("/v1/sessions", &query)?;
+        snapshot
+            .sessions
+            .extend(there.as_array().into_iter().flatten().cloned());
+    }
     let matches = snapshot
         .sessions
         .iter()
@@ -357,10 +418,13 @@ pub(crate) fn host(raw: &str, client: &Daemon) -> Result<String> {
             ),
         ));
     }
-    Ok(matches[0]["hostSessionId"]
-        .as_str()
-        .unwrap_or_default()
-        .into())
+    Ok(OnSeat {
+        id: matches[0]["hostSessionId"]
+            .as_str()
+            .unwrap_or_default()
+            .into(),
+        scope: Some(scope),
+    })
 }
 
 /// Metadata addresses continuity directly; they need not have a live runtime.

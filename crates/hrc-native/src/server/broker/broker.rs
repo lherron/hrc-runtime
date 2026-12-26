@@ -1432,6 +1432,7 @@ mod seat_gate_tests {
             runtime_intent: None,
             reason: Some("self-restart".into()),
             claim: None,
+            forwarded: None,
         }
     }
     fn intent() -> Value {

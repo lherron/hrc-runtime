@@ -500,6 +500,20 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         Ok(body) => body,
         Err(_) => return ApiError::bad("request body must be valid JSON", None).into_response(),
     };
+    // T-17513: these operations run on the seat's home, which also applies the
+    // caller rule for them.
+    if !local_only
+        && let Some(response) = federation::seat_op::route(
+            server,
+            &headers,
+            (method.as_str(), uri.path()),
+            &query,
+            &body,
+        )
+        .await
+    {
+        return response;
+    }
     if method == Method::POST && uri.path() == "/v1/terminate" {
         let value = serde_json::from_slice::<Value>(&body).ok();
         let own_runtime = value
@@ -717,12 +731,12 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         }
     } else if method == Method::POST && uri.path() == "/v1/sessions/drop-continuation" {
         match parse_body(&body) {
-            Ok(value) => context::drop_continuation(server, value).await,
+            Ok(value) => context::drop_continuation(server, value, None).await,
             Err(e) => Err(e),
         }
     } else if method == Method::POST && uri.path() == "/v1/clear-context" {
         match parse_body(&body) {
-            Ok(value) => context::clear_context(server, value).await,
+            Ok(value) => context::clear_context(server, value, None).await,
             Err(e) => Err(e),
         }
     } else if method == Method::POST

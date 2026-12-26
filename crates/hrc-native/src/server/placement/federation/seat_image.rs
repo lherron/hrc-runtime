@@ -4,8 +4,9 @@
 //! non-expiring foreign-read memo) so the file lands on the machine that hosts
 //! the seat's terminal. Decode and file I/O run off tokio's async workers.
 use super::{
+    seat_forward::home_unknown,
     seat_ops::SEAT_IMAGE,
-    sender::{self, Failure, Unknown, unavailable},
+    sender::{self, Failure, Unknown, at, unavailable},
     session_home,
 };
 use crate::server::{ApiError, Shared, io, runtime_views, stderr_json, turns::parse};
@@ -77,25 +78,6 @@ fn unsupported_type() -> ApiError {
         "image must be PNG, JPEG, GIF or WebP",
         None,
     )
-}
-
-fn session_home_unknown(scope: &str) -> ApiError {
-    ApiError::domain(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "session_home_unknown",
-        "the registry could not say where this scope is homed",
-        Some(json!({"scopeRef": scope, "retryable": true})),
-    )
-}
-
-/// Name the home on an error this node raises about it.
-fn at(home: &str, mut error: ApiError) -> ApiError {
-    let detail = error.detail.get_or_insert_with(|| json!({}));
-    if detail["reason"] == "peer_upgrade_required" {
-        error.code = "peer_upgrade_required";
-    }
-    detail["homeNodeId"] = home.into();
-    error
 }
 
 pub(crate) fn decode_image(data: &str) -> Result<(Vec<u8>, ImageKind), ApiError> {
@@ -283,11 +265,11 @@ pub async fn handle(server: &Shared, body: Bytes) -> Result<Response, ApiError> 
         Some("local" | "unbound") => store_local(server, &req.session_ref, req.data).await,
         Some("foreign") => {
             let Some(node) = home["nodeId"].as_str() else {
-                return Err(session_home_unknown(&req.scope));
+                return Err(home_unknown(&req.scope));
             };
             on_home(server, node, req.session_ref, req.data).await
         }
-        _ => Err(session_home_unknown(&req.scope)),
+        _ => Err(home_unknown(&req.scope)),
     }
 }
 
@@ -306,7 +288,7 @@ pub async fn receive(server: &Shared, body: Bytes) -> Result<Response, ApiError>
                 Some(json!({"sessionRef": req.session_ref, "homeNodeId": other})),
             ))
         }
-        _ => Err(session_home_unknown(&req.scope)),
+        _ => Err(home_unknown(&req.scope)),
     }
 }
 

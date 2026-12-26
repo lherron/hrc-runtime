@@ -19,6 +19,7 @@ mod routing;
 pub use retirement::retire;
 pub mod seat_forward;
 pub mod seat_image;
+pub mod seat_op;
 pub mod seat_ops;
 pub mod sender;
 pub mod session_home;

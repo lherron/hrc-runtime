@@ -675,6 +675,7 @@ async fn rotation(
                 runtime_intent: req.runtime_intent.cloned(),
                 reason: Some(format!("submission-{}-fresh-context", req.intent)),
                 claim: None,
+                forwarded: None,
             },
         )
         .await

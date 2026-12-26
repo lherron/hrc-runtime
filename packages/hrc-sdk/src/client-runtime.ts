@@ -648,8 +648,14 @@ export class HrcClientRuntimeMethods extends HrcClientTransport {
     return this.postJson<RestartSessionResponse>('/v1/sessions/restart', request)
   }
 
-  async capture(runtimeId: string): Promise<CaptureResponse> {
-    return this.getJson<CaptureResponse>(`/v1/capture?runtimeId=${encodeURIComponent(runtimeId)}`)
+  /** `scopeRef` names the runtime's seat, and reads it on the seat's home node (T-17513). */
+  async capture(
+    runtimeId: string,
+    options: { scopeRef?: string | undefined } = {}
+  ): Promise<CaptureResponse> {
+    const query = new URLSearchParams({ runtimeId })
+    if (options.scopeRef) query.set('scopeRef', options.scopeRef)
+    return this.getJson<CaptureResponse>(`/v1/capture?${query}`)
   }
 
   async getAttachDescriptor(runtimeId: string): Promise<AttachDescriptor> {
