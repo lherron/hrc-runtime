@@ -34,7 +34,7 @@ CASCADE = ['transcript_turns', 'transcript_index_invocations', 'broker_invocatio
 TERMINAL = ('terminated', 'dead', 'stale', 'crashed', 'detached')
 LEDGER_TABLES = ('hrc_events', 'broker_invocation_events')
 GUARD_REASONS = ('external_lifecycle_owner', 'offline_evidence_held', 'active_run', 'unsettled_absorbed_auxiliary',
-                 'live_broker_lease', 'live_tmux', 'live_broker_pid')
+                 'live_broker_lease', 'live_tmux', 'live_broker_pid', 'missing_hrcpty_substrate')
 LIVE_VAR = '/Users/lherron/praesidium/var/'
 DAY = 86_400_000
 
