@@ -2,7 +2,9 @@
 """HRC handoff CLI → native owner → store → kernel, on a private real daemon.
 
 Failure modes: routes absent from native dispatch, caller seat/lane lost,
-blank body or duplicate accepted, stale etag accepted, history lost on owner
+blank body accepted, a seat unable to replace its own handoff, an unread handoff
+from an earlier generation replaced, a short id refused or matched to the wrong
+handoff, stale etag accepted, history lost on owner
 restart, or kernel leaking the body/omitting handoff metadata. Live model
 rotation is separately driven after installation on the assigned task seat.
 """
@@ -11,6 +13,7 @@ import argparse
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -75,15 +78,31 @@ def main():
         status, resolved = http('POST', '/v1/sessions/resolve', {'sessionRef': session, 'create': True})
         assert status == 200, resolved
         cli(['create', '--body-file', '-'], '   ', ok=False)
+        first = cli(['create', '-t', 'Went stale', '--body-file', '-'], 'stale')
+        assert 'replaced' not in first, first
         created = cli(['create', '-t', 'Successor objective', '--body-file', '-'], 'INLINE_BODY_T12248')
+        assert created['replaced'] == {'id': first['id'], 'title': 'Went stale'}, created
+        old = cli(['get', first['id']])
+        assert old['state'] == 'acknowledged' and created['id'] in old['note'], old
         assert created['scopeRef'] == scope and created['laneRef'] == 'main', created
         hid = created['id']
-        cli(['create', '--body-file', '-'], 'duplicate', ok=False)
         assert cli(['get', hid])['body'] == 'INLINE_BODY_T12248'
+        assert cli(['get', hid[:10]])['id'] == hid
+        assert 'handoff_not_found' in cli(['get', hid[:9]], ok=False)
         assert len(cli(['list'])['handoffs']) == 1
         assert cli(['list', '--scope', scope + '/lane:other'])['handoffs'] == []
         cli(['acknowledge', hid, '--if-match', '999', '--note', 'stale'], ok=False)
-        cli(['acknowledge', hid, '--if-match', '1', '--note', 'Consumed'])
+        # The next generation has not read the handoff, so it cannot replace it.
+        status, rotated = http('POST', '/v1/clear-context', {'hostSessionId': resolved['hostSessionId'], 'relaunch': False})
+        assert status == 200, rotated
+        status, refusal = http('POST', '/v1/seat-handoffs', {'scopeRef': scope, 'laneRef': 'main', 'title': 'Overwrite', 'body': 'x'})
+        steps.append(dict(unreadRefusal=refusal, status=status))
+        error = refusal['error']
+        assert status == 409 and error['code'] == 'handoff_pending', refusal
+        pending = error['detail']['pending']
+        assert (pending['id'], pending['etag'], pending['title']) == (hid, 1, 'Successor objective'), refusal
+        assert error['detail']['acknowledge'] in error['message'] and hid in error['detail']['acknowledge'], refusal
+        cli(['acknowledge', hid[:10], '--if-match', '1', '--note', 'Consumed'])
         assert cli(['list'])['handoffs'] == []
         history = cli(['list', '--project', 'hrc-runtime', '--all'])['handoffs']
         assert history[0]['state'] == 'acknowledged' and history[0]['etag'] == 2
@@ -91,8 +110,12 @@ def main():
         # this suite retains native CLI/store/fence and restart durability.
         proc.terminate()
         proc.wait(timeout=30)
+        with sqlite3.connect(root / 'state/state.sqlite') as db:
+            db.execute('UPDATE seat_handoffs SET id=? WHERE id=?', (hid[:10] + '-twin', first['id']))
         up()
         assert cli(['get', hid])['note'] == 'Consumed'
+        ambiguous = cli(['get', hid[:10]], ok=False)
+        assert hid in ambiguous and hid[:10] + '-twin' in ambiguous, ambiguous
         (args.out / 'result.json').write_text(json.dumps({'pass': True, 'handoffId': hid, 'steps': steps}, indent=2) + '\n')
         print(json.dumps({'pass': True, 'handoffId': hid, 'steps': len(steps)}))
     finally:

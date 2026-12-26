@@ -3,7 +3,8 @@
 
 Failure modes: missing-handoff refusal lost, arm fires before its bound turn,
 cancel still rotates, terminal's zero-delay timer never fires, duplicate
-successor delivery, or the new generation compiles with the old continuation.
+successor delivery, a short handoff id refused, the successor prompted with the
+armed handoff after a later one replaced it, or the new generation compiles with the old continuation.
 The negative control cancels the final arm; the execution assertion must fail.
 """
 import argparse
@@ -80,7 +81,15 @@ def main():
 
         active, gate = held_turn('execute')
         assert active['runtimeId'] == seat['runtimeId'], active
-        checks['armExecute'] = cli('arm-execute', ['--handoff', hid], 'restart armed')
+        checks['armExecute'] = cli('arm-execute', ['--handoff', hid[:10]], 'restart armed')
+        armed = s.rows("SELECT payload_json FROM hrc_events WHERE event_kind='session.restart_armed' ORDER BY hrc_seq DESC LIMIT 1")
+        checks['shortIdArmsFullId'] = json.loads(armed[0]['payload_json'])['handoffId'] == hid
+        armed_hid = hid
+        later = s.command('handoff-replace', ['hrc', 'handoff', 'create', '--scope', scope + '/lane:main',
+                          '-t', 'Restart self probe, second', '--body-file', '-'],
+                          stdin='After reading and acknowledging this handoff, reply with exactly SUCCESSOR_OK. Do not restart yourself.\n')
+        hid = later['id']
+        checks['replacedWhileArmed'] = later['replaced']['id'] == armed_hid
         time.sleep(1)
         assert not s.rows("SELECT 1 FROM hrc_events WHERE event_kind='session.restart_executed'")
         checks['deferredUntilTerminal'] = True
@@ -103,6 +112,7 @@ def main():
         checks['freshRuntime'] = delivery['runtimeId'] != active['runtimeId']
         messages = s.rows("SELECT * FROM messages WHERE phase='request'")
         successor = [m for m in messages if hid in m['body'] and 'Fresh context after self-restart' in m['body']]
+        checks['promptedWithLatest'] = payload['handoffId'] == armed_hid and payload['promptedHandoffId'] == hid and not any(armed_hid in m['body'] for m in messages)
         checks['oneSemanticHandoff'] = len(successor) == 1 and successor[0]['message_id'] == delivery['messageId']
         checks['oneSuccessorTurn'] = len(s.rows("SELECT * FROM hrc_events WHERE run_id=? AND event_kind='turn.started'", (delivery['runId'],))) == 1
         compiles = proxy.requests('aspc.compileHarnessInvocation')

@@ -786,10 +786,17 @@ fn seat_handoffs(
             .ok_or_else(|| ApiError::bad(format!("{name} must be a string"), None))
     };
     let fail = |e: anyhow::Error| {
+        if let Some(r) = e.downcast_ref::<hrc_store::HandoffRefusal>() {
+            return ApiError::domain(
+                StatusCode::CONFLICT,
+                r.code,
+                r.to_string(),
+                Some(r.detail.clone()),
+            );
+        }
         let message = e.to_string();
         let code = match message.split(':').next().unwrap_or("") {
             "handoff_not_found" => "handoff_not_found",
-            "handoff_pending" => "handoff_pending",
             "handoff_stale" => "handoff_stale",
             "handoff_not_pending" => "handoff_not_pending",
             "handoff_unknown_seat" => "handoff_unknown_seat",
@@ -798,7 +805,7 @@ fn seat_handoffs(
         };
         let status = match code {
             "handoff_not_found" => StatusCode::NOT_FOUND,
-            "handoff_pending" | "handoff_stale" | "handoff_not_pending" => StatusCode::CONFLICT,
+            "handoff_stale" | "handoff_not_pending" => StatusCode::CONFLICT,
             _ => StatusCode::BAD_REQUEST,
         };
         ApiError::domain(status, code, &message, Some(json!({})))
@@ -806,7 +813,8 @@ fn seat_handoffs(
     let value = match (method.as_str(), path) {
         ("GET", "/v1/seat-handoffs/get") => server
             .read()?
-            .seat_handoff(field("id")?)?
+            .resolve_seat_handoff(field("id")?, None)
+            .map_err(fail)?
             .ok_or_else(|| fail(anyhow::anyhow!("handoff_not_found")))?,
         ("GET", "/v1/seat-handoffs") => {
             let scope = input["scopeRef"].as_str();

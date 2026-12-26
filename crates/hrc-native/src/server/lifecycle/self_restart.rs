@@ -199,7 +199,23 @@ pub async fn handle(
 
     // Validate at the authority boundary, after resolving the credential's seat.
     // Only an HRC seat handoff arms a restart; wrkq's own handoff rows are not read.
-    let stored = server.read()?.seat_handoff(&handoff_id)?;
+    let stored = server
+        .read()?
+        .resolve_seat_handoff(
+            &handoff_id,
+            Some((
+                string(&session["scopeRef"]).as_str(),
+                string(&session["laneRef"]).as_str(),
+            )),
+        )
+        .map_err(|e| match e.downcast_ref::<hrc_store::HandoffRefusal>() {
+            Some(r) => {
+                let mut error = refused(r.code, r.message.clone());
+                error.detail = Some(json!({"refusal":r.code,"matches":r.detail["matches"]}));
+                error
+            }
+            None => e.into(),
+        })?;
     let Some(value) = stored else {
         return Err(refused(
             "handoff_not_found",
@@ -217,6 +233,7 @@ pub async fn handle(
             "handoff belongs to a different seat".into(),
         ));
     }
+    let handoff_id = string(&value["id"]);
     if value["state"] != "pending" {
         return Err(refused(
             "handoff_not_pending",
@@ -518,6 +535,8 @@ async fn execute(server: &Shared, intent: Intent, terminal_seq: i64) -> Result<(
         next["scopeRef"].as_str().unwrap_or(""),
         next["laneRef"].as_str().unwrap_or("main"),
     )?;
+    // A handoff created after the arm replaces the armed one.
+    let prompted = pending.as_ref().map(|value| value["id"].clone());
     let prompt = if let Some(value) = pending {
         seat_handoff_prompt(&value, prior_generation, next_generation)
     } else {
@@ -547,7 +566,7 @@ async fn execute(server: &Shared, intent: Intent, terminal_seq: i64) -> Result<(
         server,
         "session.restart_executed",
         &base(&session, &hrc_store::timestamp(), &intent.runtime_id),
-        &json!({"handoffId":intent.handoff_id(),"priorHostSessionId":intent.host,"nextHostSessionId":next["hostSessionId"],"priorGeneration":prior_generation,"nextGeneration":next_generation,"invocationId":intent.invocation_id,"turnId":intent.turn_id,"terminalHrcSeq":terminal_seq,"delivery":delivery}),
+        &json!({"handoffId":intent.handoff_id(),"promptedHandoffId":prompted,"priorHostSessionId":intent.host,"nextHostSessionId":next["hostSessionId"],"priorGeneration":prior_generation,"nextGeneration":next_generation,"invocationId":intent.invocation_id,"turnId":intent.turn_id,"terminalHrcSeq":terminal_seq,"delivery":delivery}),
     )
 }
 

@@ -5,6 +5,40 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
+/// A refusal whose detail names the handoffs involved.
+#[derive(Debug)]
+pub struct HandoffRefusal {
+    pub code: &'static str,
+    pub message: String,
+    pub detail: Value,
+}
+impl std::fmt::Display for HandoffRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+impl std::error::Error for HandoffRefusal {}
+
+/// The handoff was written before the seat's current generation began, so the
+/// generation that is now writing has not read it.
+fn unread(pending: &Value) -> HandoffRefusal {
+    let (id, etag) = (pending["id"].as_str().unwrap_or(""), &pending["etag"]);
+    let title = match pending["title"].as_str().unwrap_or("").trim() {
+        "" => String::new(),
+        title => format!(" ({title})"),
+    };
+    let acknowledge = format!(
+        "prae seat handoff acknowledge {id} --if-match {etag} -m 'Consumed; <retained context>'"
+    );
+    HandoffRefusal {
+        code: "handoff_pending",
+        message: format!(
+            "an earlier generation of this seat left {id}{title}, etag {etag}, and it is not acknowledged. Read it with `prae seat handoff get {id} --json`, then run `{acknowledge}`"
+        ),
+        detail: json!({"pending":{"id":id,"etag":etag,"title":pending["title"],"createdAt":pending["createdAt"]},"acknowledge":acknowledge}),
+    }
+}
+
 const COLUMNS: &str =
     "id,scope_ref,lane_ref,title,body,state,etag,created_at,acknowledged_at,note,legacy_scope";
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
@@ -26,6 +60,49 @@ impl Store {
                 row,
             )
             .optional()?)
+    }
+    /// A full id, or a prefix with at least 8 hex digits that matches exactly
+    /// one handoff. `seat` (scope, lane) limits which handoffs a prefix can match.
+    pub fn resolve_seat_handoff(
+        &self,
+        id: &str,
+        seat: Option<(&str, &str)>,
+    ) -> Result<Option<Value>> {
+        if let Some(value) = self.seat_handoff(id)? {
+            return Ok(Some(value));
+        }
+        let is_prefix = id.strip_prefix("H-").is_some_and(|rest| {
+            rest.chars()
+                .all(|c| matches!(c, '0'..='9' | 'a'..='f' | '-'))
+                && rest.chars().filter(|c| *c != '-').count() >= 8
+        });
+        if !is_prefix {
+            return Ok(None);
+        }
+        // 'g' sorts after every character an id can hold.
+        let mut stmt = self.sqlite.prepare(&format!(
+            "SELECT {COLUMNS} FROM seat_handoffs WHERE id>=?1 AND id<?1||'g' AND (?2 IS NULL OR (scope_ref=?2 AND lane_ref=?3)) ORDER BY created_at DESC,id DESC"
+        ))?;
+        let mut found = stmt
+            .query_map(
+                params![id, seat.map(|s| s.0), seat.map(|s| storage_lane(s.1))],
+                row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if found.len() > 1 {
+            let matches: Vec<_> = found
+                .iter()
+                .map(|v| json!({"id":v["id"],"title":v["title"],"state":v["state"],"scopeRef":v["scopeRef"]}))
+                .collect();
+            let ids: Vec<_> = found.iter().filter_map(|v| v["id"].as_str()).collect();
+            return Err(HandoffRefusal {
+                code: "handoff_ambiguous",
+                message: format!("{id} matches {}; use a full id", ids.join(", ")),
+                detail: json!({"matches":matches}),
+            }
+            .into());
+        }
+        Ok(found.pop())
     }
     pub fn list_seat_handoffs(
         &self,
@@ -86,6 +163,8 @@ impl Store {
                     .is_some_and(|at| at.with_timezone(&Utc) + Duration::hours(24) > now)
         }))
     }
+    /// A seat's own pending handoff is replaced: no successor has read it. One
+    /// from an earlier generation is refused until this one acknowledges it.
     pub fn create_seat_handoff(
         &mut self,
         scope: &str,
@@ -105,11 +184,21 @@ impl Store {
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("handoff_invalid: project seat required"))?;
         let tx = Transaction::new_unchecked(&self.sqlite, TransactionBehavior::Immediate)?;
-        ensure!(
-            self.pending_seat_handoff(scope, lane)?.is_none(),
-            "handoff_pending: acknowledge the pending seat handoff first"
-        );
         let id = format!("H-{}", uuid::Uuid::new_v4());
+        let replaced = self.pending_seat_handoff(scope, lane)?;
+        if let Some(old) = &replaced {
+            // Both are `timestamp()` strings, which sort by time.
+            if old["createdAt"].as_str() < session["createdAt"].as_str() {
+                return Err(unread(old).into());
+            }
+            tx.execute("UPDATE seat_handoffs SET state='acknowledged',etag=etag+1,acknowledged_at=?,note=? WHERE id=?", params![crate::timestamp(),format!("Replaced by {id} before a successor read it"),old["id"].as_str()])?;
+            append_session_event(
+                &tx,
+                &session,
+                "session.handoff.changed",
+                &json!({"id":old["id"],"state":"acknowledged","replacedBy":id}),
+            )?;
+        }
         tx.execute("INSERT INTO seat_handoffs(id,scope_ref,lane_ref,project_id,title,body,state,created_at) VALUES (?,?,?,?,?,?,'pending',?)", params![id,scope,storage_lane(lane),project,title,body,crate::timestamp()])?;
         append_session_event(
             &tx,
@@ -117,15 +206,19 @@ impl Store {
             "session.handoff.changed",
             &json!({"id":id,"state":"pending"}),
         )?;
-        let value = self.seat_handoff(&id)?.unwrap();
+        let mut value = self.seat_handoff(&id)?.unwrap();
+        if let Some(old) = replaced {
+            value["replaced"] = json!({"id":old["id"],"title":old["title"]});
+        }
         tx.commit()?;
         Ok(value)
     }
     pub fn acknowledge_seat_handoff(&mut self, id: &str, etag: i64, note: &str) -> Result<Value> {
         let tx = Transaction::new_unchecked(&self.sqlite, TransactionBehavior::Immediate)?;
         let value = self
-            .seat_handoff(id)?
+            .resolve_seat_handoff(id, None)?
             .ok_or_else(|| anyhow::anyhow!("handoff_not_found"))?;
+        let id = value["id"].as_str().unwrap();
         ensure!(
             value["etag"].as_i64() == Some(etag),
             "handoff_stale: etag does not match"

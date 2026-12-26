@@ -18,6 +18,7 @@ pub use annotations::{
     ANNOTATION_BODY_MAX, ANNOTATION_QUOTA, Admission, AnnotationFilter, AnnotationKey,
     AnnotationPut, AnnotationRefusal,
 };
+pub use seat_handoffs::HandoffRefusal;
 pub mod attention;
 mod broker;
 pub use broker::{HOST_SESSION_RETIRED, SteerAdmission};
