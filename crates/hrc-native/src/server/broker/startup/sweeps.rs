@@ -379,7 +379,7 @@ fn stale_lease_claims(
 }
 
 /// sweepOrphanedBrokerTmuxLeases (removeDeadSocketFiles + killLiveLeaseServers).
-pub(super) async fn lease_sweep(server: &Shared, grace: i64) -> Result<Value> {
+pub(super) async fn lease_sweep(server: &Shared, grace: i64, include_ipc: bool) -> Result<Value> {
     let mut r = json!({"scanned":0,"killedLiveLeaseServers":0,"settledGoneSupervisors":0,"removedDeadSocketFiles":0,"preservedClaimed":0,"reapedClaimedOrphans":0,"staledClaimedRuntimes":0,"removedBrokerIpcDirs":0,"skippedClaimed":0,"skippedWithinGrace":0,"errors":0});
     let bump = |r: &mut Value, k: &str| r[k] = (r[k].as_i64().unwrap_or(0) + 1).into();
     let dir = server.runtime.join("btmux");
@@ -393,8 +393,13 @@ pub(super) async fn lease_sweep(server: &Shared, grace: i64) -> Result<Value> {
     entries.retain(|e| e.ends_with(".sock") && !e.starts_with(RENDERER_CONTROL_SOCKET_PREFIX));
     entries.sort();
     let mut claims: HashMap<String, Vec<db::Rt>> = HashMap::new();
-    let mut reader = server.open_reader()?;
-    let brokers = db::broker_lease_rows(&reader.sqlite)?;
+    let owner = server.clone();
+    let (mut reader, brokers) = tokio::task::spawn_blocking(move || {
+        let reader = owner.open_reader()?;
+        let brokers = db::broker_lease_rows(&reader.sqlite)?;
+        anyhow::Ok((reader, brokers))
+    })
+    .await??;
     hrcpty_orphans(server, &mut reader, &brokers, &mut r).await;
     for rt in brokers {
         if let Some(socket) = tmux_claim_socket(&rt) {
@@ -555,7 +560,7 @@ pub(super) async fn lease_sweep(server: &Shared, grace: i64) -> Result<Value> {
             );
         }
     }
-    if let Err(e) = ipc_dir_sweep(server, &mut r, grace, now, ttl).await {
+    if include_ipc && let Err(e) = ipc_dir_sweep(server, &mut r, grace, now, ttl).await {
         bump(&mut r, "errors");
         startup_issue("broker orphan ipc dir sweep failed", json!({}), &e);
     }
@@ -1151,14 +1156,34 @@ pub(super) async fn renderer_sweep(
 
 // ── recurring GC (startBrokerLeaseGc / runRecurringBrokerLeaseGc) ─────────────
 
-/// The first recurring pass runs one cadence after boot: startup already
-/// ran the same classifier.
+/// Startup already classified leases. Collect IPC directories now, then
+/// wait one cadence before repeating the full sweep.
 pub fn start_gc(server: &Shared) {
-    if std::env::var("HRC_BROKER_LEASE_GC_ENABLED").as_deref() == Ok("0") {
-        return;
-    }
+    let recurring = std::env::var("HRC_BROKER_LEASE_GC_ENABLED").as_deref() != Ok("0");
     let server = server.clone();
     tokio::spawn(async move {
+        // Directory collection needs no boot barrier. Keep its one-time
+        // pass even when the recurring lease sweep is disabled.
+        {
+            let Some(_write) = server.owner_writes.enter() else {
+                return;
+            };
+            let started = std::time::Instant::now();
+            let ttl =
+                env_ms("HRC_BROKER_TERMINAL_LEASE_TTL_MS").unwrap_or(DEFAULT_TERMINAL_LEASE_TTL_MS);
+            let mut report = json!({"removedBrokerIpcDirs":0,"errors":0});
+            if let Err(e) =
+                ipc_dir_sweep(&server, &mut report, orphan_grace_ms(), now_ms(), ttl).await
+            {
+                startup_issue("broker orphan ipc dir sweep failed", json!({}), &e);
+            } else {
+                report["durationMs"] = (started.elapsed().as_secs_f64() * 1000.0).into();
+                log("info", "broker.startup_ipc_sweep_complete", report);
+            }
+        }
+        if !recurring {
+            return;
+        }
         loop {
             tokio::time::sleep(GC_INTERVAL).await;
             if server
@@ -1195,7 +1220,7 @@ pub(super) async fn gc_once(server: &Shared) {
     }
     // Retained evidence owns its startup/terminal attempts and pending-only
     // 900 s retries; an unrelated lease-GC tick must not enumerate its rows.
-    match lease_sweep(server, DEFAULT_ORPHAN_GRACE_MS).await {
+    match lease_sweep(server, DEFAULT_ORPHAN_GRACE_MS, true).await {
         Ok(broker) => {
             let n = |v: &Value, k: &str| v[k].as_i64().unwrap_or(0);
             let changed = n(&renderer, "removed")

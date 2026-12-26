@@ -501,7 +501,14 @@ pub async fn once(
     threshold: i64,
 ) -> Result<Value, ApiError> {
     if !dry_run {
-        let ids = super::submission_loss::unavailable_runtimes(server)?;
+        // The cold history scan can take seconds. Keep the async worker
+        // available for socket I/O while the caller retains its write fence.
+        let reader = server.clone();
+        let ids = tokio::task::spawn_blocking(move || {
+            super::submission_loss::unavailable_runtimes(&reader)
+        })
+        .await
+        .map_err(anyhow::Error::from)??;
         server.write(|db| {
             let before = db.sqlite.total_changes();
             let tx = db

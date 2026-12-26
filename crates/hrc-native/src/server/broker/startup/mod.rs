@@ -807,12 +807,8 @@ pub async fn reconcile(server: &Shared) -> Result<()> {
     }
     startup_phase("runtime_classification", classification_started);
     let sweeps_started = Instant::now();
-    let grace = std::env::var("HRC_BROKER_ORPHAN_SWEEP_GRACE_MS")
-        .ok()
-        .and_then(|v| v.parse::<i64>().ok())
-        .filter(|v| *v >= 0)
-        .unwrap_or(DEFAULT_ORPHAN_GRACE_MS);
-    match lease_sweep(server, grace).await {
+    let grace = orphan_grace_ms();
+    match lease_sweep(server, grace, false).await {
         // The boot pass settles what the recurring ticks then skip (T-12536).
         Ok(broker) => log(
             "info",
@@ -831,6 +827,14 @@ pub async fn reconcile(server: &Shared) -> Result<()> {
     legacy_sweep(server)?;
     startup_phase("startup_sweeps", sweeps_started);
     warmup(server).await
+}
+
+fn orphan_grace_ms() -> i64 {
+    std::env::var("HRC_BROKER_ORPHAN_SWEEP_GRACE_MS")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|v| *v >= 0)
+        .unwrap_or(DEFAULT_ORPHAN_GRACE_MS)
 }
 
 /// warmDurableBrokerBindings: the single attach authority.
@@ -856,47 +860,65 @@ async fn warmup(server: &Shared) -> Result<()> {
     ] {
         by.insert(c.into(), 0.into());
     }
-    for id in broker_candidates(server)? {
-        let Some(rt) = row(server, &id)? else {
-            continue;
-        };
-        let Some(h) = rt_hosting(&rt).filter(|h| h.endpoint["kind"] == "unix-jsonrpc-ndjson")
-        else {
-            continue;
-        };
-        if skipped(&rt) {
-            continue;
-        }
-        total += 1;
-        let attach_started = Instant::now();
-        let result = if durable(&h) {
-            classify(server, &rt, &h, true).await
-        } else {
-            Err(anyhow::anyhow!(
-                "broker runtime hosting state has no leased substrate"
-            ))
-        };
-        let duration_ms = attach_started.elapsed().as_secs_f64() * 1000.0;
-        match result {
-            Ok(o) => {
-                let c = category(&o);
-                by[c] = (by[c].as_i64().unwrap_or(0) + 1).into();
-                if c == "attached" {
-                    attached += 1;
-                }
-                let mut data = json!({"runtimeId":id,"category":c,"state":o.state,"pid":pid,"durationMs":duration_ms});
-                if let Some(r) = &o.reason {
-                    data["reason"] = r.as_str().into();
-                }
-                log("info", "broker.warmup.runtime", data);
+    // A socket has one attach authority. Drain the batch before reusing
+    // one, and await every replay before admission can reopen.
+    let mut ids = broker_candidates(server)?.into_iter().peekable();
+    while ids.peek().is_some() {
+        let mut sockets = HashSet::new();
+        let mut batch = Vec::new();
+        while batch.len() < 8
+            && let Some(id) = ids.peek()
+        {
+            let Some(rt) = row(server, id)? else {
+                ids.next();
+                continue;
+            };
+            let Some(h) = rt_hosting(&rt)
+                .filter(|h| h.endpoint["kind"] == "unix-jsonrpc-ndjson" && !skipped(&rt))
+            else {
+                ids.next();
+                continue;
+            };
+            if !sockets.insert(h.endpoint["socketPath"].as_str().unwrap_or("").to_owned()) {
+                break;
             }
-            Err(e) => {
-                by["other"] = (by["other"].as_i64().unwrap_or(0) + 1).into();
-                log(
-                    "warn",
-                    "broker.warmup.runtime_error",
-                    json!({"runtimeId":id,"error":format!("{e:#}"),"pid":pid,"durationMs":duration_ms}),
-                );
+            ids.next();
+            batch.push(async move {
+                let attach_started = Instant::now();
+                let result = if durable(&h) {
+                    classify(server, &rt, &h, true).await
+                } else {
+                    Err(anyhow::anyhow!(
+                        "broker runtime hosting state has no leased substrate"
+                    ))
+                };
+                let duration_ms = attach_started.elapsed().as_secs_f64() * 1000.0;
+                (rt.runtime_id, duration_ms, result)
+            });
+        }
+        for (id, duration_ms, result) in futures_util::future::join_all(batch).await {
+            total += 1;
+            match result {
+                Ok(o) => {
+                    let c = category(&o);
+                    by[c] = (by[c].as_i64().unwrap_or(0) + 1).into();
+                    if c == "attached" {
+                        attached += 1;
+                    }
+                    let mut data = json!({"runtimeId":id,"category":c,"state":o.state,"pid":pid,"durationMs":duration_ms});
+                    if let Some(r) = &o.reason {
+                        data["reason"] = r.as_str().into();
+                    }
+                    log("info", "broker.warmup.runtime", data);
+                }
+                Err(e) => {
+                    by["other"] = (by["other"].as_i64().unwrap_or(0) + 1).into();
+                    log(
+                        "warn",
+                        "broker.warmup.runtime_error",
+                        json!({"runtimeId":id,"error":format!("{e:#}"),"pid":pid,"durationMs":duration_ms}),
+                    );
+                }
             }
         }
     }
