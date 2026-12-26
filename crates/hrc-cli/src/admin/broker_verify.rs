@@ -48,6 +48,8 @@ fn provider(provider: Option<&str>, driver: &str) -> &'static str {
         "claude-code"
     } else if provider == Some("google") || driver.contains("antigravity") {
         "antigravity"
+    } else if provider == Some("meta") || driver.contains("muse") {
+        "muse"
     } else {
         "unknown"
     }

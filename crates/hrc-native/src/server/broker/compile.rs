@@ -206,6 +206,10 @@ pub(super) fn launch_execution(record: &Value) -> Option<Value> {
             let effort = launch_arg(args, "--effort");
             (launch_arg(args, "--model"), effort, effort.map(|_| true))
         }
+        Some("muse-cli-hrcpty") => {
+            let effort = launch_arg(args, "--reasoning-effort");
+            (launch_arg(args, "--model"), effort, effort.map(|_| true))
+        }
         _ => (None, None, None),
     };
     let model = model.or_else(|| selection["model"].as_str())?;

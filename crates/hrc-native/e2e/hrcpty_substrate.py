@@ -69,10 +69,12 @@ substituted; hosting, presentation and driver blocks are the producer's bytes.
      (--federation-host) for the peer listener bind.
 Run on the pre-change binary, C1 records the admit refusal (discriminator).
 
-Child-exit leg (T-13961, spec T-13956 §7): scope `...:task:agy-*` compiles an
-antigravity-hrcpty shape (driver antigravity-cli-hrcpty, provider google,
-executionTransport pty); see ChildExitLeg for checks CE.a-e. `--only
-child-exit` runs that leg alone.
+Child-exit leg (T-13961, spec T-13956 §7; T-17477, spec T-17470 §7): scope
+`...:task:agy-*` compiles an antigravity-hrcpty shape (driver
+antigravity-cli-hrcpty, provider google, executionTransport pty) and
+`...:task:muse-*` compiles a muse-hrcpty shape (driver muse-cli-hrcpty,
+provider meta, executionTransport pty); see ChildExitLeg for checks CE.a-e
+and CE.muse.{a,b,c,e,f}. `--only child-exit` runs that leg alone.
 
 Never touches the live daemon (its socket is refused), the live aspd, or any
 shared service. Every process and root it creates is removed on exit.
@@ -224,7 +226,8 @@ class FakeAspd:
         task = context.get('taskId') or ''
         provider, frontend, harness = {'claude-hrcpty': ('anthropic', 'claude-code', 'claude-hrcpty'),
                                        'codex-hrcpty': ('openai', 'codex-cli', 'codex-hrcpty'),
-                                       'antigravity': ('google', 'antigravity', 'antigravity')}.get(
+                                       'antigravity': ('google', 'antigravity', 'antigravity'),
+                                       'muse-hrcpty': ('meta', 'muse-cli', 'muse-hrcpty')}.get(
             task[5:-9] if task.startswith('gate-') else '', ('google', 'antigravity-cli', 'antigravity-hrcpty'))
         return {'schemaVersion': 'aspc-resolve-runtime-declaration-response/v1', 'ok': True,
                 'placement': {'agentRoot': self.agent_root, 'projectRoot': root, 'cwd': root, 'runMode': 'task',
@@ -245,30 +248,40 @@ class FakeAspd:
         tmux = ':task:tmux-' in scope
         driver, host = ('claude-code-tmux', 'tmux') if tmux else ('claude-code-hrcpty', 'hrcpty')
         # T-13961: `...:task:agy-*` compiles the antigravity-hrcpty shape (the
-        # agy TUI is the pty child, as Claude is); everything else is Claude's.
+        # agy TUI is the pty child, as Claude is); T-17477: `...:task:muse-*`
+        # compiles muse-hrcpty; everything else is Claude's.
         agy = ':task:agy-' in scope
+        muse = ':task:muse-' in scope
         provider, harness, recipe = ('anthropic', 'claude' if tmux else 'claude-hrcpty', 'claude-code')
         if agy:
             driver, provider, harness, recipe = 'antigravity-cli-hrcpty', 'google', 'antigravity-hrcpty', 'antigravity'
+        elif muse:
+            driver, provider, harness, recipe = 'muse-cli-hrcpty', 'meta', 'muse-hrcpty', 'muse-cli'
         hosting = {'executionTransport': 'pty', 'terminalRequired': True, 'terminalHost': host,
                    'processExecution': 'broker-process' if tmux else 'supervisor-process'}
         correlation = {k: ident[k] for k in ('requestId', 'hostSessionId', 'operationId', 'runtimeId', 'runId',
                                              'invocationId', 'traceId') if k in ident}
         correlation.update(scopeRef=scope, laneRef='main')
         cwd = req['placement']['cwd']
+        proc_args = ['-u', '-c', CHILD]
+        if muse:
+            proc_args.extend(['--model', 'muse-wonder-1.0', '--reasoning-effort', 'high'])
         spec = {'specVersion': 'harness-broker.invocation/v1', 'invocationId': ident['invocationId'],
-                'harness': {'frontend': 'stub', 'provider': provider, 'driver': driver},
-                'process': {'command': sys.executable, 'args': ['-u', '-c', CHILD], 'cwd': cwd,
+                'harness': {'frontend': 'muse-cli' if muse else 'stub', 'provider': provider, 'driver': driver},
+                'process': {'command': sys.executable, 'args': proc_args, 'cwd': cwd,
                             'env': {'HOME': str(Path.home()), 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'LANG': 'en_US.UTF-8'},
                             'lockedEnv': {}, 'harnessTransport': {'kind': 'pty'}},
                 'interaction': {'mode': 'interactive', 'turnConcurrency': 'single', 'inputQueue': 'fifo'},
                 'driver': {'kind': driver, 'terminalHost': host}, 'correlation': correlation}
+        if req.get('continuation'):
+            cb = req['continuation'].get('broker') or {}
+            spec['continuation'] = {k: cb[k] for k in ('provider', 'kind', 'key') if k in cb}
         start = {'spec': spec}
         if 'initialInputId' in ident:
             text = req['materialization'].get('initialPrompt', '')
             start['initialInput'] = {'inputId': ident['initialInputId'], 'content': [{'type': 'text', 'text': text}]}
         digest = lambda s: hashlib.sha256(s.encode()).hexdigest()
-        tag = 'agy-' + host if agy else host
+        tag = ('muse-' if muse else ('agy-' if agy else '')) + host
         execution = {'recipeId': recipe, 'driver': driver, 'protocol': 'harness-broker/0.2', 'hosting': hosting,
                      'presentationFulfillment': 'intrinsic',
                      'profile': {'profileId': 'profile_stub_' + tag, 'profileHash': digest('profile' + tag),
@@ -445,6 +458,81 @@ class ChildExitLeg:
                           60, 'relaunch turn')
             r.check('CE.e.relaunch-turn-completed', done, runId=out.get('runId'), runtimeId=new_rt)
 
+        # -- muse (T-17477): child exit, broker-verify, meta continuation,
+        #    model/effort label, and revival ---------------------------------
+        muse = self.seat('muse-', 'muse first turn CONT')
+        self.settled(muse)
+        hosting = muse['row']['state'].get('hosting')
+        r.check('CE.muse.a.hosting-recorded', hosting == {'executionTransport': 'pty', 'terminalHost': 'hrcpty'}
+                and muse['row']['state']['selection'].get('harness') == 'muse-hrcpty', hosting=hosting,
+                selection=muse['row']['state'].get('selection'))
+        rd_status, rd_out = r.http('POST', '/v1/runtimes/read', {'runtimeIds': [muse['rt']], 'all': True})
+        rt_exec = (rd_out.get('runtimes') or [{}])[0].get('execution') if isinstance(rd_out, dict) else None
+        r.check('CE.muse.e.model-and-effort-label', rd_status == 200
+                and rt_exec == {'harness': 'muse-hrcpty', 'model': 'muse-wonder-1.0',
+                                'reasoningEffort': 'high', 'effortApplies': True},
+                status=rd_status, execution=rt_exec, response=rd_out)
+        muse_scope = muse['ref'].split('/lane:')[0]
+        cli = subprocess.run([str(r.binary), 'admin', 'broker-verify', 'candidates', muse_scope, '--json'],
+                             capture_output=True, text=True, env={**r.env, 'HRC_METRICS': '0'}, timeout=30)
+        try:
+            labels = [(c['provider'], c['driver']) for c in json.loads(cli.stdout)['candidates']]
+        except (ValueError, KeyError):
+            labels = None
+        r.check('CE.muse.b.broker-verify-muse', cli.returncode == 0 and labels == [('muse', 'muse-cli-hrcpty')],
+                exit=cli.returncode, labels=labels, stdout=cli.stdout[-1500:], stderr=cli.stderr[-500:])
+        cont = r.rows('SELECT continuation_json FROM sessions WHERE host_session_id=?', (muse['host'],))
+        cont = json.loads(cont[0]['continuation_json'] or 'null') if cont else None
+        r.check('CE.muse.c.meta-continuation-recorded', (cont or {}).get('provider') == 'meta'
+                and (cont or {}).get('kind') == 'session' and bool((cont or {}).get('key')), continuation=cont)
+        child, st = self.end_child(muse)
+        j = self.judge(muse)
+        r.check('CE.muse.a.child-exit-dead', self.dead(j), child=child, hrcptyStatus=st, judged=j)
+        rev_status, rev_get = r.http('GET', f'/v1/sessions/revival?hostSessionId={muse["host"]}&expectedGeneration=1')
+        r.check('CE.muse.f.revival-eligible', rev_status == 200 and isinstance(rev_get, dict)
+                and rev_get.get('state') == 'reaped' and rev_get.get('canContinue') is True
+                and rev_get.get('canRecap') is True and rev_get.get('transcriptRuntimeId') == muse['rt'],
+                status=rev_status, response=rev_get)
+        status, out = r.http('POST', '/v1/turns', {'hostSessionId': muse['host'], 'prompt': 'muse relaunch'})
+        muse_new_rt = out.get('runtimeId') if isinstance(out, dict) else None
+        compiles = [json.loads(l) for l in self.aspd_log.read_text().splitlines()]
+        compiles = [f['request']['params']['compileRequest'] for f in compiles
+                    if 'request' in f and f['request'].get('method') == 'aspc.compileHarnessInvocation'
+                    and f['request']['params']['compileRequest']['identity'].get('hostSessionId') == muse['host']]
+        carried = compiles[-1].get('continuation') if len(compiles) >= 2 else None
+        r.check('CE.muse.c.relaunch-carries-meta-continuation', status in (200, 202) and muse_new_rt
+                and muse_new_rt != muse['rt'] and len(compiles) == 2 and compiles[0].get('continuation') is None
+                and (carried or {}).get('hrc', {}).get('provider') == 'meta'
+                and carried['hrc'].get('key') == (cont or {}).get('key')
+                and (carried.get('broker') or {}).get('provider') == 'meta'
+                and (carried.get('broker') or {}).get('kind') == 'session',
+                status=status, response=out, compiles=len(compiles), carried=carried, recorded=cont)
+        if muse_new_rt:
+            done = r.wait(lambda: r.rows("SELECT status FROM runs WHERE run_id=? AND status='completed'", (out.get('runId'),)),
+                          60, 'muse relaunch turn')
+            r.check('CE.muse.c.relaunch-turn-completed', done, runId=out.get('runId'), runtimeId=muse_new_rt)
+        muse_rev = self.seat('muse-rev-', 'muse revival CONT')
+        self.settled(muse_rev)
+        self.end_child(muse_rev)
+        self.judge(muse_rev)
+        rev_post_status, rev_post = r.http('POST', '/v1/sessions/revival', {
+            'hostSessionId': muse_rev['host'], 'expectedGeneration': 1,
+            'requestId': 'rev-muse-' + uuid.uuid4().hex[:8], 'mode': 'continue'})
+        rev_session = rev_post.get('session') if isinstance(rev_post, dict) else None
+        rev_host = (rev_session or {}).get('hostSessionId')
+        rev_rt = (rev_session or {}).get('runtimeId')
+        rev_compiles = [json.loads(l) for l in self.aspd_log.read_text().splitlines()]
+        rev_compiles = [f['request']['params']['compileRequest'] for f in rev_compiles
+                        if 'request' in f and f['request'].get('method') == 'aspc.compileHarnessInvocation'
+                        and rev_host and f['request']['params']['compileRequest']['identity'].get('hostSessionId') == rev_host]
+        rev_harness = ((rev_compiles[-1].get('selectionContext') or {}).get('summonDirectives') or {}).get('harness') if rev_compiles else None
+        r.check('CE.muse.f.revival-launches-muse-hrcpty', rev_post_status == 200 and isinstance(rev_post, dict)
+                and rev_post.get('outcome') == 'started' and bool(rev_rt) and rev_harness == 'muse-hrcpty',
+                status=rev_post_status, response=rev_post, compileHarness=rev_harness)
+        for rid in (muse_new_rt, rev_rt):
+            if rid:
+                r.http('POST', '/v1/terminate', {'runtimeId': rid})
+
         # -- b: codex-hrcpty child exit (control) ----------------------------
         codex = self.seat('codex-ce-', 'codex child-exit control first turn')
         self.settled(codex)
@@ -541,7 +629,11 @@ class GateLeg:
                 # hinted, and observed as aspd reports it for both variants.
                 ('CE.f5.hint-antigravity-passes-gate', 'agy-hint2',
                  {**hint, 'harness': {**hint['harness'], 'id': 'antigravity', 'interactive': False}}, 'antigravity'),
-                ('CE.f6.observed-antigravity-passes-gate', 'gate-antigravity', None, 'antigravity')):
+                ('CE.f6.observed-antigravity-passes-gate', 'gate-antigravity', None, 'antigravity'),
+                # T-17477: Muse Code on hrcpty — hint muse-cli and observed muse-hrcpty.
+                ('CE.f7.hint-muse-cli-passes-gate', 'muse-hint',
+                 {**hint, 'harness': {'id': 'muse-cli', 'provider': 'meta', 'interactive': True}}, 'muse'),
+                ('CE.f8.observed-muse-hrcpty-passes-gate', 'gate-muse-hrcpty', None, 'muse')):
             status, out, observed = self.resolve(task, intent)
             text = json.dumps(out)
             r.check(check, status == 200 and isinstance(out, dict) and out.get('hostSessionId') and observed == [adapter]
@@ -986,7 +1078,7 @@ def main():
                'releaseRoot': str(release_root),
                'worker': {'protocol': 'harness-broker/0.2', 'executable': str(stub), 'argvPrefix': [],
                           'hostedDrivers': ['claude-code-hrcpty', 'claude-code-tmux', 'codex-app-server',
-                                            'antigravity-cli-hrcpty']}}
+                                            'antigravity-cli-hrcpty', 'muse-cli-hrcpty']}}
     (release_root / 'release.json').write_text(json.dumps({**{k: release[k] for k in ('releaseId', 'sourceCommit', 'builtAt')},
                                                            'protocol': 'harness-broker/0.2',
                                                            'hostedDrivers': release['worker']['hostedDrivers']}))

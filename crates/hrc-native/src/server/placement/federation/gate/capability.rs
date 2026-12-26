@@ -60,6 +60,7 @@ fn adapter_id(hint: Option<&Value>, observed: Option<&str>) -> Option<&'static s
         "claude-hrcpty" => Some("claude"),
         "codex-hrcpty" => Some("codex"),
         "antigravity" | "antigravity-hrcpty" => Some("antigravity"),
+        "muse-hrcpty" => Some("muse"),
         _ => None,
     }
 }

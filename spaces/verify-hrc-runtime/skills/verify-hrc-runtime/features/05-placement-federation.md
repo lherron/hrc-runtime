@@ -121,7 +121,7 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
   peer-only `POST /v1/federation/observed-runtimes` (`admin metrics routes --since 7d --listener peer`: count 2,
   errors 0 on 2026-11-23; 23, 0 on 2026-11-30), and since 65d0d507 peers batch-read runtimes over peer `POST
   /v1/runtimes/read` (31927 calls, 0 errors in 7 days, 2026-11-30; feature 4). svc, which hosts the registry, logs `designate_birth.observed|unobserved`, and the
-  enforcing gate maps `claude-hrcpty`, `codex-hrcpty`, `antigravity-hrcpty` and headless `antigravity` (7eed6488) to adapters (T-13961); 0
+  enforcing gate maps `claude-hrcpty`, `codex-hrcpty`, `antigravity-hrcpty`, headless `antigravity` (7eed6488) and `muse-hrcpty` (T-17477) to adapters (T-13961); 0
   `federation.summon_gate.refusal` lines on max3 that day (source-only beyond those reads; 2 in the logs kept on
   2026-12-14, both for unregistered Foundry scratch projects).
 - **The 466 unreadable placement policies are registry data, not a native regression**, and since a46bdc4f they

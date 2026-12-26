@@ -225,6 +225,7 @@ fn eligibility(
         Some(
             "antigravity-hrcpty" | "antigravity-cli-hrcpty" | "antigravity-acp" | "antigravity",
         ) => Some("antigravity-hrcpty"),
+        Some("muse-hrcpty" | "muse-cli-hrcpty") => Some("muse-hrcpty"),
         _ => None,
     };
     if out.harness.is_none()
