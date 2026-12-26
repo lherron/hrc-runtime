@@ -107,6 +107,9 @@ deploy_node() {
     fi
   fi
   say "${label}_EXIT=$rc"
+  if [[ "$node" == alphawin ]]; then
+    grep -F '[check-alphawin]' "$logs/deploy-alphawin-$short.log" >> "$log" || true
+  fi
   (( rc == 0 )) || stop "$node-failed"
   if [[ "$order" == migration ]]; then
     rc=0

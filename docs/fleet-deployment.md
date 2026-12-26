@@ -207,6 +207,17 @@ Readback requires the selected commit, keeper child PID and creation time,
 and this boot's complete broker warmup. A refused restart leaves the
 selection staged. Rerun the recipe from an authorized seat.
 
+The deploy ends with `just check-alphawin`, which you can also run by itself
+from a seat on max3. It starts one test seat, `clod@hrc-runtime:T-17454`, on
+alphawin and waits for its first turn, then checks that no terminal window
+opened on the desktop. It also opens and reconnects terminals from alphawin on
+the calling seat, with no key pressed. A fault fails the deploy, which is
+already live by then; the `[check-alphawin]` line says what broke. The test
+seat never starts while someone is playing: Voxelworld touched in the last five
+minutes, or another program that isn't a browser using the GPU. The check then
+says `HALF CHECKED`: run it again later. Lance allowed that one seat, for this
+check only (2026-12-25).
+
 ### Delta on Linux
 
 Delta is a consumer node. Its ASP and HRC releases build on x86_64 Linux from

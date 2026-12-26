@@ -384,6 +384,10 @@ deploy-alphawin ref="@max3" aspd="@max3" restart="wait":
     #!/usr/bin/env bash
     exec just _deploy-node alphawin alphawin "$1" "$2" "$3" no-publish
 
+# Start the test seat on alphawin and open terminals from it; deploy-alphawin ends with this
+check-alphawin:
+    @bash scripts/check-alphawin.sh
+
 # order=migration adds a schema comparison after each node.
 
 # Wait for post-push verify, then deploy the HRC SHA to svc, max3, and alphawin.
@@ -1082,6 +1086,7 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
 
     if [[ '{{ expected-node }}' == alphawin ]]; then
       bash scripts/windows-release.sh readback "$target_sha" "$aspd_sha"
+      bash scripts/check-alphawin.sh
       exit 0
     fi
     just _node-readback "{{ ssh-target }}" "{{ expected-node }}" "$target_sha" "$aspd_sha" "$aspd_release" "{{ publication }}"
