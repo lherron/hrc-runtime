@@ -626,8 +626,13 @@ impl Node {
         })
     }
 
-    /// `BindingRegistryClient.consult`: `Some` when bound.
+    /// `BindingRegistryClient.consult`: `Some` when bound. Only agent scopes are
+    /// ever bound, so any other (`server:hrc`, the daemon's own events) is
+    /// answered here: the registry fails it as a retryable internal error.
     pub async fn consult(&self, scope: &str) -> Result<Option<Binding>, RegistryError> {
+        if hrc_common::scope::validate_scope(scope).is_err() {
+            return Ok(None);
+        }
         match &self.client {
             Client::Unavailable(reason) => Err(RegistryError::Unreachable(reason.clone())),
             Client::Local(db) => {
