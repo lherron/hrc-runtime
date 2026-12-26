@@ -1,8 +1,7 @@
 # Verdaccio single-authority contract
 
-Status: current as of 2026-12-11. This document supersedes every prior Wave B
-assumption about node-local Verdaccio stores, cross-store mirroring, or max3 as
-a registry authority.
+Mini is the sole authority for shared releases. The hrcdev guest has a
+separate loopback registry for isolated work.
 
 ## Authority and topology
 
@@ -13,7 +12,7 @@ immutable versions through one canonical registry:
 http://mini:4873/
 ```
 
-Mini hosts the only Verdaccio service and writable package store. The service
+Mini hosts the shared Verdaccio service and writable package store. The service
 is operationally owned by `svc`. Every consumer and publisher on `svc`,
 `max3` and `delta` uses the canonical mini endpoint; no independent registry is an
 authorized source or publish target.
@@ -34,8 +33,8 @@ Publisher repositories create coherent timestamped development snapshots:
 - wrkq publishes the corresponding immutable `@wrkq/client` version;
 - agent-control-plane publishes its ACP package set.
 
-Publish each coherent set once to mini. All checkout-local `.npmrc` files,
-publisher defaults, and sync defaults select `http://mini:4873/`. Publication
+Publish each coherent set once to mini. HRC’s checkout-local `.npmrc`,
+publisher default, and sync default select `http://mini:4873/`. Publication
 credentials remain in user configuration and must never be committed.
 
 There is no exact-store mirroring, cross-store reconciliation, or historical
@@ -44,15 +43,12 @@ versions exist in the canonical mini store. Do not rerun a
 timestamp-generating producer install merely to create a second copy on
 another node.
 
-Publication, lockfile selection, installation, and daemon activation are
-separate states:
-
-1. Select and build the owning runtime release.
-2. Publish the coherent package set to mini when it is a canonical producer
-   release.
-3. Select and commit exact package versions in the consumer lock.
-4. Install/build from that pushed source and lock.
-5. Restart the affected daemon and verify its installed release and health.
+For HRC fleet deployment, push the producer commit first. The max3 lane
+installs the selected release, restarts the daemon, and checks the running
+source commit and `runningEqualsInstalled` before publishing. Consumers then
+pin the exact versions in their locks, push those changes, install from the
+pushed locks and verify their own services after activation. See the
+[fleet deployment guide](fleet-deployment.md).
 
 The repository-owned publication commands enforce package-set coherence and
 safe packed manifests:
@@ -66,9 +62,9 @@ just publish
 For HRC, `just install` selects a local atomic release and does not write the
 registry. Only max3's `just publish` may advance the canonical HRC `latest`
 tuple; its selected release must be pushed and contained by `origin/main`.
-Linked worktrees retain their isolated `worktree` channel. The svc, hrcdev
-and delta deployment lanes (`just _deploy-node … no-publish`) consume explicit
-HRC targets and do not publish the shared tuple.
+Linked worktrees retain their isolated `worktree` channel. The svc, hrcdev,
+alphawin and delta deployment lanes (`just _deploy-node … no-publish`) consume
+explicit HRC targets and do not publish the shared tuple.
 
 ## Publish containment: hrcdev
 
@@ -95,9 +91,9 @@ noncanonical worktree package set on the guest passes it the same way:
 VERDACCIO_REGISTRY=http://127.0.0.1:4873/ just publish-worktree
 ```
 
-A guest that must genuinely publish to mini is an operator lifecycle decision
-made by changing its declared `nodeId` in the federation config from an operator
-shell, not by an environment variable.
+Only an operator can change the guest’s role. A change to the declared
+`nodeId` in the federation config requires an authorized restart because
+the running daemon takes precedence over the file.
 
 ## Canonical service supervision
 
@@ -139,6 +135,7 @@ Verify the canonical endpoint from `svc`, `max3` and `delta`:
 curl -fsS http://mini:4873/-/ping
 npm view <package>@<exact-version> version \
   --registry http://mini:4873/
+# In an isolated checkout outside the shared development workspace
 bun install --frozen-lockfile
 ```
 

@@ -13,9 +13,10 @@ one.
 - **A missing key is not a null value.** `hrc server status --json` has no
   top-level `runningEqualsInstalled`; it lives at `.release.runningEqualsInstalled`
   and `.api.release.runningEqualsInstalled`. Querying the top level returns
-  empty, which reads exactly like the daemon answering `null` — and got reported
-  as a health-field bug that did not exist. Name the full path, and treat an
-  empty answer as "wrong path" until you have proved the path is right.
+  `null` in jq, just like an explicit null. For the installed node, check
+  `prae node get --json | jq -e '.result.status.release | .mode == "atomic" and .runningEqualsInstalled == true'`.
+  To distinguish a missing field from a mismatch, inspect
+  `.result.status.release | has("runningEqualsInstalled")`.
 - **`_` is a wildcard in SQL `LIKE`.** `LIKE '%submission_…_50%'` matched
   essentially every event on the runtime and returned 110 KB of noise that looked
   like data. Use `json_extract(col, '$.id') = '<literal>'` for an id.
@@ -27,21 +28,20 @@ one.
   into an attribution about who is holding what.
 - **Never integrity-check a `cp` of the live state DB.** `state.sqlite` is
   WAL-mode and the daemon writes continuously, so a plain `cp` (even with the
-  `-wal` sidecar) is a TORN copy: `PRAGMA integrity_check` on it returns dozens
-  of `wrong # of entries in index` lines that say nothing about the real store.
+  `-wal` sidecar) can produce a torn copy. `PRAGMA integrity_check` can then report
+  `wrong # of entries in index` even when the live store is sound.
   Snapshot with `sqlite3 -readonly <db> "VACUUM INTO '<snap>'"`, which is
-  consistent and answers `ok`. Use the snapshot for migration dry runs too.
-- **A piped `git push` tells you nothing about whether it worked.** `git push |
-  tail -3` reports the exit code of `tail`, so a `! [remote rejected] … cannot
-  lock ref` scrolls past and any `&& echo PUSHED` still fires. This repo is a
-  SHARED worktree with several agents landing at once, so a lost push race is
-  routine, not exotic. Capture the status: `git push > /tmp/push.log 2>&1; echo
-  $?`, and confirm with `git status -sb` showing no `ahead` — an unpushed commit
-  does not exist for anyone else.
-- **`runtimes.updated_at` is a heartbeat.** Live runtime rows refresh it every
-  ~5 s with no request in flight, so a before/after diff "changes" even when
-  nothing touched the runtime. Prove "runtime untouched" by `status`,
-  `active_invocation_id`, and `runtime_state_json.broker.brokerPid`.
+  consistent. Run `PRAGMA integrity_check` on that snapshot and require `ok`.
+  Use the snapshot for migration dry runs too.
+- **A pipeline can hide a rejected push.** Without `pipefail`, the status of
+  `git push | tail -3` comes from `tail`. Run `git push` directly and check its
+  exit status. Confirm that `git status -sb` shows no `ahead` against the
+  intended upstream. Another agent may have pushed while you were working.
+- **`runtimes.updated_at` alone cannot identify a turn.** The broker controller
+  schedules a probe every five seconds while bound. That interval gives no
+  guarantee about when a runtime row changes. Compare `status`,
+  `active_invocation_id`, and `runtime_state_json.broker.brokerPid` for the same
+  runtime. Check events over the interval to catch changes between snapshots.
 - **A warmup count hides which brokers failed.** `broker.warmup.complete`
   reporting the same `attached`/`total` after a restart says nothing about
   whether the SAME runtimes are unreachable, and its `byCategory` counts name no

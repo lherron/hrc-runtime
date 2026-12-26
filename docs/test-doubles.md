@@ -8,14 +8,19 @@ operator summary.
 
 ## 1. Doubles are typed against production
 
-**A double** is a declaration in a test source (anything under `__tests__/`, or
-named `*.test.ts` / `*.fixture.ts`, in `packages/` or `scripts/`) whose name
-starts with `fake`/`stub`/`mock` (`fakeClient`, `FakeClock`, `stub_x`, `mock`)
-or ends in `Double` (`tmuxManagerDouble`), and which defines a shape: a class, a
+The checker scans tracked `.ts` and `.tsx` files in `packages/` and `scripts/`
+under `__tests__/` or with a `.test` or `.fixture` suffix before the extension.
+It skips `.d.ts` files.
+
+**A double** has a name matching `/^(fake|stub|mock|Fake|Stub|Mock)([A-Z0-9_$]|$)|[a-z0-9]Double$/`.
+For example, `fakeClient`, `FakeClock`, `stub_x`, `mock` and `tmuxManagerDouble`
+match. The lowercase continuation in `fakeout` prevents a match.
+
+The declaration must define a shape, such as a class, a
 function, or a variable initialized with an object literal, arrow function or
 function expression. `const fake = new FakeClock()` and `const stubServer =
-Bun.serve(...)` are not doubles; their type comes from what built them. A
-function returning `void` or `Promise<void>` installs a double and is not one.
+Bun.serve(...)` derive their types from their initializers and fall outside
+the rule. The checker skips a function explicitly returning `void` or `Promise<void>`.
 
 **Typed** means `implements X` on a class, a return type on a function, or a
 type annotation or trailing `satisfies X` on an object literal, where `X` names
@@ -25,9 +30,8 @@ does not count. Neither does `any`, `unknown`, `object`, `{}`, `Function` or
 `Record<K, unknown>`.
 
 **Conforming** means typed and with no type error inside the declaration.
-Package tsconfigs exclude `*.test.ts`, so `tsc` never checks a test file; the
-check type-checks the files that declare typed doubles itself and counts only
-the errors that start inside a double.
+Package tsconfigs exclude `*.test.ts` by default. The checker type-checks
+files containing typed doubles and counts only errors that start inside a double.
 
 Prefer `satisfies`:
 
@@ -85,6 +89,6 @@ listed one, requires a captured fixture. There is no big-bang recapture.
    fixture (the check requires its file name to appear in a test file outside
    the `@captured` tag) and assert the double's output has the captured shape.
 
-The check fails if the fixture is missing, is not under `fixtures/captured/`,
+The check fails if the fixture is missing, is not under `__tests__/fixtures/captured/`,
 names the wrong producer, lacks `producerVersion`, `capturedAt`, `request` or
-`response`, or is read by no test.
+`response`, or has no filename reference outside the tag.
