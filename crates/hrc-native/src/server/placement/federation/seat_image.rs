@@ -3,7 +3,11 @@
 //! Routing uses `session_home::home` (max 5s registry cache, never the
 //! non-expiring foreign-read memo) so the file lands on the machine that hosts
 //! the seat's terminal. Decode and file I/O run off tokio's async workers.
-use super::{claim_start, request_headers, session_home, transport_text};
+use super::{
+    seat_ops::SEAT_IMAGE,
+    sender::{self, Failure, Unknown, unavailable},
+    session_home,
+};
 use crate::server::{ApiError, Shared, io, runtime_views, stderr_json, turns::parse};
 use axum::{
     Json,
@@ -17,17 +21,13 @@ use std::{
     fs::OpenOptions,
     io::Write,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 pub const ROUTE: &str = "/v1/sessions/images";
 pub const PATH: &str = "/v1/federation/seat-image";
 pub const FIELDS: [&str; 2] = ["sessionRef", "data"];
-pub const CAPABILITY: &str = "seatImage";
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;
 const MAX_BASE64_LEN: usize = MAX_BYTES.div_ceil(3) * 4;
-const LABEL: &str = "seat image";
-const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ImageKind {
@@ -85,19 +85,6 @@ fn session_home_unknown(scope: &str) -> ApiError {
         "session_home_unknown",
         "the registry could not say where this scope is homed",
         Some(json!({"scopeRef": scope, "retryable": true})),
-    )
-}
-
-fn unavailable(home: &str, message: impl Into<String>, cause: Option<String>) -> ApiError {
-    let mut detail = json!({"homeNodeId": home, "retryable": true});
-    if let Some(cause) = cause {
-        detail["cause"] = cause.into();
-    }
-    ApiError::domain(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "runtime_unavailable",
-        message,
-        Some(detail),
     )
 }
 
@@ -243,7 +230,7 @@ async fn store_local(
     .into_response())
 }
 
-async fn forward(
+async fn on_home(
     server: &Shared,
     home: &str,
     session_ref: String,
@@ -257,63 +244,35 @@ async fn forward(
     })
     .await
     .map_err(anyhow::Error::from)??;
-
-    let Some(peer) = server.federation.peer(home) else {
-        return Err(unavailable(
-            home,
-            "the seat's home is not a configured peer",
-            None,
-        ));
+    let answered = |status: StatusCode, body: &Value| {
+        if status.is_success() {
+            body["path"].is_string()
+                && body["node"].is_string()
+                && body["mediaType"].is_string()
+                && body["bytes"].is_u64()
+        } else {
+            body["error"]["code"].is_string()
+        }
     };
-    claim_start::require_capability(server, peer, LABEL, CAPABILITY)
+    sender::send(server, &SEAT_IMAGE, home, wire_body, answered)
         .await
-        .map_err(|e| at(home, e))?;
-    let url = claim_start::url(peer, LABEL, PATH).map_err(|e| at(home, e))?;
-    let response = server
-        .federation
-        .http_client()
-        .post(url)
-        .bearer_auth(&peer.token)
-        .headers(request_headers())
-        .header("content-type", "application/json")
-        .body(wire_body)
-        .timeout(TIMEOUT)
-        .send()
-        .await
-        .map_err(|error| {
-            unavailable(
+        .map(sender::Answer::relay)
+        .map_err(|failure| match failure {
+            Failure::NoPeer => unavailable(home, "the seat's home is not a configured peer", None),
+            Failure::Unhealthy { cause, status } => {
+                sender::unhealthy(home, &SEAT_IMAGE, cause, status)
+            }
+            Failure::Upgrade { .. } => at(home, sender::upgrade_required(home, &SEAT_IMAGE)),
+            Failure::NotConnected(cause) | Failure::Unknown(Unknown::NoAnswer(cause)) => {
+                unavailable(home, "the seat's home is unreachable", Some(cause))
+            }
+            Failure::Unknown(Unknown::Unreadable(cause)) => unavailable(
                 home,
-                "the seat's home is unreachable",
-                Some(transport_text(&error)),
-            )
-        })?;
-    let status = response.status();
-    let body: Value = response.json().await.map_err(|error| {
-        unavailable(
-            home,
-            "the seat's home returned an unreadable answer",
-            Some(error.to_string()),
-        )
-    })?;
-    if status == StatusCode::NOT_FOUND && body["error"]["code"] == "not_found" {
-        return Err(at(home, claim_start::upgrade_required(home, LABEL)));
-    }
-    let answered = if status.is_success() {
-        body["path"].is_string()
-            && body["node"].is_string()
-            && body["mediaType"].is_string()
-            && body["bytes"].is_u64()
-    } else {
-        body["error"]["code"].is_string()
-    };
-    if !answered {
-        return Err(unavailable(
-            home,
-            format!("malformed answer (HTTP {status})"),
-            None,
-        ));
-    }
-    Ok(claim_start::relay(status, &body))
+                "the seat's home returned an unreadable answer",
+                Some(cause),
+            ),
+            Failure::Unknown(malformed) => unavailable(home, malformed.cause(), None),
+        })
 }
 
 /// Local door: `POST /v1/sessions/images`.
@@ -326,7 +285,7 @@ pub async fn handle(server: &Shared, body: Bytes) -> Result<Response, ApiError> 
             let Some(node) = home["nodeId"].as_str() else {
                 return Err(session_home_unknown(&req.scope));
             };
-            forward(server, node, req.session_ref, req.data).await
+            on_home(server, node, req.session_ref, req.data).await
         }
         _ => Err(session_home_unknown(&req.scope)),
     }

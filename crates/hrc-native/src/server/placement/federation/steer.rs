@@ -2,7 +2,11 @@
 //! makes at most one POST and returns the home's own answer; the home owns
 //! admission, delivery and replay. `not_written` is said only while the home
 //! cannot have received the text.
-use super::{claim_start, foreign_read_home, log, request_headers, transport_text};
+use super::{
+    foreign_read_home, log,
+    seat_ops::FENCED_STEER,
+    sender::{self, Failure},
+};
 use crate::server::{
     ApiError, Shared, runtime_views,
     turns::{
@@ -13,7 +17,6 @@ use crate::server::{
 };
 use axum::{http::StatusCode, response::Response};
 use serde_json::{Value, json};
-use std::time::Duration;
 
 pub const PATH: &str = "/v1/federation/steer";
 pub const FIELDS: [&str; 7] = [
@@ -29,8 +32,6 @@ pub const FIELDS: [&str; 7] = [
 pub fn capabilities() -> Value {
     json!({"fencedSteer":true})
 }
-const LABEL: &str = "fenced steer";
-const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The node that answers for the steer's seat, when it is another one.
 async fn foreign_home(
@@ -48,7 +49,7 @@ pub async fn route(server: &Shared, req: &parse::Submission) -> Result<Option<Re
     }
     match foreign_home(server, req).await.map_err(not_written)? {
         None => Ok(None),
-        Some(home) => forward(server, &home, req).await.map(Some),
+        Some(home) => on_home(server, &home, req).await.map(Some),
     }
 }
 
@@ -94,7 +95,7 @@ fn at(home: &str, mut error: ApiError) -> ApiError {
     error
 }
 
-async fn forward(
+async fn on_home(
     server: &Shared,
     home: &str,
     req: &parse::Submission,
@@ -106,66 +107,42 @@ async fn forward(
             "responseFormat",
         )));
     }
-    let Some(peer) = server.federation.peer(home) else {
-        return Err(refused(unavailable(
-            "the seat's home is not a configured peer",
-            json!({"retryable":true}),
-        )));
-    };
-    claim_start::require_capability(server, peer, LABEL, "fencedSteer")
-        .await
-        .map_err(refused)?;
-    let sent = server
-        .federation
-        .http_client()
-        .post(claim_start::url(peer, LABEL, PATH).map_err(refused)?)
-        .bearer_auth(&peer.token)
-        .headers(request_headers())
-        .header("content-type", "application/json")
-        .body(wire(req).to_string())
-        .timeout(TIMEOUT)
-        .send()
-        .await;
-    let unknown = |cause: String| {
-        log(
-            "warn",
-            "federation.steer.outcome_unknown",
-            json!({"target":req.target,"homeNodeId":home,"idempotencyKey":req.idempotency_key,"cause":cause}),
-        );
-        ApiError::domain(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "steer_outcome_unknown",
-            "the seat's home may have received this text; repeat it with the same idempotencyKey to learn the outcome",
-            Some(json!({"homeNodeId":home,"retryable":true,"cause":cause})),
-        )
-    };
-    let response = match sent {
-        Ok(response) => response,
-        // The connection was never made, so no byte of the text left this node.
-        Err(error) if error.is_connect() => {
-            return Err(refused(unavailable(
-                "the seat's home is unreachable",
-                json!({"retryable":true,"cause":transport_text(&error)}),
-            )));
+    let answered = |status: StatusCode, body: &Value| {
+        if status.is_success() {
+            body["admission"].is_string() || body["runId"].is_string()
+        } else {
+            body["error"]["code"].is_string()
         }
-        Err(error) => return Err(unknown(transport_text(&error))),
     };
-    let status = response.status();
-    let body: Value = response
-        .json()
+    sender::send(server, &FENCED_STEER, home, wire(req).to_string(), answered)
         .await
-        .map_err(|error| unknown(error.to_string()))?;
-    // A peer without the route read none of it.
-    if status == StatusCode::NOT_FOUND && body["error"]["code"] == "not_found" {
-        return Err(refused(claim_start::upgrade_required(home, LABEL)));
-    }
-    let answered = if status.is_success() {
-        body["admission"].is_string() || body["runId"].is_string()
-    } else {
-        body["error"]["code"].is_string()
-    };
-    if !answered {
-        return Err(unknown(format!("malformed answer (HTTP {status})")));
-    }
-    Ok(claim_start::relay(status, &body))
+        .map(sender::Answer::relay)
+        .map_err(|failure| match failure {
+            Failure::NoPeer => refused(unavailable(
+                "the seat's home is not a configured peer",
+                json!({"retryable":true}),
+            )),
+            Failure::Unhealthy { cause, status } => {
+                refused(sender::unhealthy(home, &FENCED_STEER, cause, status))
+            }
+            Failure::NotConnected(cause) => refused(unavailable(
+                "the seat's home is unreachable",
+                json!({"retryable":true,"cause":cause}),
+            )),
+            Failure::Upgrade { .. } => refused(sender::upgrade_required(home, &FENCED_STEER)),
+            Failure::Unknown(unknown) => {
+                let cause = unknown.cause();
+                log(
+                    "warn",
+                    "federation.steer.outcome_unknown",
+                    json!({"target":req.target,"homeNodeId":home,"idempotencyKey":req.idempotency_key,"cause":cause}),
+                );
+                ApiError::domain(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "steer_outcome_unknown",
+                    "the seat's home may have received this text; repeat it with the same idempotencyKey to learn the outcome",
+                    Some(json!({"homeNodeId":home,"retryable":true,"cause":cause})),
+                )
+            }
+        })
 }

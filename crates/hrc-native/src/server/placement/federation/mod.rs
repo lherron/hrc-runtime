@@ -2,7 +2,6 @@
 //! registry-http-client.ts, registry-local-client.ts, registry-attempt.ts,
 //! registry-reply.ts) and the one home-authority resolution
 //! (home-authority.ts) that locate and scope-read routing share.
-pub mod claim_start;
 #[cfg(test)]
 mod designation_tests;
 pub(super) mod gate;
@@ -20,6 +19,8 @@ mod routing;
 pub use retirement::retire;
 pub mod seat_forward;
 pub mod seat_image;
+pub mod seat_ops;
+pub mod sender;
 pub mod session_home;
 #[cfg(test)]
 mod session_home_tests;

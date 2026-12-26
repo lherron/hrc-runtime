@@ -2,7 +2,12 @@
 //! handleInterrupt/handleTerminate, runtime-control-handlers/interrupt-terminate.ts,
 //! broker-dispose.ts, bc-rpc.ts dispose).
 use super::{
-    ApiError, Shared, controller, federation, hrcpty, lease,
+    ApiError, Shared, controller,
+    federation::{
+        seat_ops::INTERRUPT,
+        sender::{self, Failure, Unknown},
+    },
+    hrcpty, lease,
     projection::{db, events},
     restart::{self, Seat},
     turns::admission::{active_turn_submissions, unavailable},
@@ -28,7 +33,6 @@ struct Action {
 }
 
 const INPUT_NOT_EXECUTING: &str = "input is not in the executing turn; interrupt skipped";
-const FORWARD_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct Terminate {
     drop_continuation: Option<bool>,
@@ -223,26 +227,15 @@ fn touch(db: &Connection, runtime_id: &str, now: &str) -> anyhow::Result<()> {
     )
 }
 
-/// Relay an interrupt to the runtime's home node over the peer protocol, one
-/// hop: the peer runs it locally and its response returns unchanged.
-async fn forward_interrupt(
+/// An interrupt on the runtime's home node, which the caller named. The home
+/// runs it and its answer returns unchanged.
+async fn interrupt_on_home(
     server: &Shared,
     node: &str,
     body: &Value,
 ) -> Result<Response, ApiError> {
-    let peer = server.federation.peer(node).ok_or_else(|| {
-        ApiError::domain(
-            StatusCode::NOT_FOUND,
-            "unknown_node",
-            format!("{node} is not a configured federation peer"),
-            Some(json!({"targetNode":node})),
-        )
-    })?;
     let mut forwarded = object(body)?;
     forwarded.remove("node");
-    let url = reqwest::Url::parse(&peer.endpoint)
-        .and_then(|base| base.join("/v1/federation/interrupt"))
-        .map_err(|e| anyhow::anyhow!("peer {node} endpoint: {e}"))?;
     let unreachable = |message: String| {
         ApiError::domain(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -251,36 +244,25 @@ async fn forward_interrupt(
             Some(json!({"targetNode":node,"retryable":true})),
         )
     };
-    let response = server
-        .federation
-        .http_client()
-        .post(url)
-        .bearer_auth(&peer.token)
-        .headers(federation::request_headers())
-        .json(&forwarded)
-        .timeout(FORWARD_TIMEOUT)
-        .send()
+    let body = Value::Object(forwarded).to_string();
+    sender::send(server, &INTERRUPT, node, body, |_, _| true)
         .await
-        .map_err(|error| {
-            unreachable(format!(
-                "could not reach {node} over federation: {}",
-                federation::transport_text(&error)
-            ))
-        })?;
-    let status =
-        StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let bytes = response.bytes().await.map_err(|error| {
-        unreachable(format!(
-            "{node} interrupt response was cut off: {}",
-            federation::transport_text(&error)
-        ))
-    })?;
-    let mut relayed = (status, bytes).into_response();
-    relayed.headers_mut().insert(
-        "content-type",
-        axum::http::HeaderValue::from_static("application/json; charset=utf-8"),
-    );
-    Ok(relayed)
+        .map(sender::Answer::relay)
+        .map_err(|failure| match failure {
+            Failure::NoPeer => ApiError::domain(
+                StatusCode::NOT_FOUND,
+                "unknown_node",
+                format!("{node} is not a configured federation peer"),
+                Some(json!({"targetNode":node})),
+            ),
+            Failure::Unknown(Unknown::Unreadable(cause)) => {
+                unreachable(format!("{node} interrupt response was cut off: {cause}"))
+            }
+            Failure::NotConnected(cause) | Failure::Unknown(Unknown::NoAnswer(cause)) => {
+                unreachable(format!("could not reach {node} over federation: {cause}"))
+            }
+            other => unreachable(format!("could not reach {node} over federation: {other:?}")),
+        })
 }
 
 pub async fn interrupt(server: &Shared, raw: Value) -> Result<Response, ApiError> {
@@ -288,7 +270,7 @@ pub async fn interrupt(server: &Shared, raw: Value) -> Result<Response, ApiError
     if let Some(node) = body.node.as_deref()
         && node != server.federation.node_id()
     {
-        return forward_interrupt(server, node, &raw).await;
+        return interrupt_on_home(server, node, &raw).await;
     }
     let rt = available(known(server, &body.runtime_id)?)?;
     if let Some(input) = &body.input_id {

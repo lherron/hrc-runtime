@@ -257,7 +257,7 @@ fn utf16_prefix(text: &str, max: usize) -> String {
     String::from_utf16_lossy(&text.encode_utf16().take(max).collect::<Vec<_>>())
 }
 fn route(method: &str, path: &str) -> String {
-    if EXACT.contains(&(method, path)) {
+    if RETIRED.contains(&(method, path)) {
         return path.into();
     }
     if method == "GET" {
@@ -286,8 +286,7 @@ fn route(method: &str, path: &str) -> String {
             return "/v1/active-run-contributions/:inputApplicationId".into();
         }
     }
-    // Native-only routes are absent from the retained Bun inventory. Use
-    // dispatch's own exact inventory after normalizing parameterized paths.
+    // Dispatch's own inventory, after normalizing parameterized paths.
     if let Ok(method) = axum::http::Method::from_bytes(method.as_bytes())
         && super::implemented(&method, path)
     {

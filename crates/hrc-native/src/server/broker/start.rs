@@ -11,7 +11,13 @@
 //! under the same idempotency key replays that claim.
 use super::{
     ApiError, Shared, attached, context,
-    federation::{claim_start, gate, policy::ROSTER_SLOT_TOKENS, summon},
+    federation::{
+        gate,
+        policy::ROSTER_SLOT_TOKENS,
+        seat_ops::{EXACT_START, Op, ROSTER_CONFIRM, ROSTER_START},
+        sender::{self, Failure, Unknown},
+        summon,
+    },
     turns::{admission::unavailable, parse},
 };
 use axum::{
@@ -138,6 +144,40 @@ async fn claim_start(
         false => None,
     };
     claim.start_routed(server, route, None).await
+}
+
+/// One claim-and-start on the scope's home. This node sends only the canonical
+/// request; the home derives placement again and owns the claim.
+async fn start_on_home(
+    server: &Shared,
+    home: &str,
+    policy: &str,
+    request: &Value,
+) -> Result<Response, ApiError> {
+    let (op, kind): (&Op, _) = match policy {
+        "reject" => (&EXACT_START, "exact-scope"),
+        "confirm" => (&ROSTER_CONFIRM, "suffix-roster"),
+        _ => (&ROSTER_START, "suffix-roster"),
+    };
+    let label = op.label;
+    let unavailable = |cause: String| {
+        sender::unavailable(home, format!("remote {label} is unavailable"), Some(cause))
+    };
+    sender::send(server, op, home, request.to_string(), sender::coded)
+        .await
+        .map(sender::Answer::relay)
+        .map_err(|failure| match failure {
+            Failure::NoPeer => {
+                sender::unavailable(home, format!("{kind} home is not a configured peer"), None)
+            }
+            Failure::Unhealthy { cause, status } => sender::unhealthy(home, op, cause, status),
+            Failure::Upgrade { .. } => sender::upgrade_required(home, op),
+            Failure::Unknown(Unknown::Malformed(status)) => unavailable(format!(
+                "peer {label} refused with malformed response (HTTP {status})"
+            )),
+            Failure::NotConnected(cause) => unavailable(cause),
+            Failure::Unknown(unknown) => unavailable(unknown.cause()),
+        })
 }
 
 pub async fn force_claim(
@@ -569,8 +609,7 @@ impl Claim {
                     ),
                 ));
             }
-            return claim_start::send(server, &home, self.policy == "reject", &self.canonical)
-                .await;
+            return start_on_home(server, &home, self.policy, &self.canonical).await;
         }
         // preflightExactScope / preflightSuffixRosterFamily: every member the
         // claim could land on must be authoritative here before anything mutates.

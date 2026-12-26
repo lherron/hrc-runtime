@@ -15,7 +15,12 @@
 //! Routing uses `session_home::home` (5 s registry cache). A forward is never
 //! queued or retried; an unreachable home is refused naming it. A received
 //! request never forwards again.
-use super::{claim_start, gate, request_headers, session_home, transport_text};
+use super::{
+    gate,
+    seat_ops::{Op, SEAT_DOOR, SEAT_SUMMON},
+    sender::{self, Answer, Failure, Unknown},
+    session_home,
+};
 use crate::server::{ApiError, Shared, stderr_json};
 use axum::{
     Json,
@@ -24,15 +29,10 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::time::Duration;
 
 pub const SUMMON_PATH: &str = "/v1/federation/seat-summon";
 pub const DOOR_PATH: &str = "/v1/federation/seat-door";
-pub const CAPABILITY: &str = "seatForward";
 pub const DOORS: [&str; 3] = ["seat-restart", "force-new-session", "revival"];
-/// A cold start on the home resolves, places and births the seat; a restart
-/// door waits for its outcome. Both are bounded by the home's own work.
-const TIMEOUT: Duration = Duration::from_secs(180);
 
 fn unreachable(scope: &str, home: &str, local: &str, cause: Option<String>) -> ApiError {
     let mut detail = json!({"scopeRef":scope,"homeNodeId":home,"retryable":true});
@@ -175,58 +175,33 @@ pub fn check_host_scope(server: &Shared, body: &Value, host: &str) -> Result<(),
     }
 }
 
-async fn post(
-    server: &Shared,
-    scope: &str,
-    home: &str,
-    path: &str,
-    body: &Value,
-) -> Result<(StatusCode, Value), ApiError> {
+/// Say on this node's error that nothing was started, and for which seat.
+fn not_run(server: &Shared, op: &Op, scope: &str, home: &str, failure: Failure) -> ApiError {
     let local = server.federation.node_id();
-    let label = "seat forwarding";
-    let Some(peer) = server.federation.peer(home).cloned() else {
-        return Err(unreachable(
+    match failure {
+        Failure::NoPeer => unreachable(
             scope,
             home,
             local,
             Some(format!("{home} is not a configured peer of {local}")),
-        ));
-    };
-    claim_start::require_capability(server, &peer, label, CAPABILITY)
-        .await
-        .map_err(|mut e| {
-            if e.code == "runtime_unavailable" {
-                let cause = e
-                    .detail
-                    .as_ref()
-                    .and_then(|d| d["cause"].as_str())
-                    .map(str::to_owned);
-                return unreachable(scope, home, local, cause);
+        ),
+        Failure::Unhealthy { cause, .. } => unreachable(scope, home, local, cause),
+        Failure::Upgrade { checked } => {
+            let mut error = sender::upgrade_required(home, op);
+            if checked {
+                error.detail.get_or_insert_with(|| json!({}))["scopeRef"] = scope.into();
             }
-            e.detail.get_or_insert_with(|| json!({}))["scopeRef"] = scope.into();
-            e
-        })?;
-    let response = server
-        .federation
-        .http_client()
-        .post(claim_start::url(&peer, label, path)?)
-        .bearer_auth(&peer.token)
-        .headers(request_headers())
-        .header("content-type", "application/json")
-        .body(body.to_string())
-        .timeout(TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| unreachable(scope, home, local, Some(transport_text(&e))))?;
-    let status = response.status();
-    let value: Value = response
-        .json()
-        .await
-        .map_err(|e| unreachable(scope, home, local, Some(format!("unreadable answer: {e}"))))?;
-    if status == StatusCode::NOT_FOUND && value["error"]["code"] == "not_found" {
-        return Err(claim_start::upgrade_required(home, label));
+            error
+        }
+        Failure::NotConnected(cause) => unreachable(scope, home, local, Some(cause)),
+        Failure::Unknown(Unknown::Unreadable(cause)) => unreachable(
+            scope,
+            home,
+            local,
+            Some(format!("unreadable answer: {cause}")),
+        ),
+        Failure::Unknown(unknown) => unreachable(scope, home, local, Some(unknown.cause())),
     }
-    Ok((status, value))
 }
 
 /// A summon failure as the kernel reports it: code, message, details.
@@ -313,7 +288,13 @@ pub async fn forward_summon(
     if let Some(caller) = caller {
         envelope["caller"] = json!(caller);
     }
-    let (status, answer) = post(server, scope, home, SUMMON_PATH, &envelope).await?;
+    let (status, answer) =
+        sender::send(server, &SEAT_SUMMON, home, envelope.to_string(), |_, _| {
+            true
+        })
+        .await
+        .map_err(|failure| not_run(server, &SEAT_SUMMON, scope, home, failure))?
+        .into_json();
     if status.is_success() && answer["result"].is_object() {
         return Ok(answer["result"].clone());
     }
@@ -453,16 +434,16 @@ pub async fn forward_door(
         json!({"door":door,"scopeRef":scope,"homeNodeId":home,"onBehalfOf":envelope["onBehalfOf"],
                "idempotencyKey":envelope["request"]["idempotencyKey"].clone()}),
     );
-    let (status, answer) = post(server, &scope, home, DOOR_PATH, &envelope).await?;
-    if !status.is_success() && !answer["error"]["code"].is_string() {
-        return Err(unreachable(
-            &scope,
-            home,
-            server.federation.node_id(),
-            Some(format!("malformed answer (HTTP {status})")),
-        ));
-    }
-    Ok(claim_start::relay(status, &answer))
+    sender::send(
+        server,
+        &SEAT_DOOR,
+        home,
+        envelope.to_string(),
+        sender::coded,
+    )
+    .await
+    .map(Answer::relay)
+    .map_err(|failure| not_run(server, &SEAT_DOOR, &scope, home, failure))
 }
 
 /// Home: `POST /v1/federation/seat-door`. Accepts an origin-authorized module
