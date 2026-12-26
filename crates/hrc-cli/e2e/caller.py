@@ -149,7 +149,7 @@ def main():
                 ('cli-unknown', {}, 'unknown'),
             ]:
                 child = subprocess.run([str(binary), 'server', 'status', '--json'], env=dict(r.env, **env),
-                                       capture_output=True, text=True, timeout=20)
+                                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
                 r.check(tag + '-exit', child.returncode == 0, stderr=child.stderr)
                 # Each invocation sends at least one status request; keep order.
                 expected[tag] = want
