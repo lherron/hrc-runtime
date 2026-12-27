@@ -180,6 +180,22 @@ async fn wait_attached_client(lease: &Value) -> Result<()> {
     }
     bail!("tmux target has no attached client: {session}")
 }
+/// How long a start waits for its scratch directory.
+const SCRATCH_DIR_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Its volume may never answer: while a macOS permission prompt for an external
+/// disk is open, every mkdir there blocks. The call gets its own thread, so
+/// neither the start nor a stopping daemon waits for it.
+async fn make_scratch_dir(dir: &str) -> Result<()> {
+    let (done, made) = tokio::sync::oneshot::channel();
+    let path = dir.to_owned();
+    std::thread::spawn(move || done.send(fs::create_dir_all(path)));
+    tokio::time::timeout(SCRATCH_DIR_TIMEOUT, made)
+        .await
+        .context("its volume did not answer")???;
+    Ok(())
+}
+
 /// normalizeDispatchIntent / compile: freeze and read back the committed preparation.
 async fn prepare_dispatch(
     server: &Shared,
@@ -242,7 +258,7 @@ async fn prepare_dispatch(
     let daemon = WriterInputs::from_process(&server.runtime);
     let dispatch_env = dispatch_environment(session, &intent, &daemon, run)?;
     if let Some(dir) = dispatch_env["SCRATCH"].as_str()
-        && let Err(error) = fs::create_dir_all(dir)
+        && let Err(error) = make_scratch_dir(dir).await
     {
         // A seat without its scratch dir still starts; it can create the dir itself.
         controller::log(
