@@ -589,7 +589,7 @@ async fn terminate_runtime(
     let mut response = action_response(rt);
     if dropped {
         // Preserve a live or turned successor's conversation. A refused birth
-        // or an archived Codex birth with only a pending key cannot own it.
+        // or an archived Codex or Claude birth with only a pending key cannot own it.
         let mut superseded = false;
         commit(server, |db| {
             superseded = db.query_row(
@@ -607,7 +607,7 @@ async fn terminate_runtime(
                             JOIN broker_invocation_events e ON e.invocation_id=i.invocation_id
                             WHERE i.runtime_id=r.runtime_id AND e.type='continuation.updated'
                             AND e.projection_status='applied' AND e.evidence_origin IS NULL
-                            AND json_extract(e.broker_event_json, '$.provider')<>'codex'
+                            AND json_extract(e.broker_event_json, '$.provider') NOT IN ('codex','anthropic')
                         )))",
                     hrc_store::status::available_sql()
                 ),

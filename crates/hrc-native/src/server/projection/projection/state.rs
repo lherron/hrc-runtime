@@ -488,10 +488,12 @@ pub fn project(
                 &db::activity_cols(db, &ctx.runtime_id, time, now)?,
             )?;
             let continuation_json = continuation.to_string();
-            // Codex reports a thread ID at launch, before it has a rollout.
+            // Codex and Claude report an ID at launch, before a first turn
+            // saves a conversation under it. Resuming such an ID fails the
+            // birth, so the session takes it when a turn starts.
             // Generation spans many runtimes. On stores without planner
             // statistics, SQLite otherwise scans that generation under the writer.
-            if p["provider"] == "codex"
+            if matches!(p["provider"].as_str(), Some("codex" | "anthropic"))
                 && !db::exists(
                     db,
                     "SELECT 1 FROM hrc_events INDEXED BY idx_hrc_events_runtime_seq
