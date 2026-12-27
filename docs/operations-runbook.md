@@ -351,6 +351,12 @@ socket, and the parser in
    `registrationMode: "direct"`, the scope as `requestedSessionRef`, and a
    `hostIncarnationId` that names this run of the host. Repeating the same
    request is safe.
+   Registering makes this node the scope's home, whatever the agent profile
+   says, so that other nodes can reach the seat. Only `:primary` is bound to
+   max3. If the binding registry does not answer, a new address gets 503
+   `session_home_unknown` with `retryable: true`. An address this node already
+   holds joins anyway, and HRC claims its home within a minute of the registry's
+   return.
 2. **`/v1/participants/attach`** hands over the broker. Send the
    `registrationId`, `attemptId` and `attachEpoch` that registration returned,
    the broker `descriptor`, and its `socketPath` if registration did not have it.

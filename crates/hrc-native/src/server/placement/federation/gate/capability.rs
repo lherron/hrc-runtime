@@ -12,6 +12,9 @@ pub(super) async fn capability(
     request: &Request<'_>,
     authority: Evaluation,
 ) -> Evaluation {
+    if request.participant_claim {
+        return authority;
+    }
     match observe_capability(server, request.scope_ref, request.capability_hint).await {
         None => authority,
         Some((capability, diagnostic, reason)) => Evaluation {

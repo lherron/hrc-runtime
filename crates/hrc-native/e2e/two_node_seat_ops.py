@@ -423,6 +423,18 @@ def cli(f):
     f.check('cli.session-rotate', code == 0 and f.home.active(seat['scope']) != seat['host'], exit=code, out=out, err=err)
 
 
+def participant(f):
+    """A desktop host that registers on a node gives its scope that home (T-17597)."""
+    scope = f'agent:{AGENT}:project:{PROJECT}:task:desktop'
+    ask = {'registrationMode': 'direct', 'requestedSessionRef': scope, 'hostIncarnationId': 'desktop'}
+    status, out = f.away.http('POST', '/v1/participants/register', ask)
+    ledger = [r['home_node_id'] for r in f.away.rows('SELECT home_node_id FROM placement_ledger WHERE scope_ref=?', (scope,))]
+    f.check('participant.registering-claims-its-home', status == 200 and ledger == ['away'], status=status, answer=out, ledger=ledger)
+    status, out = f.home.http('POST', '/v1/participants/register', {**ask, 'hostIncarnationId': 'other'})
+    f.check('participant.refused-on-another-node', status == 409 and error(out) == 'foreign_scope'
+            and detail(out) == {'homeNodeId': 'away'}, status=status, answer=out)
+
+
 def failures(f, ask, ops):
     """An old home, an unreachable one, and one whose answer is lost."""
     f.lost.capabilities = {'seatOps': ops}
@@ -498,6 +510,7 @@ def main():
             reads(f)
             cli(f)
             f.check('away.has-no-trace-of-the-seats', f.away.rows('SELECT 1 FROM runtimes') == [] and f.away.rows('SELECT 1 FROM sessions') == [])
+            participant(f)
             callers(f, ask)
             limits(f, ask)
             failures(f, ask, ops)

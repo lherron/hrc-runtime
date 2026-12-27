@@ -26,6 +26,9 @@ pub struct Request<'a> {
     pub path: &'static str,
     pub intent: &'static str,
     pub origin: Option<&'static str>,
+    /// A participant registering here. Its scope lives where its host process
+    /// runs, so no profile placement and no launch capability applies; only
+    /// existing authority and the :primary rule can refuse it.
     pub participant_claim: bool,
     pub capability_hint: Option<&'a Value>,
     pub provision: Option<&'a Value>,
@@ -470,20 +473,23 @@ async fn designation(
     request: &Request<'_>,
 ) -> Result<Designated, Evaluation> {
     let local = server.federation.node_id();
-    let policy = policy_for(server, scope)
-        .await
-        .for_gate()
-        .map_err(|detail| Evaluation {
-            retryable: true,
-            ..refuse(
-                "policy-unavailable",
-                format!("Cannot resolve placement policy for {scope}: {detail}"),
-            )
-        })?;
-    if !request.participant_claim
-        && policy
-            .as_ref()
-            .is_some_and(|p| p["placement"]["launch"] == "participant-only")
+    let policy = if request.participant_claim {
+        None
+    } else {
+        policy_for(server, scope)
+            .await
+            .for_gate()
+            .map_err(|detail| Evaluation {
+                retryable: true,
+                ..refuse(
+                    "policy-unavailable",
+                    format!("Cannot resolve placement policy for {scope}: {detail}"),
+                )
+            })?
+    };
+    if policy
+        .as_ref()
+        .is_some_and(|p| p["placement"]["launch"] == "participant-only")
     {
         return Err(refuse(
             "participant-only",

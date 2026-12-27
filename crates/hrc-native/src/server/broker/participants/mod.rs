@@ -1,6 +1,7 @@
 pub mod delivery;
 mod descriptor;
 mod establishment;
+pub mod home;
 mod start_validation;
 use super::{ApiError, Server};
 use axum::{
@@ -282,12 +283,7 @@ pub async fn unpark(server: &super::Shared, body: Value) -> Result<Response, Api
     let lane = hrc_store::storage_lane(&lane).to_owned();
     let authority = super::federation::session_home::home(server, &scope).await;
     if authority["state"] == "foreign" {
-        return Err(ApiError::domain(
-            StatusCode::CONFLICT,
-            "foreign_scope",
-            "scope is homed on another node",
-            Some(json!({"homeNodeId":authority["nodeId"]})),
-        ));
+        return Err(home::foreign(&authority["nodeId"]));
     }
     let cleared = server.write(|db| db.unpark_participant(&scope, &lane))?;
     let Some((id, changed)) = cleared else {
@@ -309,29 +305,16 @@ async fn join(
     body: &Value,
 ) -> Result<hrc_store::ParticipantJoin, ApiError> {
     let scope = body["requestedSessionRef"].as_str().unwrap();
-    let authority = super::federation::session_home::home(server, scope).await;
-    if authority["state"] == "foreign" {
-        return Err(ApiError::domain(
-            StatusCode::CONFLICT,
-            "foreign_scope",
-            "scope is homed on another node",
-            Some(json!({"homeNodeId":authority["nodeId"]})),
-        ));
-    }
+    let _held = super::federation::summon::hold(scope, body["laneRef"].as_str()).await;
+    let unclaimed = home::claim(server, scope).await?;
     let home = participant_home(server);
     let joined = server.write(|db| -> Result<_, ApiError> {
-        // As for any birth, an unread home refuses only under an enforcing gate.
-        // A reservation this node already holds stays usable during an outage.
-        if authority["state"] == "unknown"
-            && server.federation.config.gate_mode == "enforce"
+        // A new address needs the claim. A reservation this node already holds
+        // stays usable without it, and `home::start` claims it later.
+        if let Some(refusal) = unclaimed
             && !db.participant_scope_reserved(scope)?
         {
-            return Err(ApiError::domain(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "session_home_unknown",
-                "the registry could not say where this scope is homed",
-                Some(json!({"scopeRef":scope,"retryable":true})),
-            ));
+            return Err(refusal);
         }
         Ok(db.register_direct_participant(body, &home)?)
     })?;

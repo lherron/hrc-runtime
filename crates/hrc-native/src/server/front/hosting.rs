@@ -61,6 +61,7 @@ async fn start_owner_services(server: &Shared) -> Result<()> {
         retained::start(server);
         recovery::start(server);
         participants::resume(server)?;
+        participants::home::start(server);
         sweeps::start(server);
         first_turn::start(server);
         federation::history::start(server);

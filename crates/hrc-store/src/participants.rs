@@ -576,6 +576,20 @@ impl Store {
         Ok(held || self.participant_registration_by_scope(scope)?.is_some())
     }
 
+    /// Scopes a participant serves now that this node never recorded a home for.
+    pub fn live_participants_without_home(&self) -> Result<Vec<String>> {
+        Ok(self
+            .sqlite
+            .prepare(
+                "SELECT DISTINCT p.scope_ref FROM participant_registration_attempts t
+                   JOIN participant_registrations p ON p.registration_id=t.registration_id
+                  WHERE t.state='ACTIVE' AND p.lifecycle_owner='externally-owned'
+                    AND NOT EXISTS (SELECT 1 FROM placement_ledger l WHERE l.scope_ref=p.scope_ref)",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The current registration by scope. Legacy rows without a reservation still own it.
     pub fn participant_registration_by_scope(&self, scope: &str) -> Result<Option<Value>> {
         Ok(self

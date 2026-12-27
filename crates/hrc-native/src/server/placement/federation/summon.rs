@@ -12,6 +12,7 @@ use std::{
     future::Future,
     sync::{Arc, LazyLock, Mutex},
 };
+use tokio::sync::OwnedMutexGuard;
 
 pub struct SummonRequest<'a> {
     pub scope_ref: &'a str,
@@ -50,7 +51,23 @@ pub fn namespace_lock(key: String) -> Arc<tokio::sync::Mutex<()>> {
     lock_for(&NAMESPACE_LOCKS, key)
 }
 
-/// withScopeSummonLock, then withSessionMintLock when a lane is named.
+/// The scope's authority lock, then the session's mint lock when a lane is named.
+pub async fn hold(
+    scope: &str,
+    lane: Option<&str>,
+) -> (OwnedMutexGuard<()>, Option<OwnedMutexGuard<()>>) {
+    let authority = scope_lock(scope).lock_owned().await;
+    let session = match lane {
+        Some(lane) => Some(
+            lock_for(&SESSION_LOCKS, format!("{scope}\0{lane}"))
+                .lock_owned()
+                .await,
+        ),
+        None => None,
+    };
+    (authority, session)
+}
+
 pub async fn with_summon_authority<T, F, Fut>(
     server: &Shared,
     request: SummonRequest<'_>,
@@ -60,15 +77,7 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<T, ApiError>>,
 {
-    let scope = scope_lock(request.scope_ref);
-    let _scope = scope.lock().await;
-    let session = request
-        .lane_ref
-        .map(|lane| lock_for(&SESSION_LOCKS, format!("{}\0{lane}", request.scope_ref)));
-    let _session = match &session {
-        Some(lock) => Some(lock.lock().await),
-        None => None,
-    };
+    let _held = hold(request.scope_ref, request.lane_ref).await;
     // Birth uses the very same ASP declaration path as the summon gate.
     // A missing declaration keeps the last known policy; authority still gates mint.
     if let super::policy::Policy::Resolved { policy, .. } =
@@ -77,13 +86,33 @@ where
         let (agent, _, _) = super::policy::scope_parts(request.scope_ref);
         server.write(|db| db.refresh_seat_kinds(agent, &policy["placement"]))?;
     }
-    assert_authority(server, &request).await?;
+    assert_authority(server, &request, false).await?;
     mint().await
+}
+
+/// Claims a registering participant's scope for this node: the registry
+/// binding, then the local ledger row. The caller holds the scope's lock.
+pub async fn claim_for_participant(server: &Shared, scope: &str) -> Result<(), ApiError> {
+    let request = SummonRequest {
+        scope_ref: scope,
+        lane_ref: None,
+        path: "resolve-session",
+        intent: "explicit_local",
+        known_session: None,
+        origin: None,
+        capability_hint: None,
+        provision: None,
+    };
+    assert_authority(server, &request, true).await
 }
 
 /// summon-gate-server-authority.ts `assertAuthority`: evaluate, enforce a
 /// refusal only in enforce mode, then install or commit authority on an allow.
-async fn assert_authority(server: &Shared, request: &SummonRequest<'_>) -> Result<(), ApiError> {
+async fn assert_authority(
+    server: &Shared,
+    request: &SummonRequest<'_>,
+    participant_claim: bool,
+) -> Result<(), ApiError> {
     let config = &server.federation.config;
     if !config.source_exists || config.gate_mode == "off" {
         return Ok(());
@@ -93,7 +122,7 @@ async fn assert_authority(server: &Shared, request: &SummonRequest<'_>) -> Resul
         path: request.path,
         intent: request.intent,
         origin: request.origin,
-        participant_claim: false,
+        participant_claim,
         capability_hint: request.capability_hint.as_ref(),
         provision: request.provision.as_ref(),
     };
@@ -315,6 +344,7 @@ pub async fn assert_scope_not_retired(
             capability_hint: None,
             provision: None,
         },
+        false,
     )
     .await
 }
