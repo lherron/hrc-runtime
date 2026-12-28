@@ -96,11 +96,10 @@ fn placement_skew_checks(report: &Value) -> Vec<Check> {
             "placement-skew",
             "warn",
             Some(format!(
-                "scan stopped at its {}ms budget: {} binding(s) assessed, {} not (policy for {} was still resolving)",
+                "placement scan ran out of time at its {}ms budget: {} binding(s) assessed, {} not assessed",
                 member(truncated, "budgetMs"),
                 member(scan, "scanned"),
-                member(truncated, "notAssessed"),
-                member(truncated, "inFlightScopeRef")
+                member(truncated, "notAssessed")
             )),
         ));
     } else if skewed.is_empty() {
