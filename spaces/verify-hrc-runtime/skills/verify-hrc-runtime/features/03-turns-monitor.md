@@ -184,6 +184,10 @@ hv run <task> -- ~/.bun/bin/hrc monitor session-report --runtime $R --json
   `diagnostic`, `invocation.failed` and `monitor transcript` prints 0 lines, rc 0; the failure shows in `monitor
   events` and `/v1/events/tail?eventKind=turn.failed` (`errorCode`, `payload.reason`). The `TURN FAILED` rendering
   needs a turn that ran (control `rt-c61ab0aa`, still rendering on 2026-11-30, `drive-live.txt`).
+- **A launch run whose turn never reported its end is settled by the next turn's end** (7278774b): before it, mail that
+  landed seconds after launch could leave that run owning the seat until the 30-minute sweep marked the runtime stale.
+  The sweep now returns a runtime to `ready` when its broker answers idle, and `turn.zombied` no longer counts as a
+  newer turn for attention (source-only: it needs a lost turn end).
 - **A terminated runtime stays terminated** when its turn's broker events land after the terminate (a291d496):
   feature 2 forces a busy terminate and polls 20 s. A mid-turn terminate now needs `--force` (f59abad4).
 
@@ -195,9 +199,9 @@ the turns; `search` finds the prompt; `wait --until idle` exits 10;
 `turn --attach` with nothing in flight exits 6; an invalid condition exits 2; `--until-all turn-finished` on a set
 exits 2 and `$T $T --until-all idle` on a resumed scope exits 10 with only the live runtime armed.
 
-Driven 2026-12-21 (T-17040 upkeep) on a native scratch (release-20261221053734330-57381, d6b2297e), scratch `t-17040`: the warm turn
-`TWO` (`effectiveDoor: steer`), the wait refusals, the set wait (exit 10 `already_true`), search (`laneRef`), the fenced
-steer refusals, replay and one turn, session-report:
-`~/praesidium/var/wrkq-artifacts/T-17040/{03-turns-monitor,evidence/t-17040}`. Not driven this pass: the cold-scope
-turn and `turn-finished` armed before its turn (last 2026-12-14, T-16515), the failed-turn and start-refused
-transcripts (last read live 2026-11-30, T-14885), `delivery_unconfirmed` and a cross-node fenced steer.
+Driven 2026-12-28 (T-17823 upkeep) on a native scratch (release-20261227050647312-72593, 90fd93c2), scratch `t-17823`: the warm turn `TWO`
+(`effectiveDoor: steer`) with `turn-finished` armed before it (exit 0, `phase: after-arm`), the cold-scope turn (two
+`render_frame` lines, one `message.response`), the wait refusals, the set wait (exit 10 `already_true`), search, the
+fenced steer refusals, replay and one turn, session-report:
+`~/praesidium/var/wrkq-artifacts/T-17823/{03-turns-monitor,evidence/t-17823}`. Not driven this pass: the failed-turn and
+start-refused transcripts (last read live 2026-11-30, T-14885), `delivery_unconfirmed`, a cross-node steer.

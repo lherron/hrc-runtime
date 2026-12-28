@@ -30,7 +30,7 @@ spawn the argv and wait); daemon `crates/hrc-native/src/server/projection/surfac
   `GET /v1/attach?scopeRef=<scopeRef>[&laneRef][&mode]`: on the scratch it returned the same hrcpty descriptor,
   and both selectors together are 400 "scopeRef and runtimeId are mutually exclusive" (2026-11-16); a peer-homed
   scope (`mode=read-only` adds `--read-only` only there: a local seat's argv came back without the flag, read-write,
-  on 2026-12-07 and 2026-12-14, product gap T-15946; `mode=x` is 400) answers `{transport: "hrc-stream", node, argv: [hrc-pty, attach, --seat, <scope>, --lane, <lane>]}`
+  on 2026-12-07, 2026-12-14 and 2026-12-28, product gap T-15946; `mode=x` is 400) answers `{transport: "hrc-stream", node, argv: [hrc-pty, attach, --seat, <scope>, --lane, <lane>]}`
   (source-only: `crates/hrc-native/src/server/projection/surfaces.rs#seat_descriptor`). `GET /v1/presentation/runtimes` rows carry attach discovery
   `{transport: hrcpty, node, streams: [pty, screen], modes: [read-only, take-control]}` (2026-11-16).
 - `~/.bun/bin/hrc attach <scope> --dry-run [--json]`: the static local plan, `{dryRun, scope, sessionRef, runtimeLookup,
@@ -128,7 +128,9 @@ ghostmux kill-surface -t <id> --force
   `crates/hrc-pty/src/serve/windows.rs`). 2 of 2 matching lines in alphawin's 38 supervisor logs said `bundled` on
   2026-12-21 (`T-17040/08-attach/drive-windows.txt`, its `conpty-provider.ps1` piped to `ssh alphawin powershell
   -Command -`). `hrc-pty attach` on Windows reads its size from `CONOUT$` when stdout is a pipe (4ab34c1b) and keeps the
-  column on a bare LF (f316a2d4): source-only, they need an attach from a Windows terminal.
+  column on a bare LF (f316a2d4): source-only, they need an attach from a Windows terminal. An idle `attach --seat` pane
+  there no longer hangs at start or reconnect until a key is pressed (386d9f51, T-17132), and a seat launch no longer
+  opens a blank terminal window (4fc47de8); `just check-alphawin` checks both after each deploy (feature 6).
 
 ## Proven when
 
@@ -139,10 +141,9 @@ descriptor whose `argv` is `hrc-pty attach --socket <run>/bipc/…/hrcpty.sock` 
 keys, twice concurrently; `--dry-run` on a runtimeId is rc 2; a no-TTY scope attach times out (124) and leaves
 no client.
 
-Driven 2026-12-21 (T-17040 upkeep) on a native scratch (release-20261221053734330-57381, d6b2297e), tabularasa `claude-hrcpty` runtime `rt-338e9b7d`
-(generation 2, after a `--force-restart`): descriptor ×2 concurrent, `--dry-run` scope plan and runtimeId refusal rc 2,
-ghostmux tab attach/detach (`client.attached`/`client.detached`, exit 0, runtime `ready`), no-TTY rc 124, no client
-left; live `runtime.attached` after the 05:38Z restart; alphawin's ConPTY provider over ssh; evidence
-`~/praesidium/var/wrkq-artifacts/T-17040/{08-attach,evidence/t-17040}`. Not driven: the read-only `--seat` client and
-the local `mode=read-only` gap (last 2026-12-14, T-16515), the supervisor's `humanIdleMs` status (ops socket,
-unmapped), a Windows-terminal attach.
+Driven 2026-12-28 (T-17823 upkeep) on a native scratch (release-20261227050647312-72593, 90fd93c2), tabularasa `claude-hrcpty` runtime `rt-b7123e9f`
+(generation 2, resumed): descriptor ×2 concurrent, `--dry-run` scope plan and runtimeId refusal rc 2, ghostmux tab
+attach/detach (`client.attached`/`client.detached`, exit 0, runtime `ready`), no-TTY rc 124, no client left; the
+`--seat --read-only` client (`connected`, `readOnly: true`, rc 124 at its timeout; `--seat` with `--socket` rc 64); the
+local `mode=read-only` gap; evidence `~/praesidium/var/wrkq-artifacts/T-17823/{08-attach,evidence/t-17823}`. Not driven:
+the supervisor's `humanIdleMs` status (ops socket, unmapped), a Windows-terminal attach.

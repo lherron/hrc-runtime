@@ -3,19 +3,21 @@
 The daemon's HTTP surface on its unix socket, served by `rusthrc server serve`. Every native `hrc` verb rides it
 (serve.log `client: rusthrc/0.1.0`), alongside the harness broker
 (`harness-broker/0.1.0`); ACP and the viewer are its other clients; the hosted kernel enters the dispatcher
-in-process. 112 method+path routes at d6b2297e (source count, 2026-12-21: the 108 at 2c2a4223 plus GET and POST
-`/v1/transcript-turns`, POST `/v1/recovered-prompts` and POST `/v1/sessions/images`, none removed; the 108 were 103 at 66bcf5e0 plus POST
+in-process. 114 method+path routes at 90fd93c2 (source count, 2026-12-28: the 112 at d6b2297e plus GET
+`/v1/broker-releases` and POST `/v1/seats/summon`). Since 4a0f567b the list is the seat operations table
+(`server/placement/federation/seat_ops.rs#ROUTES`): the daemon serves a route only if it has a row there, and the row says
+whether a request for a seat travels to its home (14), is relayed (18), stays local (47) or is not about one seat (35).
+History: 112 at d6b2297e was the 108 at 2c2a4223 plus GET and POST
+`/v1/transcript-turns`, POST `/v1/recovered-prompts` and POST `/v1/sessions/images`; the 108 were 103 at 66bcf5e0 plus POST
 `/v1/participants/release`, GET and POST `/v1/sessions/revival`, POST `/v1/sessions/member-continuities/read` and
 `/v1/sessions/annotation-presence/read`; the 103 were 98 at 439a7d34 plus POST `/v1/runtimes/read`,
 `/v1/sessions/read` (65d0d507) and the module doors `/v1/runtimes/retire`, `/v1/seats/restart`,
 `/v1/seats/force-new-session`; the 98 were 103 at 846648d8, less the seven f682cba8
 retired — GET `/v1/surfaces`, `/v1/transcript-index/status`; POST `/v1/runtimes/ensure`, `/v1/runs/recover-unstarted`,
 `/v1/surfaces/unbind`, `/v1/capture/recover`, `/v1/transcript-index/rebuild` — plus GET `/v1/streams/open` and POST
-`/v1/participants/unpark`): the literals in `implemented()`, the `/v1/sessions/by-host/` prefix,
-`GET /v1/runtimes/<id>/seat`, `GET|PUT /v1/sessions/work`, `PATCH /v1/sessions/metadata`, 5 `GET /v1/events*`, 4
-annotation routes (6 of them, the seat-handoffs and sessions/work routes, are prae-rev1's; 3 are kernel-module doors). This feature drives the
+`/v1/participants/unpark`). This feature drives the
 observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`dispatch_inner`,
-`implemented`), `server/projection/{lifecycle_events,streams}.rs`, `server/placement/federation/routing.rs`,
+`implemented`), `server/placement/federation/seat_ops.rs`, `server/broker/retained/needed.rs`, `server/projection/{lifecycle_events,streams}.rs`, `server/placement/federation/routing.rs`,
 `server/front/proxy.rs`, `crates/hrc-store/src/events.rs`. Contract: the
 `bounded-lifecycle-event-observation` record and the hrc-core event types.
 
@@ -47,6 +49,15 @@ observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`d
     load-turns` posts) and `POST /v1/recovered-prompts` (`hrc admin recover-prompts`, feature 7) preview unless
     `yes: true`; `yes: "y"` and an empty `records` are 400. The socket's 0600 mode is the only authentication: the
     recovered-prompts door checks no caller (`hosting.rs` comment).
+- New since 2026-12-21, driven 2026-12-28 (`T-17823/04-http-api/{drive-new-routes,drive-declarations}.txt`):
+  - `GET /v1/broker-releases` (15c99fc5, T-15402): `{nodeId, observedAt, releases: [{releaseId, reasons: {<reason>:
+    n}}]}`, the ASP releases this node still needs, whole or a 500; ASP deletes installed releases it does not name.
+    Reasons are `running`, `revivable`, `prepared`, `not_attempted` or the held outcome. The scratch named its one ASP
+    release; live named 19 (feature 7).
+  - `POST /v1/seats/summon` (feature 2).
+  - `POST /v1/declarations/resolve` takes a mail address's suffix as `materializationIntent: "+model=sonnet"` and returns it
+    as `intent.provision` (e0829a69); an unknown key is 422 `invalid_provision_value`, and with `provision` beside it 400.
+    A scope homed elsewhere that this node cannot place is 409 `foreign_seat` naming the home (9e340c4c, source-only).
 - `GET /v1/events/head` → `{hrcSeq, brokerCommit}` (`{"hrcSeq":124,"brokerCommit":106}`, 2026-11-02, T-12291).
 - `GET /v1/events/tail?limit=N[&beforeHrcSeq=S&ledgerIncarnationId=I][&<filters>]`: newest page in
   ascending `hrcSeq`, with `ledgerIncarnationId`, `headHrcSeq` (the global head, not the page's) and
@@ -98,7 +109,9 @@ observation routes a consumer pages. Code: `crates/hrc-native/src/server.rs` (`d
   `GET /v1/broker-stats` needs a selector (400 bare; `monitor stats` calls it, feature 3).
 - `GET /v1/streams/open?scopeRef=…&laneRef=…&kind=pty|screen` is the seat stream behind `hrc seat screen` and
   `hrc-pty attach --seat` (feature 8): without an `hrc-stream/1` upgrade 400 "hrc-stream/1 upgrade is required",
-  without `scopeRef` 400 "scopeRef is required" (2026-11-16), and a malformed one 400 before the upgrade check. `GET /v1/runs` gained `acceptedSince`,
+  without `scopeRef` 400 "scopeRef is required" (2026-11-16), and a malformed one 400 before the upgrade check;
+  `kind=pty` without `mode=read-only|take-control` is 400 "mode must be read-only or take-control" and another `kind` 409
+  `stream_kind_unsupported` (2026-12-28). `GET /v1/runs` gained `acceptedSince`,
   `acceptedBefore`, `completedSince`, `open=true`, `order=updatedAt|completedAt`, and `GET /v1/runtimes` exact
   `runtimeId|scopeRef|laneRef` (source-only, 2026-11-16: d01da18b). `sessions/get|page` rows carry `home`,
   `disposition`, `dispositionAt` (feature 5).
@@ -179,6 +192,7 @@ curl -s -w ' http=%{http_code}' --unix-socket $S -X POST -H 'content-type: appli
 curl -s -w ' http=%{http_code}' --unix-socket $S 'http://hrc/v1/transcript-turns?scopeRef=agent:tabularasa:project:hrc-runtime:task:hvprobe'   # {nodeId, turns: [], nextCursor: null}
 curl -s -w ' http=%{http_code}' --unix-socket $S 'http://hrc/v1/transcript-turns?scopeRef=x&bogus=1'   # 400 unknown field
 curl -s -w ' http=%{http_code}' --unix-socket $S -X POST -H 'content-type: application/json' -d '{"records":[]}' http://hrc/v1/recovered-prompts   # 400
+curl -s --unix-socket $S http://hrc/v1/broker-releases | jq -c '.releases'   # the scratch's one ASP release, with reasons
 L=~/praesidium/var/run/hrc/hrc.sock    # live, read-only: remote-homed scope vs local control
 curl -s -D- -o /dev/null --unix-socket $L 'http://hrc/v1/events/tail?limit=1&scopeRef=agent:mable:project:hrc-runtime:task:minisvc' | grep -iE '^HTTP|x-hrc-home-node'
 curl -s -D- -o /dev/null --unix-socket $L 'http://hrc/v1/events/tail?limit=1&scopeRef=agent:clod:project:hrc-runtime:task:<task>' | grep -iE '^HTTP|x-hrc-home-node'
@@ -230,12 +244,9 @@ each; serve.log shows `owner rusthrc`; on live a remote-homed scope's tail carri
 control does not; the batch reads answer their 400s and `omitState`/`nextCursor` shapes; the module doors refuse an
 anonymous caller 403; a broker-events follow ends `daemon_stopping` at scratch down.
 
-Driven 2026-12-21 (T-17040 upkeep) on a native scratch (release-20261221053734330-57381, d6b2297e), scratch `t-17040` (141 events at the read; pages
-139-141, 136-138 down to [1,2,3] `truncated: false`; eight `turn.completed`, one per completed run; `latestGeneration`;
-the tail and page refusals; six retired routes and a control 404; the four new routes) and live read-only for the routed
-tail (`x-hrc-home-node: svc`; the local control has none) and a transcript-turns page:
-`~/praesidium/var/wrkq-artifacts/T-17040/{04-http-api,evidence/t-17040}`; a second scratch `t-17040b` drove the batch
-reads (`{}` 400, `omitState` drops the state, an unknown id absent, `sessions/read` named ids all returned with
-`not_found` for a missing one), the four module doors 403 with four `server.lifecycle.refused` lines, and the follows at
-`down` (`daemon_stopping` on broker-events; lifecycle ends on its last row): `04-http-api/drive-extra.txt`,
-`evidence/t-17040b`.
+Driven 2026-12-28 (T-17823 upkeep) on a native scratch (release-20261227050647312-72593, 90fd93c2), scratch `t-17823`: 176 rows paged back from
+`hrcSeq` 177 to 1 with none missing; nine `turn.completed`, one per run; the tail and page refusals; seven unserved routes,
+seven `route.not_served` lines; images, transcript-turns, recovered-prompts, broker-releases, declarations; the batch
+reads; the four module doors 403; both follows at `down` (`daemon_stopping` on broker-events, lifecycle ends on its last
+row); live read-only for the routed tail (`x-hrc-home-node: svc`, none on the local control) and broker-releases:
+`~/praesidium/var/wrkq-artifacts/T-17823/{04-http-api,evidence/t-17823}`.

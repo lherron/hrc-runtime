@@ -73,7 +73,7 @@ Scratch or live:
   current file, such as the nightly `retention.report`); `hrc-server.log` there is the Bun owner's, frozen at 2026-10-26T15:37Z. Use live when the claim is about the installed node itself: its release, its federation, its
   bindings.
 - **Never** restart or stop the live daemon (`~/.bun/bin/hrc server restart|stop`), run `just install`, publish, deploy
-  or retire on live from this skill. Those belong to Mable primary (restart) and the install doctrine
+  or retire on live from this skill. Those belong to Mable's five operator seats (restart; ask `mable@hrc-runtime:primary`) and the install doctrine
   (`~/praesidium/build_deploy_guide.md`). When a drive needs one, write the step down, mark it
   `needs operator`, and drive what you can around it.
 - Test **what is installed.** `hv` runs the installed `hrc` CLI (`~/.bun/bin/hrc` → the current release's
@@ -100,10 +100,11 @@ hv run t-xxxxx -- ~/.bun/bin/hrc doctor       # scratch: single-node, no binding
 ```
 
 On max3 `~/.bun/bin/hrc doctor` prints one `+ placement-policy` row counting dormant bindings whose declared policy
-is unreadable (499 on 2026-12-07, 505 on 2026-12-14, 507 on 2026-12-21) and one `+ federation-peer:<node>` row per peer. It warns (`~ placement-policy`,
+is unreadable (499 on 2026-12-07, 505 on 2026-12-14, 507 on 2026-12-21, 536 on 2026-12-28) and one `+ federation-peer:<node>` row per peer (`~` for a
+node that is off, as hrcdev has been since 2026-12-23). It warns (`~ placement-policy`,
 one row per cause) only for bindings with a live runtime, which is registry data, and `~ placement-skew` when a busy
 host cuts the 20 s bindings scan (feature 5). Neither is a reason to stop, and
-`--strict` turns them into exit 1 (rc 0 on 2026-11-23, feature 1). Every `~/.bun/bin/hrc server status
+`--strict` turns them into exit 1 (rc 1 on 2026-12-28 for hrcdev, feature 1). Every `~/.bun/bin/hrc server status
 --json` path is nested (`.release.runningEqualsInstalled`, `.node.nodeId`); a top-level read answers `null`
 for a path that doesn't exist. `~/.bun/bin/hrc info` lists the paths.
 

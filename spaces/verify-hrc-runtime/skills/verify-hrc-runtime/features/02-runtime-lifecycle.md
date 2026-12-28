@@ -39,6 +39,7 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
   `{nativeType: "session-owner", family: "diagnostic", loadBearing: false, count: 3, message: "Unknown Claude
   transcript row type: session-owner"}` (Gotchas). On 2026-11-23, two: `session-owner` (3) and `data-flow-records` (4);
   on 2026-11-30 `data-flow-records` (2) and `session-owner` (1); on 2026-12-07 and 2026-12-14 only `api-request-route` (3).
+  With nothing unknown the key is absent, not `[]` (`{state: open, deferredCount: 0}`, Claude Code 2.1.358, 2026-12-28).
 - `~/.bun/bin/hrc session resolve --scope <scopeRef> [--json]`: `found`, `created: false`, `generation`, `hostSessionId`;
   `--create` makes one: `--lane lane:probe --create` answered `created: true`, rc 0 on 2026-11-23 (a 500 before
   a7194de1) and stores the continuity as bare `probe`; since 4ff43e87 (T-14440, closed) `session get <hostSessionId>`
@@ -130,7 +131,12 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
   `handoff list [--scope] [--all]`, `handoff get <id>`, `handoff acknowledge <id> --if-match <etag> --note <n>`
   (`--note` is required, rc 2 without; a stale etag is `[handoff_stale]`, rc 1). `seat work get <scope>` →
   `{kind, work {kind none|task}, workEtag}`; `seat work set <scope> --task T|--workstream W|--none --if-match <n>`,
-  stale etag `[stale_seat_work] work etag changed`, rc 1. Each write lands as `session.handoff.changed` /
+  stale etag `[stale_seat_work] work etag changed`, rc 1. Since aef5a510 a second `create` in the same generation
+  replaces the seat's own pending handoff: the answer has `replaced {id, title}` and the old row reads `acknowledged`,
+  "Replaced by H-… before a successor read it". One left by an earlier generation is refused `[handoff_pending]`, rc 1,
+  naming its id, etag, title and the acknowledge command. `get` and `acknowledge` take an id prefix of at least 8 hex
+  digits (7 is `handoff_not_found`); two matches are `handoff_ambiguous` (source-only). `GET /v1/seat-handoffs/get`
+  with another seat's `scopeRef` is 400 (2026-12-28, `T-17823/02-runtime-lifecycle/drive-handoffs.txt`). Each write lands as `session.handoff.changed` /
   `session.work.changed` in `hrc_events` (2026-11-09, `T-12756/02-runtime-lifecycle/drive-handoff-seat.txt`).
 - A start or turn on a host session a rotation retired is refused 409 `stale_context` (`reason:
   host_session_retired`), and a resume whose harness differs from the carried continuation 409
@@ -160,6 +166,25 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
 - Every birth records the selection ASP launched, and stored intents (`sessions.last_applied_intent_json`) no longer
   carry `initialPrompt` or `attachments` (764e419f): the scratch's three intents held only `placement`, `harness`,
   `execution`, `provision` (and `summonDirectives` on the `+model` seat) (2026-12-21; no older-release control).
+- **A Claude seat reaped before its first turn has nothing to resume** (d7964c25; Codex already worked this way). A
+  promptless `start`, then `terminate`, leaves `sessions.continuation_json` null: revival reads `canContinue: false,
+  continueReason: no_resumable_continuation`, `resume` refuses with that code, rc 1, and `start -p` births a fresh seat on
+  the same generation that answers. The control seats that ran a turn hold a key (2026-12-28, `drive-never-turned.txt`).
+- `POST /v1/seats/summon` (cdfe1b7a, T-17118) is the kernel's `seat.summon` over HTTP: `{session_ref, request_id, body?,
+  fresh?, continuation?: "resume", provision?, images?, …}` → `{session_ref, host_session_id, runtime_id, status,
+  replayed, hrc}`. On a scratch only the resume leg can run: it resumed a reaped seat at generation 2, which recalled
+  `COLD`; a live seat is 409 `resume_runtime_live`, one with no conversation 409 `no_resumable_continuation`. A fresh
+  summon needs federation: 503 `runtime_unavailable` "exact-scope provisioning requires federation configuration".
+  An unknown or missing field, a handle instead of a full session ref, `fresh` with `continuation`, and images without a
+  body are 400 `invalid_input` (2026-12-28, `drive-summon-door.txt`).
+- A `+key=value` suffix has one parser for the CLI, the declaration door and summon (`hrc_common::directives`,
+  e0829a69). `start '<scope>+…' --dry-run` refuses rc 1 with `AMBIGUOUS_DIRECTIVE` (a key twice), `DENIED_PROVISION_KEY`
+  (`yolo`, `sandbox`), `UNKNOWN_PROVISION_KEY` or `INVALID_PROVISION_VALUE` (2026-12-28, `drive-directives.txt`).
+- `runtime terminate|capture` and `session rotate|drop-continuation` find a seat on any node by its scope (ede093b1):
+  live `runtime capture mable@hrc-runtime:minisvc` printed svc's screen, rc 0 (2026-12-28; feature 5). An `rt-` id
+  carries no scope and stays local.
+- A birth's scratch folder is made on its own thread with a 5 s limit; past it the start goes on and logs
+  `broker.scratch_dir_failed` (cb23154d, source-only).
 - Not driven here: `start --new-session|--app-server-viewer|--on-conflict`,
   `~/.bun/bin/hrc run` (feature 8 covers attach), `~/.bun/bin/hrc restartme`, `session rotate`, `session drop-continuation`, `runtime
   interrupt`, and the native metadata writes `session meta set|clear`, `session retitle`.
@@ -202,6 +227,9 @@ hv run <task> -- ~/.bun/bin/hrc runtime terminate <live runtimeId> --reason busy
 hv run <task> -- ~/.bun/bin/hrc restart $T --json; echo "rc=$?"                   # not_authorized from a seat, rc 1
 hv run <task> -- ~/.bun/bin/hrc start 'tabularasa@hrc-runtime:hvmodel+model=sonnet' -p 'Reply with exactly the word SON. No tools.' --json   # inspect .hrc.execution.model: sonnet; terminate idle, resume: opus[1m]
 # (or, with a second seat: --force, then poll runtime list --all for 20 s: stays terminated, droppedContinuation true)
+V=tabularasa@hrc-runtime:hvnoturn; hv run <task> -- ~/.bun/bin/hrc start $V --json   # no -p; terminate it, then resume: no_resumable_continuation, rc 1; start -p answers
+hv run <task> -- ~/.bun/bin/hrc handoff create --scope $T -t a --body-file <f> --json   # twice: the second has .replaced; again after a resume: handoff_pending, rc 1
+curl -s -w ' http=%{http_code}' --unix-socket /tmp/hv/<task>/run/hrc.sock -X POST -H 'content-type: application/json' -d '{"session_ref":"<scopeRef>/lane:main","request_id":"r1","continuation":"resume"}' http://hrc/v1/seats/summon   # reaped seat: generation+1; live: 409
 # operator shell only (needs operator): restart -> generation+1, launch.status started; wait for 'bypass permissions';
 # the recall turn answers NONE; a busy seat is refused runtime_busy, rc 1
 ```
@@ -262,12 +290,12 @@ whose transcript recalls `OK, SENT`; a seat gated on `busy` is refused `runtime_
 seat's `hrc restart` is refused `not_authorized`, rc 1. (Operator only: `restart` births generation+1 that answers
 `NONE`, and refuses a busy seat `runtime_busy`.)
 
-Driven 2026-12-21 (T-17040 upkeep) on a native scratch (release-20261221053734330-57381, d6b2297e): generations 1–2 (`OK`, `SENT`, resume
-`OK, SENT`), terminate `runtime_busy` rc 1 at t+2, `--force-restart` replacing a live runtime (`FR`), the same-runtime
-`--no-viewer` start, `--force` terminate (stayed `terminated` for 20 s), restart `not_authorized` (caller anonymous), the
-one-start model (`sonnet`, context reading `claude-sonnet-5-5` on Claude Code 2.1.353; the installed Claude decides
-what the alias means, and from 2.1.354 expect `claude-sonnet-5-6`), `seat screen`, handoff and seat-work verbs and their
-refusals; evidence `~/praesidium/var/wrkq-artifacts/T-17040/{02-runtime-lifecycle,evidence/t-17040}`. Not driven: the
-restart success, busy and `provision` legs and revival `recap` (operator or module only), the retired-scope rotate
-refusal (09b63946; a single-node scratch has no retirement, source-only), payload stubs and the superseded-predecessor drop
-(last driven 2026-11-30, T-14885), the Codex continuation rules 72a1b3a1 and db0574af beyond a plain resume.
+Driven 2026-12-28 (T-17823 upkeep) on a native scratch (release-20261227050647312-72593, 90fd93c2): generations 1–2 (`OK`, `SENT`, resume `OK, SENT`),
+terminate `runtime_busy` rc 1 at t+2, `--force-restart` replacing a live runtime (`FR`), the same-runtime `--no-viewer`
+start, `--force` terminate (`terminated` for 20 s, continuation dropped, a repeat idempotent), restart `not_authorized`,
+the one-start model (`sonnet` = `claude-sonnet-5-6` on Claude Code 2.1.358, then `opus[1m]`), the never-turned seat,
+handoff replacement, the summon door's resume, directive and seat-work refusals; evidence
+`~/praesidium/var/wrkq-artifacts/T-17823/{02-runtime-lifecycle,evidence/t-17823}`. Not driven: the restart success, busy
+and `provision` legs and revival `recap` (operator or module only), a fresh summon through the door (needs federation),
+the retired-scope rotate refusal (09b63946), payload stubs and the superseded-predecessor drop (last driven 2026-11-30,
+T-14885), a Codex seat (last 2026-12-14, T-16515) and a Muse seat (14597047, source-only).

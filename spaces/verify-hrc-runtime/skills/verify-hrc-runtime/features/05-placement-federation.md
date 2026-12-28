@@ -88,6 +88,7 @@ listener: `hv run <name> -- ~/.bun/bin/hrc …`. Its derived nodeId is `max3`, t
 ~/.bun/bin/hrc target locate clod@hrc-runtime:<task>          # declared/authority/ledger/registry/designation/observed
 ~/.bun/bin/hrc target locate mable@hrc-runtime:minisvc --json | jq -c '{authority, observed: (.observed|{nodeId,runtimeCount})}'
 ~/.bun/bin/hrc target locate mable@hrc-runtime:minisvc --fail-on-skew >/dev/null; echo "rc=$?"
+~/.bun/bin/hrc runtime capture mable@hrc-runtime:minisvc | tail -3   # read-only, runs on svc; one seat.op.forwarded in the owner log
 ~/.bun/bin/hrc doctor 2>&1 | grep -v '~ placement-policy'; ~/.bun/bin/hrc doctor 2>&1 | grep -c '~ placement-policy'
 ~/.bun/bin/hrc runtime list --all-nodes --json | jq -c '.nodes[]|{nodeId,state,latencyMs,detail}'   # peer health
 ~/.bun/bin/hrc target bindings --json | jq -c '{federationConfigured, gateMode, localNodeId, scan: (.scan|{scanned, skewed: (.skewed|length), unreadable: (.unreadable|length), truncated})}'
@@ -162,7 +163,20 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
   captures, literal input and an unfenced steer go to the home's `POST /v1/federation/seat-op`, and its health answer
   lists them as `capabilities.seatOps`. Seat handoffs and `GET /v1/runtimes` relay with an exact `scopeRef`. Logs:
   `seat.op.forwarded|received|refused|outcome_unknown`. Isolated proof, in `just verify`:
-  `crates/hrc-native/e2e/two_node_seat_ops.py`.
+  `crates/hrc-native/e2e/two_node_seat_ops.py`. Read-only on live (2026-12-28, `T-17823/05-placement-federation/drive-new.txt`):
+  `hrc runtime capture mable@hrc-runtime:minisvc` printed svc's screen and logged `seat.op.forwarded {op: capture,
+  homeNodeId: svc}`, and `GET /v1/runtimes?scopeRef=<it>` answered with `x-hrc-home-node: svc`. From another node only a
+  Mable operator seat, the seat itself or a local process with no credential may end, clear or drop a seat; a change
+  whose answer was lost is `home_outcome_unknown` or `steer_outcome_unknown`: read the seat before repeating it
+  (source-only).
+- A participant's seat (Vega, Stella) is homed on the node its host runs on since 90fd93c2 (T-17597): registration claims
+  it, and a pass at boot and every minute claims any live one that has none. Live `target locate
+  agent:stella:project:voxelworld:task:primary-nova-2` read `authority bound, source ledger`, home max3 (2026-12-28).
+- A scope that is not an agent's (`server:hrc`) is unbound without asking the registry since 0a9ed31a:
+  `GET /v1/sessions/get?scopeRef=server:hrc` was a 404 `unknown_host_session` in 0.3 ms (2026-12-28).
+- **hrcdev reads `unreachable` because its VM is off** (Lance, 2026-12-23), so `sessions/facets` says `complete: false`
+  and `doctor --strict` exits 1 (2026-12-28). It is not a fault until that node is back. delta still answers, though the
+  multi-node deploy recipes skip it (feature 6).
 - Peer runtime rows carry `contextReading` (5a55d927, T-16967): `runtime list --all-nodes` on 2026-12-21 had it on 3 of
   20 svc rows and 4 of 38 alphawin rows, while local rows (here and in `runtime list`) never carry it (0 of 3725; read
   it with `runtime inspect`).
@@ -173,10 +187,12 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
 bound to its home node with nothing observed here (its reads answering `x-hrc-home-node`), and
 `--fail-on-skew` exits 0 where doctor's `placement-skew` reports no disagreement; `target bindings`
 `scan.scanned` agrees with doctor's binding count when neither scan was cut (11851 = 11851 on 2026-12-21; births between the two reads can put them a few apart); doctor shows one `federation-peer:` row per peer; `runtime list
---all-nodes` shows every peer `answered` on a rerun (alphawin only while it is on); the scratch shows derived, single-node, no bindings, no TCP listener.
+--all-nodes` shows every peer that is on `answered` on a rerun (hrcdev is off since 2026-12-23); the scratch shows derived, single-node, no bindings, no TCP listener.
 
-Driven 2026-12-21 (T-17040 upkeep, live read-only + native scratch, both release-20261221053734330-57381, d6b2297e):
-`~/praesidium/var/wrkq-artifacts/T-17040/05-placement-federation` (`--fail-on-skew` rc 0 on minisvc; bindings 11851 =
-doctor's, scans 6.0–6.5 s, uncut; 4 peers, all five nodes `answered`; the retired scope; `contextReading` per node;
-scratch single-node, no TCP listener). Not driven: `federation retire` and `rebuild-registry` writes
-(operator), the peer listener (34 routes by source count; needs a peer bearer token), a forwarded start or steer.
+Driven 2026-12-28 (T-17823 upkeep, live read-only + native scratch, both release-20261227050647312-72593, 90fd93c2):
+`~/praesidium/var/wrkq-artifacts/T-17823/05-placement-federation` (`--fail-on-skew` rc 0 on minisvc; bindings 12673 =
+doctor's, scans 10.4 and 15.2 s at load 6, uncut but nearing the 20 s budget, T-16537; svc, delta and alphawin
+`answered`, hrcdev `unreachable`; the forwarded capture and relayed runtime read; a participant's home; the retired scope;
+`contextReading` on 7 of 117 svc and 3 of 105 alphawin rows; scratch single-node, no TCP listener). Not driven:
+`federation retire` and `rebuild-registry` writes (operator), the peer listener itself (43 routes by source count; needs a
+peer bearer token), a forwarded start, steer, terminate or clear (they change a live seat).

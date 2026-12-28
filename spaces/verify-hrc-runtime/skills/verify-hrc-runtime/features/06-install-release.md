@@ -87,9 +87,10 @@ Windows node: `scripts/windows-release.sh`, `scripts/hrc-owner.ps1`, `docs/fleet
 - `launchd-install|uninstall` manage auxiliary jobs only. The native owner plist is node-maintained
   by `hrc-owner.sh`; the former tracked Bun owner template is deleted (T-13126).
 - **Needs operator, never driven by this skill:** `just install`, `hrc-owner.sh stage|boot-check|refresh-plist|offload-backups`,
-  `just refresh-owner-exe`, `just publish`, `just deploy-chain <sha>` (svc → max3 → hrcdev → delta → alphawin; `order=migration` is
-  hrcdev → svc → max3 → delta → alphawin with a schema comparison after each; alphawin is last because the desktop
-  may be off, 34724486), `just deploy-fleet` (max3's build to every node), `just build-windows|install-alphawin|
+  `just refresh-owner-exe`, `just publish`, `just deploy-chain <sha>` (svc → max3 → alphawin; `order=migration` adds a schema comparison after
+  each; alphawin is last because the desktop may be off, 34724486; hrcdev is out while its VM is off, 62634d74, and delta
+  until its power controller is reset, d7d2c169), `just deploy-fleet` (max3's build to svc and alphawin), `just
+  check-alphawin` (ends `deploy-alphawin` since cd12bf46: it starts a test seat there and opens terminals), `just build-windows|install-alphawin|
   deploy-alphawin`, `just claude-token <host>` (Lance only: one setup-token shared by mini, hrcdev and delta; its
   read-only companion `scripts/claude-auth-expiry.py` answered "20 days left", rc 0, on 2026-12-14), `just deploy-delta` and `just install-systemd-owner`
   (the Linux node, T-14846: there the owner runs the release link under a systemd user unit,
@@ -101,7 +102,8 @@ Windows node: `scripts/windows-release.sh`, `scripts/hrc-owner.ps1`, `docs/fleet
   sourceCommit; write it down as an operator step.
 - `just fleet-status` is the read-only fleet check: one row per node with HRC, ASPD and kernel commits and
   `running==installed`. On 2026-12-14 it listed five `healthy` nodes in 9 s, max3 on 2c2a4223 and the other four on
-  34724486 (`drive-fleet.txt`). From an agent seat max3's BUN-LAYOUT row shows the seat's own PATH farm, not `canonical`.
+  34724486 (`drive-fleet.txt`). On 2026-12-28 max3, svc, delta and alphawin were `healthy` on 90fd93c2 and hrcdev
+  `unreachable`, rc 0. From an agent seat max3's BUN-LAYOUT row shows the seat's own PATH farm, not `canonical`.
 - The Windows node alphawin (T-16419, source-only): max3 cross-compiles `bin/{rusthrc,hrc-pty,hrc-keeper}.exe` from a
   Git archive and ships a tarball with no JS packages. `hrc-owner.ps1` stages it and repoints the
   `hrc-runtime-current` junction, and `hrc-keeper.exe`, started by a scheduled task, runs and relaunches the daemon
@@ -111,7 +113,8 @@ Windows node: `scripts/windows-release.sh`, `scripts/hrc-owner.ps1`, `docs/fleet
   checks them. Read over ssh 2026-12-21 (`T-17040/06-install-release/drive-windows.txt`): alphawin's
   `hrc-runtime-current\bin` held `conpty.dll` (117048 B), `OpenConsole.exe`, `hrc-keeper.exe`, `hrc-pty.exe` and
   `rusthrc.exe`, manifest `release-20261221T031933Z-d6b2297e5872-nyAwk61O` at d6b2297e, and its seat supervisors log
-  `conpty provider bundled <release>\bin\conpty.dll` (feature 8).
+  `conpty provider bundled <release>\bin\conpty.dll` (feature 8). `stage` also keeps one inbound firewall rule for the
+  peer port, `praesidium-hrc-peer` (8efa1800): it read `Allow` beside the same five files at 90fd93c2 (2026-12-28).
 - Only the daemon migrates, at boot under the store lock (T-12840 §3, T-12854); the Bun `hrc-owner.sh activate`
   door and the Bun-to-rusthrc switch were deleted in T-13056. Scratch proof:
   `scripts/hrc-owner-schema-e2e.sh` (keep-manual; `~/praesidium/var/wrkq-artifacts/T-13056`).
@@ -146,7 +149,7 @@ cd ~/praesidium/hrc-runtime && bun scripts/install-dirty-guard.ts --source-root=
 
 - **Installed lagging HEAD is the usual state.** On 2026-10-26 installed and running were 02661aeb, six commits
   behind HEAD = origin/main. On 2026-11-02 `~/.bun` current, owner current and `.release` all named 9861ae0e
-  (T-12291); on 2026-11-09 all three named 846648d8, one docs commit behind HEAD 694e6931 (T-12756); on 2026-11-16 all three named 439a7d34 = HEAD (T-13633); on 2026-11-23 all three named 4b31f208, one reaper-script commit behind HEAD 375b8156 (T-14430); on 2026-11-30 all three named 66bcf5e0, five deploy-recipe/Linux commits behind HEAD 0529111d (T-14885); on 2026-12-07 the CLI was bedf5888 and the daemon ccfebf45, HEAD f1341275 (T-15929); on 2026-12-14 all three named 2c2a4223 = HEAD (T-16515). Compare the claim's commit with `.release.hrcBuild.sourceCommit` and both `current` links, not
+  (T-12291); on 2026-11-09 all three named 846648d8, one docs commit behind HEAD 694e6931 (T-12756); on 2026-11-16 all three named 439a7d34 = HEAD (T-13633); on 2026-11-23 all three named 4b31f208, one reaper-script commit behind HEAD 375b8156 (T-14430); on 2026-11-30 all three named 66bcf5e0, five deploy-recipe/Linux commits behind HEAD 0529111d (T-14885); on 2026-12-07 the CLI was bedf5888 and the daemon ccfebf45, HEAD f1341275 (T-15929); on 2026-12-14 all three named 2c2a4223 = HEAD (T-16515); on 2026-12-28 all three named 90fd93c2 = HEAD (T-17823). Compare the claim's commit with `.release.hrcBuild.sourceCommit` and both `current` links, not
   with HEAD.
 - **`runningEqualsInstalled: true` is not "the latest install is running" on an owner node.** It compares
   against the owner link only; an install that was never staged still reads `true`. Live on 2026-12-07: `~/.bun`
@@ -183,7 +186,8 @@ cd ~/praesidium/hrc-runtime && bun scripts/install-dirty-guard.ts --source-root=
   (source-only, 2026-11-23: `justfile`; deploys are operator-only here).
 
 - `just verify` is now the crate graph, the shared scope fixtures and the cargo leg when Rust inputs changed
-  (`just --show verify`, 2026-12-21; `just architecture-records` is gone, df153edb); post-push verify measures from
+  (`just --show verify`, 2026-12-21, unchanged 2026-12-28; the cargo leg now also runs `two_node_seat_ops.py` and
+  `broker_releases.py`; `just architecture-records` is gone, df153edb); post-push verify measures from
   the last green commit (7a0c1dd5). The `.inputs` digest no longer covers `packages/hrc-core/package.json` (source-only).
 - A test fixture can leave a supervisor running from the owner link rather than the fixed exe: on 2026-12-21 one
   `hrc-runtime-current/bin/hrc-pty serve --socket /tmp/amp-7045-1/hrcpty.sock --runtime-id
@@ -203,10 +207,9 @@ supervisors run `bin/hrc-pty`; a native scratch
 reports `unmanaged` and leaves both trees unchanged; the dirty guard passes on a clean tree and names the files
 on a dirty one. Install → stage → restart is operator-only and is proven on the operator's run.
 
-Driven 2026-12-21 (T-17040 upkeep, live read-only + native scratch): CLI, owner link, fixed exe and daemon all
-release-20261221053734330-57381, d6b2297e (= HEAD = origin/main): `~/praesidium/var/wrkq-artifacts/T-17040/{06-install-release,live}`
-(trees identical before and after both scratches, 1 and 8 releases, the 3 outside the newest 5 each held by live
-`hrc-pty attach` clients; both fixed exes signed; 47 supervisors on the owner's `bin/hrc-pty`; dirty guard rc 0 on a
-clean tree; `schema-state` `current`, schema 0148; the five aspContracts at `0.1.1-dev.20261220044051`; alphawin's
-ConPTY bundle over ssh). Not driven: install, stage, restart, backup offload and every `deploy-*` (needs operator);
-the dirty guard's refusal (no dirty source today); delta's systemd owner and alphawin's keeper (other nodes).
+Driven 2026-12-28 (T-17823 upkeep, live read-only + native scratch): CLI, owner link, fixed exe and daemon all
+release-20261227050647312-72593, 90fd93c2 (= HEAD = origin/main): `~/praesidium/var/wrkq-artifacts/T-17823/{06-install-release,live}` (trees identical before
+and after the scratch, 2 and 5 releases, 764 MB, nothing outside the newest 5; both fixed exes signed; 35 supervisors on
+the owner's `bin/hrc-pty`; dirty guard rc 0 on a clean tree; `schema-state` `current`, schema 0148; the five aspContracts at
+`0.1.1-dev.20261226105526`; fleet-status; alphawin's release over ssh). Not driven: install, stage, restart, backup
+offload and every `deploy-*` and `check-alphawin` (needs operator); the dirty guard's refusal (no dirty source today).
