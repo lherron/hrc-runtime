@@ -427,6 +427,8 @@ pub fn lifecycle_payload(envelope: &Value, transport: &str) -> Value {
             let mut v =
                 json!({"success":false,"interrupted":true,"transport":transport,"source":"broker"});
             terminal_identity(envelope, &mut v);
+            // Some harnesses end a provider-refused turn (a spent quota) this way.
+            put_opt(&mut v, "reason", p.get("reason"));
             v
         }
         _ => json!({"transport":transport}),

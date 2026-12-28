@@ -168,6 +168,10 @@ def cases(scope, host):
         search('inversion', {'query': 'plover', 'runtimeId': 'rt-a'}),
         search('truncated', {'query': 'albatross', 'runtimeId': 'rt-b'}),
         search('no-match', {'query': 'zzzqqq'}),
+        search('or', {'query': 'osprey pipeline OR heron OR falcon'}),
+        search('not', {'query': 'kestrel NOT batch', 'runtimeId': 'rt-b'}),
+        search('prefix', {'query': 'osp*'}),
+        search('quoted-operator', {'query': 'kestrel "OR" heron'}),
         search('missing-query', {}),
         search('query-not-string', {'query': 17}),
         search('blank-query', {'query': '   '}),
@@ -175,6 +179,10 @@ def cases(scope, host):
         search('empty-phrase', {'query': '"" kestrel'}),
         search('adjacent-phrase', {'query': '"kestrel"x'}),
         search('inner-quote', {'query': 'kes"trel'}),
+        search('operator-first', {'query': 'NOT kestrel'}),
+        search('operator-last', {'query': 'kestrel OR'}),
+        search('operator-pair', {'query': 'kestrel OR NOT heron'}),
+        search('operator-group', {'query': '(kestrel OR heron) pipeline'}),
         search('limit-zero', {'query': 'kestrel', 'limit': 0}),
         search('limit-fraction', {'query': 'kestrel', 'limit': 1.5}),
         search('limit-string', {'query': 'kestrel', 'limit': '5'}),
@@ -248,6 +256,10 @@ ERRORS = {
     'empty-phrase': 'unparseable query: unparseable query: empty phrase',
     'adjacent-phrase': 'unparseable query: unparseable query: quoted phrases must be whitespace-separated',
     'inner-quote': 'unparseable query: unparseable query: unmatched double quote',
+    'operator-first': 'unparseable query: unparseable query: NOT needs a term on both sides; quote it to search for the word',
+    'operator-last': 'unparseable query: unparseable query: OR needs a term on both sides; quote it to search for the word',
+    'operator-pair': 'unparseable query: unparseable query: OR needs a term on both sides; quote it to search for the word',
+    'operator-group': 'unparseable query: unparseable query: parentheses cannot group OR or NOT; run one search per alternative',
     'limit-zero': 'limit must be a positive integer', 'limit-fraction': 'limit must be a positive integer',
     'limit-string': 'limit must be a positive integer', 'candidates-zero': 'candidateLimit must be a positive integer',
     'filter-not-string': 'agent must be a string', 'body-array': 'request body must be an object',
@@ -264,7 +276,7 @@ def compare(results):
     failures = []
     fail = lambda *what: failures.append(what)
     names = [r['case'] for r in rows]
-    if len(names) != 27 or len(set(names)) != 27:
+    if len(names) != 35 or len(set(names)) != 35:
         fail('matrix', names)
     # Two phase-A repairs and nothing else: the late prose (inv-a1) and the inversion (inv-a2).
     want_stats = {'turnsIndexed': len(SEGMENTS), 'lastEventId': 55, 'ledgerMaxEventId': 55, 'lagEvents': 0, 'invocationsReindexed': 2}
@@ -347,6 +359,15 @@ def compare(results):
         fail('truncated', 'albatross turn')
     if hits('no-match', 'discovery') != []:
         fail('no-match', 'hits')
+    # Adjacent words bind tighter than OR: the osprey turn has no 'pipeline'.
+    if keys(hits('or', 'discovery')) != [('inv-a1', 10), ('inv-a1', 60)]:
+        fail('or', 'either alternative')
+    if keys(hits('not', 'within_runtime')) != [('inv-b1', 10)]:
+        fail('not', 'kestrel turns without batch')
+    if keys(hits('prefix', 'discovery')) != [('inv-y', 10)]:
+        fail('prefix', 'osp* reaches osprey')
+    if hits('quoted-operator', 'discovery') != []:
+        fail('quoted-operator', 'a quoted OR is a word')
     for name, message in ERRORS.items():
         response = by[name]['response']
         error = response['body'].get('error', {}) if isinstance(response['body'], dict) else {}

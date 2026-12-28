@@ -409,16 +409,17 @@ fn positive_integer(body: &Value, field: &str, fallback: i64) -> Result<i64, Api
     }
 }
 
-/// sanitizeTranscriptQuery: quote bare terms so only words and explicitly
-/// quoted phrases reach MATCH.
-fn sanitize(query: &str) -> Result<String, &'static str> {
+/// sanitizeTranscriptQuery: quote every term, so only words, quoted phrases and
+/// the FTS5 operators AND, OR, NOT (bare, upper case) and a word's trailing `*`
+/// reach MATCH. Adjacent terms are ANDed; NOT binds tightest and OR loosest.
+fn sanitize(query: &str) -> Result<String, String> {
     let input: Vec<char> = hrc_common::js::trim(query).chars().collect();
     if input.is_empty() {
-        return Err("query must not be empty");
+        return Err("query must not be empty".into());
     }
     let space = |c: Option<&char>| c.is_some_and(|c| hrc_common::js::is_space(*c));
     let quote = |s: String| format!("\"{}\"", s.replace('"', "\"\""));
-    let (mut tokens, mut i) = (Vec::new(), 0);
+    let (mut tokens, mut i, mut grouped) = (Vec::new(), 0, false);
     while i < input.len() {
         while space(input.get(i)) {
             i += 1;
@@ -435,12 +436,12 @@ fn sanitize(query: &str) -> Result<String, &'static str> {
                 + 1;
             let phrase: String = input[i + 1..end].iter().collect();
             if hrc_common::js::trim(&phrase).is_empty() {
-                return Err("empty phrase");
+                return Err("empty phrase".into());
             }
-            tokens.push(quote(phrase));
+            tokens.push(Token::Term(quote(phrase)));
             i = end + 1;
             if i < input.len() && !space(input.get(i)) {
-                return Err("quoted phrases must be whitespace-separated");
+                return Err("quoted phrases must be whitespace-separated".into());
             }
             continue;
         }
@@ -449,15 +450,60 @@ fn sanitize(query: &str) -> Result<String, &'static str> {
             .unwrap_or(input.len());
         let word: String = input[i..end].iter().collect();
         if word.contains('"') {
-            return Err("unmatched double quote");
+            return Err("unmatched double quote".into());
         }
-        tokens.push(quote(word));
+        grouped |= word.starts_with('(') || word.ends_with(')');
+        tokens.push(match word.as_str() {
+            "AND" => Token::Operator("AND"),
+            "OR" => Token::Operator("OR"),
+            "NOT" => Token::Operator("NOT"),
+            _ => match word.strip_suffix('*').filter(|stem| !stem.is_empty()) {
+                Some(stem) => Token::Term(format!("{}*", quote(stem.to_owned()))),
+                None => Token::Term(quote(word)),
+            },
+        });
         i = end;
     }
     if tokens.is_empty() {
-        return Err("query must not be empty");
+        return Err("query must not be empty".into());
     }
-    Ok(tokens.join(" AND "))
+    combine(&tokens, grouped)
+}
+
+enum Token {
+    Term(String),
+    Operator(&'static str),
+}
+
+/// Join terms with the operators between them. A `(` or `)` on a word is
+/// ordinary text until OR or NOT could read it as a group.
+fn combine(tokens: &[Token], grouped: bool) -> Result<String, String> {
+    let one_sided =
+        |op: &str| format!("{op} needs a term on both sides; quote it to search for the word");
+    let mut out = String::new();
+    let mut pending: Option<&str> = None;
+    for token in tokens {
+        match token {
+            Token::Operator(op) => {
+                if let Some(open) = pending.or(out.is_empty().then_some(*op)) {
+                    return Err(one_sided(open));
+                }
+                if grouped && *op != "AND" {
+                    return Err(
+                        "parentheses cannot group OR or NOT; run one search per alternative".into(),
+                    );
+                }
+                pending = Some(op);
+            }
+            Token::Term(term) => {
+                if !out.is_empty() {
+                    out.push_str(&format!(" {} ", pending.take().unwrap_or("AND")));
+                }
+                out.push_str(term);
+            }
+        }
+    }
+    pending.map_or(Ok(out), |op| Err(one_sided(op)))
 }
 
 /// searchTurns' error mapping: parse-shaped failures become unparseable queries.
