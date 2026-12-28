@@ -113,6 +113,11 @@ export const HrcErrorCode = {
   SESSION_SCOPE_OCCUPIED: 'session_scope_occupied',
   SESSION_SCOPE_CONFIRMATION_REQUIRED: 'session_scope_confirmation_required',
   /**
+   * T-17867: a claim-and-start request with `localOnly: true` resolved to a
+   * home on another node. Refused before forwarding or claiming anything.
+   */
+  SCOPE_NOT_LOCAL: 'scope_not_local',
+  /**
    * A durable idempotency key was replayed with a semantically different
    * request body (T-07118). Returned BEFORE any start path runs, so a
    * conflicting replay can never mutate the claimed session's persisted intent.
@@ -263,6 +268,7 @@ const HRC_ERROR_STATUS_BY_CODE: Record<HrcErrorCode, HrcHttpStatus> = {
   [HrcErrorCode.ROSTER_CLAIM_SUPERSEDED]: 409,
   [HrcErrorCode.SESSION_SCOPE_OCCUPIED]: 409,
   [HrcErrorCode.SESSION_SCOPE_CONFIRMATION_REQUIRED]: 409,
+  [HrcErrorCode.SCOPE_NOT_LOCAL]: 422,
   [HrcErrorCode.IDEMPOTENCY_KEY_CONFLICT]: 409,
   [HrcErrorCode.REGISTRATION_INSTANCES_EXHAUSTED]: 409,
   // The provisioned runtime accepted the prompt and never produced a turn: the
@@ -419,6 +425,7 @@ export class HrcUnprocessableEntityError extends HrcDomainError {
       | 'missing_session_spec'
       | 'no_resumable_continuation'
       | 'presentation_operator_unsupported'
+      | 'scope_not_local'
     >,
     message: string,
     detail: Record<string, unknown> = {}

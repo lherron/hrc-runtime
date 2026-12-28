@@ -171,6 +171,13 @@ export type SuffixStartRuntimeRequest = {
   idempotencyKey: string
   restartStyle?: RestartStyle | undefined
   /**
+   * Require the start to run on the receiving node (T-17867). When `true`, HRC
+   * evaluates placement as usual and refuses `422 scope_not_local` before
+   * forwarding or claiming if the scope's home is another node. Requires
+   * `summonIntent: 'implicit'`.
+   */
+  localOnly?: boolean | undefined
+  /**
    * Opt in to delivering `runtimeIntent.initialPrompt` (T-14472): appended to
    * the launch priming on the call whose start births the runtime. Without it
    * the prompt binds the claim only and is never delivered (T-12316).
@@ -203,6 +210,13 @@ export type ExactStartRuntimeRequest = {
   /** REQUIRED. One key per logical invocation; transport retries reuse it. */
   idempotencyKey: string
   restartStyle?: RestartStyle | undefined
+  /**
+   * Require the start to run on the receiving node (T-17867). When `true`, HRC
+   * evaluates placement as usual and refuses `422 scope_not_local` before
+   * forwarding or claiming if the scope's home is another node. Requires
+   * `summonIntent: 'implicit'`.
+   */
+  localOnly?: boolean | undefined
   /**
    * Opt in to delivering `runtimeIntent.initialPrompt` (T-14472): appended to
    * the launch priming on the call whose start births the runtime. Without it

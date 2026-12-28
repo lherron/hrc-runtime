@@ -425,11 +425,26 @@ struct Claim {
     intent: Value,
     key: String,
     summon_intent: Option<&'static str>,
+    local_only: bool,
     hash: String,
     /// coldBirth append-to-priming: deliver initialPrompt on the call that births.
     cold_birth: bool,
     /// The parsed request as a peer home receives it.
     canonical: Value,
+}
+
+fn local_only_refusal(scope: &str, home: &str, local: &str) -> ApiError {
+    ApiError::domain(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "scope_not_local",
+        format!("{scope} is homed on {home}, not this node ({local}); localOnly start refused"),
+        Some(json!({
+            "scopeRef": scope,
+            "homeNodeId": home,
+            "localNodeId": local,
+            "retryable": false,
+        })),
+    )
 }
 
 impl Claim {
@@ -492,6 +507,22 @@ impl Claim {
         };
         parse::require_harness(&body["runtimeIntent"])?;
         let intent = parse::runtime_intent(&body["runtimeIntent"]);
+        let local_only = match body.get("localOnly") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                return Err(ApiError::bad(
+                    "localOnly must be a boolean",
+                    Some(json!({"field":"localOnly"})),
+                ));
+            }
+        };
+        if local_only && summon_intent != Some("implicit") {
+            return Err(ApiError::bad(
+                "localOnly requires implicit summonIntent",
+                Some(json!({"field":"localOnly"})),
+            ));
+        }
         let cold_birth = cold_birth(body, &intent)?;
         let scope = Scope::parse(&session_ref, field)?;
         let confirmed_task_id = if policy == "confirm" {
@@ -532,6 +563,9 @@ impl Claim {
         if policy == "confirm" {
             hashed["confirmedTaskId"] = json!(confirmed_task_id);
         }
+        if local_only {
+            hashed["localOnly"] = true.into();
+        }
         let hash = format!("{:x}", Sha256::digest(canonical(&hashed)));
         let mut forwarded = json!({field:session_ref,"runtimeIntent":intent,"conflictPolicy":policy,"idempotencyKey":key});
         if let Some(r) = restart {
@@ -553,6 +587,7 @@ impl Claim {
             intent,
             key,
             summon_intent,
+            local_only,
             hash,
             cold_birth,
             canonical: forwarded,
@@ -595,6 +630,9 @@ impl Claim {
         let home = self.home(server, &self.scope.scope_ref).await?;
         let local = server.federation.node_id().to_owned();
         if home != local {
+            if self.local_only {
+                return Err(local_only_refusal(&self.scope.scope_ref, &home, &local));
+            }
             if matches!(route, Route::Home) || successor.is_some() {
                 return Err(ApiError::domain(
                     StatusCode::CONFLICT,
@@ -625,6 +663,9 @@ impl Claim {
         for member in &members[usize::from(members.len() > 1)..] {
             let member_home = self.home(server, member).await?;
             if member_home != local {
+                if self.local_only {
+                    return Err(local_only_refusal(member, &member_home, &local));
+                }
                 return Err(ApiError::domain(
                     StatusCode::CONFLICT,
                     "stale_context",
@@ -986,11 +1027,19 @@ impl Claim {
             scope_ref: scope,
             lane_ref: Some(lane),
             path: "resolve-session",
-            intent: "explicit_local",
+            intent: if self.local_only {
+                "implicit"
+            } else {
+                "explicit_local"
+            },
             known_session: None,
             origin: None,
             capability_hint: Some(hint),
-            provision: None,
+            provision: if self.local_only {
+                self.intent.get("provision").cloned()
+            } else {
+                None
+            },
         };
         let mut payload = json!({"created":true,"reason":reason});
         payload
@@ -999,7 +1048,7 @@ impl Claim {
             .extend(details.as_object().cloned().unwrap_or_default());
         let mut staged = self.intent.clone();
         staged.as_object_mut().unwrap().remove("initialPrompt");
-        summon::with_summon_authority(server, request, || async {
+        let result = summon::with_summon_authority(server, request, || async {
             server.write(|db| {
                 let (session, created) =
                     db.create_session_then(scope, lane, stage_intent.then_some(&staged), &payload, |tx, host, now| {
@@ -1012,7 +1061,23 @@ impl Claim {
                 Ok(session)
             })
         })
-        .await
+        .await;
+        if self.local_only {
+            let local = server.federation.node_id();
+            return result.map_err(|err| {
+                if let Some(home) = err
+                    .detail
+                    .as_ref()
+                    .and_then(|d| d["homeNodeId"].as_str())
+                    .filter(|h| *h != local)
+                {
+                    local_only_refusal(scope, home, local)
+                } else {
+                    err
+                }
+            });
+        }
+        result
     }
 }
 
