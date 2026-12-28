@@ -104,9 +104,31 @@ the lake and never checks the mark's age; an old mark only deletes less.
    `reconciled_at`;
 4. its highest `hrc_seq` and highest broker event id are strictly below the
    anchor keys, so the runtime owning an anchor row never qualifies;
-5. none of the native prune's guards refuses it: an external lifecycle owner,
-   held offline evidence, a live lease, tmux session or broker pid, an active
-   run, an unsettled absorbed submission.
+5. none of the native prune's guards (`mark_prune_guard` in
+   `crates/hrc-native/src/server/broker/maintenance.rs` and `judge` in
+   `ledger_prune.rs`) refuses it:
+   - an external lifecycle owner (`external_lifecycle_owner`), unless the
+     runtime is broker-terminal (`terminated`, `dead` or `crashed`) and its
+     participant registration attempt can no longer reattach
+     (`attempt_can_reattach` is false);
+   - held offline evidence (`offline_evidence_held`) on an HRC-owned runtime,
+     unless the hold is not `revivable`, no invocation has outcome
+     `paused_needs_disposition`, and the frozen release's `release.json`
+     manifest is missing (an I/O error keeps the hold; participant-served
+     runtimes carry no HRC evidence hold);
+   - a live hrcpty/tmux/broker lease, a live broker pid, an active run, or an
+     unsettled absorbed submission.
+
+After the runtime pages finish, if the deadline remains, the prune runs an
+**orphan pass** (`prune_orphans` in `ledger_prune.rs`) over cascade rows whose
+`runtime_id` has no row in `runtimes` (skipping kept turns, and scoping
+`runtime_buffers` to direct `runtime_id` ownership). An orphan `runtime_id` is
+eligible only when it still has no `runtimes` row and every prunable row across
+the cascade tables for that `runtime_id` predates `reconciled_at` (unparseable
+timestamps fail closed) with `hrc_seq` and broker event `id` strictly below the
+mark's anchor keys. Eligible orphan batches delete under the same incarnation
+and anchor recheck, including unreferenced `payloads` rows freed with
+`payload_refs`.
 
 With no file, an unreadable one, an unknown `version`, a missing anchor, a
 different incarnation or a mismatched anchor row, nothing is deleted.
@@ -141,21 +163,28 @@ runtime is the floor, so a runtime with a very large ledger holds longer;
 `maxWriteHoldMs` reports the longest hold.
 
 **Report.** Every run, scheduled or by hand, logs one `prune.report` line
-(component `maintenance`): `trigger`, `dryRun`, `window`, the `mark` it read
-(`reconciledAt`, `incarnation`, anchor keys) or `detail` saying why none,
-`eligible`, `deleted`, `turnsKept` (turns of the deleted runtimes that stay),
-`remaining`, `skipped` by reason, `rowsDeleted` per table
-(`wouldDelete` on a dry run), `batches`, `maxWriteHoldMs`, `elapsedMs` and
-`stopReason`: `complete`, `deadline`, `no_window`, `window_invalid`, `no_mark`,
-`mark_unreadable`, `mark_version_unknown`, `incarnation_mismatch`,
-`anchor_mismatch`, `shutdown` or `error`.
+(component `maintenance`): `trigger`, `dryRun`, `window`, `startedAt`,
+`deadline`, the `mark` it read (`reconciledAt`, `incarnation`, `anchors`) or
+`null`, optional `detail` (`cutoff` on normal or deadline runs, or why a run
+refused or errored), `eligible`, `deleted`, `deletedExternalTerminal`,
+`deletedAfterEvidenceSettled`, `orphanRuntimesDeleted`,
+`orphanRuntimesRemaining`, `turnsKept` (turns of the deleted runtimes that
+stay), `remaining`, `skipped` by reason, `batches`, `maxWriteHoldMs`,
+`elapsedMs` and `stopReason`: `complete`, `deadline`, `no_window`,
+`window_invalid`, `no_mark`, `mark_unreadable`, `mark_version_unknown`,
+`incarnation_mismatch`, `anchor_mismatch`, `shutdown` or `error`. A live run
+includes `rowsDeleted` and `orphanRowsDeleted` per table (including `payloads`
+on delete); a dry run reports `0` for the live delete counters and includes
+`wouldDelete`, `wouldDeleteExternalTerminal`,
+`wouldDeleteAfterEvidenceSettled`, `orphanRuntimesWouldDelete` and
+`orphanRowsWouldDelete`.
 
 **By hand.** `hrc runtime prune-window [--window 14d] [--max-minutes 25]
 [--dry-run | --yes] [--json]` runs the same selection on demand. Without
-`--yes` it is a dry run. `--json` adds the deleted runtime ids and each skipped
-runtime with its reason. A node's first prune runs this way; it frees far more
-than a nightly run and is followed once by a full `VACUUM` in a planned
-restart.
+`--yes` it is a dry run. `--json` returns the `prune.report` fields plus
+`deletedRuntimeIds` and `skippedRuntimes`. A node's first prune runs this way;
+it frees far more than a nightly run and is followed once by a full `VACUUM` in
+a planned restart.
 
 **What the prune relies on.** A ledger row's `ts` (`hrc_events`) or `time`
 (`broker_invocation_events`) is never rewritten after insert, both ledgers stay
