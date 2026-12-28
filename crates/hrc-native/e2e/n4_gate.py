@@ -43,17 +43,18 @@ PROFILES = {
     'arris': '[placement]\nlaunch = "participant-only"\n',
     'tabularasa': '',
 }
-# Cases whose scope is not hunter:<case>; all but animan's carry a '<phase>-' task prefix.
+# Cases whose scope is not hunter:<case>; all but animan's and default-home carry a '<phase>-' task prefix.
 CASE_SCOPES = {'local-default': ('hunter', 'fresh'), 'repeat-local-default': ('hunter', 'fresh'),
                'task-default': ('animan', 'primary'), 'roster-home': ('animan', 'minisvc-nova'), 'directive-conflict': ('animan', 'primary'),
                'suffix-peer': ('hunter', 's1'),
                'participant-only': ('arris', 'p1'), 'configured-default': ('tabularasa', 'c1'),
+               'default-home': ('tabularasa', 'defaulted'),
                **{f'directive-{k}': ('tabularasa', f'd{i}') for i, k in enumerate(('here', 'peer', 'unknown', 'local', 'bad'), 1)}}
 
 
 def case_scope(phase, name):
     agent, task = CASE_SCOPES.get(name, ('hunter', name))
-    return scope(agent, task if agent == 'animan' or name not in CASE_SCOPES else f'{phase}-{task}')
+    return scope(agent, task if agent == 'animan' or name == 'default-home' or name not in CASE_SCOPES else f'{phase}-{task}')
 
 
 # case -> (status, error code, reason, homeNodeId), read from the case's construction.
@@ -71,6 +72,7 @@ EXPECT = {
     'roster-home': (409, 'stale_context', 'pin-mismatch', 'svc'),  # animan roster minisvc-nova on svc
     'participant-only': (409, 'stale_context', 'participant-only', None),
     'configured-default': (409, 'stale_context', 'routed-elsewhere', 'max3'),  # tabularasa provisioning.node
+    'default-home': (409, 'stale_context', 'pin-mismatch', 'svc'),  # placement-defaults.toml beats tabularasa's provisioning.node
     'directive-here': (409, 'stale_context', HERE, 'n4a'),
     'directive-peer': (409, 'stale_context', 'routed-elsewhere', 'n4b'),
     'suffix-peer': (409, 'stale_context', 'routed-elsewhere', 'n4b'),  # a mail address's +node=n4b, resolved then ensured
@@ -166,6 +168,7 @@ def main():
             (home / 'agent-profile.toml').write_text(
                 f'version = 4\n\n[identity]\ndisplay = "{agent}"\n\n[provisioning]\n{node}harness = "claude-hrcpty"\n\n{placement}')
             (home / 'SOUL.md').write_text(f'{agent}\n')
+        (s.root / 'agents/placement-defaults.toml').write_text('[placement.homes]\ndefaulted = "svc"\n')
         Path(s.env['ASP_HOME']).mkdir(exist_ok=True)
         s.env.update(ASP_AGENTS_ROOT=str(s.root / 'agents'), HOME=str(s.root))
         s.env.pop('ANTHROPIC_API_KEY', None)
@@ -269,6 +272,10 @@ def main():
             ensure(phase, 'roster-home', scope('animan', 'minisvc-nova'))
             ensure(phase, 'participant-only', scope('arris', t('p1')))
             ensure(phase, 'configured-default', scope('tabularasa', t('c1')))
+            # The profile's fallback node must not come back as the caller's directive.
+            status, value = s.http('POST', '/v1/declarations/resolve', {'scopeRef': scope('tabularasa', 'defaulted')})
+            assert status == 200 and 'node' not in value['intent'].get('provision', {}), value
+            ensure(phase, 'default-home', scope('tabularasa', 'defaulted'), value['intent'])
             ensure(phase, 'directive-here', scope('tabularasa', t('d1')), {'provision': {'node': 'n4a'}})
             ensure(phase, 'directive-peer', scope('tabularasa', t('d2')), {'provision': {'node': 'n4b'}})
             ensure(phase, 'directive-unknown', scope('tabularasa', t('d3')), {'provision': {'node': 'zzz'}})

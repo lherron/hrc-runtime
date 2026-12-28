@@ -501,6 +501,14 @@ pub async fn resolve_intent(server: &super::Server, input: Value) -> Result<Valu
         intent["initialPrompt"] = prompt.clone();
     }
     let mut provision = scalars(&observed["provisioning"]["scalars"]);
+    // The start gate reads provision.node as the caller's own directive, which
+    // a placement home refuses. A node from the profile is only the fallback,
+    // and the gate reads that from the policy.
+    if directives.get("node").is_none()
+        && let Some(map) = provision.as_object_mut()
+    {
+        map.shift_remove("node");
+    }
     if let Some(tools) = tools {
         provision["tools"] = tools.into();
     }

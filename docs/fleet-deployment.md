@@ -19,7 +19,10 @@ and alphawin to max3's HRC build.
 is stopped and its disk image is kept off max3. `deploy-fleet` and
 `deploy-chain` skip it, and `fleet-status` shows it as unreachable. When it is
 back, run `just deploy-hrcdev` to catch it up, then put it back in both recipes:
-first for a store migration, after max3 for a code release.
+first for a store migration, after max3 for a code release. Move
+its ASPD to agent-spaces `2d5e8118` or later before anyone pulls `var/agents`
+there. An older ASPD ignores `placement-defaults.toml`, and the profiles no
+longer repeat what that file sets.
 
 **Delta is on but out of the multi-node recipes** (Lance, 2026-12-24). A power
 controller fault keeps dropping its CPU to 400 MHz, and it took most of every

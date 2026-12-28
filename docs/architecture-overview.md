@@ -77,6 +77,13 @@ These rules hold across all of it:
   scope, lane and host before sending or writing.
 - An unreadable binding registry never means that a scope has no home. The
   request refuses, and the caller retries.
+- A new scope's home comes from the agent's exact `[placement.pins]`, then its
+  `[placement.homes]`, then `var/agents/placement-defaults.toml`, which gives
+  machine-named seats such as `alphawin` a home for every agent and project.
+  ASPD merges the last two. A `--node` that names another node is refused. With
+  none of these, `--node` decides, then the profile's `provisioning.node`. Every
+  `:primary` seat starts on max3 whatever these say. Each node reads its own
+  `var/agents` checkout, and deploys do not pull it.
 - A scope does not move between nodes. [Retirement](federation-binding-registry-rebuild.md#retire-a-scope)
   is the only way to release one.
 
