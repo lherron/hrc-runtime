@@ -354,12 +354,8 @@ pub async fn interrupt(server: &Shared, raw: Value) -> Result<Response, ApiError
     interrupt_headless(server, &rt).await
 }
 
-fn audit_transport(rt: &db::Rt) -> &'static str {
-    if rt.transport == "headless" {
-        "headless"
-    } else {
-        "sdk"
-    }
+fn audit_transport(rt: &db::Rt) -> &str {
+    &rt.transport
 }
 
 async fn interrupt_headless(server: &Shared, rt: &db::Rt) -> Result<Response, ApiError> {
@@ -665,7 +661,7 @@ async fn terminate_runtime(
             lease::tmux(socket, &["kill-session", "-t", session]).await?;
         }
     }
-    let transport = if tmux { "tmux" } else { audit_transport(rt) };
+    let transport = audit_transport(rt);
     commit(server, |db| {
         finalize(db, rt, &now)?;
         if let Some(reason) = &o.reason {

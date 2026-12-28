@@ -95,6 +95,9 @@ pub(crate) fn runtime(v: &Value) -> String {
         format!("  activeRunId   {}", fallback(v, "activeRunId", "(none)")),
         format!("  continuation  {continuation}"),
     ];
+    if present(v, "terminationReason") {
+        lines.push(format!("  termination   {}", field(v, "terminationReason")));
+    }
     if let Some(c) = v.get("capture") {
         lines.push(format!(
             "  capture       {}",

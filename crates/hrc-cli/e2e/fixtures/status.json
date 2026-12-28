@@ -211,9 +211,10 @@
       ],
       "expected": {
         "exit": 1,
-        "stdout": "HRC Daemon Status\n  running:      no\n  status:       not-running\n  pid:          (none)\n  pid alive:    no\n  pid file:     <runtime-root>/server.pid\n  runtime root: <runtime-root>\n  state root:   <state-root>\n  socket:       <runtime-root>/hrc.sock (down)\n  api health:   failed (daemon not running)\n  lock:         <runtime-root>/server.lock (missing)\n  tmux:         unavailable (tmux unavailable)\n  tmux socket:  <runtime-root>/tmux.sock\n  store schema: (none) \u2014 schemaAhead: this release carries 0131_runtime_live_indexes (109 pending); run `hrc server restart` to apply it\n",
+        "stdout": "HRC Daemon Status\n  running:      no\n  status:       not-running\n  pid:          (none)\n  pid alive:    no\n  pid file:     <runtime-root>/server.pid\n  runtime root: <runtime-root>\n  state root:   <state-root>\n  socket:       <runtime-root>/hrc.sock (down)\n  api health:   failed (daemon not running)\n  lock:         <runtime-root>/server.lock (missing)\n  tmux:         unavailable (tmux unavailable)\n  tmux socket:  <runtime-root>/tmux.sock\n  store schema: (none) \u2014 schemaAhead: this release carries 0131_runtime_live_indexes (109 pending); activate this release (authorized `hrc server restart --reason \u2026`) to apply it\n",
         "stderr": ""
-      }
+      },
+      "nativeContract": "Native status contract: schemaAhead advises authorized release activation (`hrc server restart --reason \u2026`), not bare `hrc server restart` (T-12306)"
     },
     {
       "case": "no-ledger:json",
@@ -236,9 +237,10 @@
       ],
       "expected": {
         "exit": 1,
-        "stdout": "HRC Daemon Status\n  running:      no\n  status:       not-running\n  pid:          (none)\n  pid alive:    no\n  pid file:     <runtime-root>/server.pid\n  runtime root: <runtime-root>\n  state root:   <state-root>\n  socket:       <runtime-root>/hrc.sock (down)\n  api health:   failed (daemon not running)\n  lock:         <runtime-root>/server.lock (missing)\n  tmux:         unavailable (tmux unavailable)\n  tmux socket:  <runtime-root>/tmux.sock\n  store schema: (none) \u2014 schemaAhead: this release carries 0131_runtime_live_indexes (109 pending); run `hrc server restart` to apply it\n",
+        "stdout": "HRC Daemon Status\n  running:      no\n  status:       not-running\n  pid:          (none)\n  pid alive:    no\n  pid file:     <runtime-root>/server.pid\n  runtime root: <runtime-root>\n  state root:   <state-root>\n  socket:       <runtime-root>/hrc.sock (down)\n  api health:   failed (daemon not running)\n  lock:         <runtime-root>/server.lock (missing)\n  tmux:         unavailable (tmux unavailable)\n  tmux socket:  <runtime-root>/tmux.sock\n  store schema: (none) \u2014 schemaAhead: this release carries 0131_runtime_live_indexes (109 pending); activate this release (authorized `hrc server restart --reason \u2026`) to apply it\n",
         "stderr": ""
-      }
+      },
+      "nativeContract": "Native status contract: schemaAhead advises authorized release activation (`hrc server restart --reason \u2026`), not bare `hrc server restart` (T-12306)"
     },
     {
       "case": "empty-ledger:json",
@@ -261,9 +263,10 @@
       ],
       "expected": {
         "exit": 1,
-        "stdout": "HRC Daemon Status\n  running:      no\n  status:       not-running\n  pid:          (none)\n  pid alive:    no\n  pid file:     <runtime-root>/server.pid\n  runtime root: <runtime-root>\n  state root:   <state-root>\n  socket:       <runtime-root>/hrc.sock (down)\n  api health:   failed (daemon not running)\n  lock:         <runtime-root>/server.lock (missing)\n  tmux:         unavailable (tmux unavailable)\n  tmux socket:  <runtime-root>/tmux.sock\n  store schema: 0001_phase1_schema \u2014 schemaAhead: this release carries 0131_runtime_live_indexes (108 pending); run `hrc server restart` to apply it\n",
+        "stdout": "HRC Daemon Status\n  running:      no\n  status:       not-running\n  pid:          (none)\n  pid alive:    no\n  pid file:     <runtime-root>/server.pid\n  runtime root: <runtime-root>\n  state root:   <state-root>\n  socket:       <runtime-root>/hrc.sock (down)\n  api health:   failed (daemon not running)\n  lock:         <runtime-root>/server.lock (missing)\n  tmux:         unavailable (tmux unavailable)\n  tmux socket:  <runtime-root>/tmux.sock\n  store schema: 0001_phase1_schema \u2014 schemaAhead: this release carries 0131_runtime_live_indexes (108 pending); activate this release (authorized `hrc server restart --reason \u2026`) to apply it\n",
         "stderr": ""
-      }
+      },
+      "nativeContract": "Native status contract: schemaAhead advises authorized release activation (`hrc server restart --reason \u2026`), not bare `hrc server restart` (T-12306)"
     },
     {
       "case": "partial-schema:json",

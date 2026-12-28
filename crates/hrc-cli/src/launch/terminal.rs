@@ -7,7 +7,7 @@ pub(super) fn attach(
     reference: &str,
     client: &Daemon,
 ) -> Result<()> {
-    let plan = json!({"dryRun":true,"scope":input,"sessionRef":reference,"runtimeLookup":"latest non-unavailable runtime for the resolved host session","recovery":"detached OpenAI sessions materialize a fresh tmux runtime on attach","action":"POST /v1/runtimes/attach for that runtime, then exec returned argv","serverConsulted":false});
+    let plan = json!({"dryRun":true,"scope":input,"sessionRef":reference,"runtimeLookup":"latest non-unavailable runtime for the resolved host session","recovery":"detached or unavailable runtimes are refused with replacementRequired: true; use `hrc resume` or `hrc start --force-restart`","action":"POST /v1/runtimes/attach for that runtime, then exec returned argv","serverConsulted":false});
     if args.flag("dry-run") {
         if args.flag("json") {
             print_json(&plan);

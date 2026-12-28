@@ -73,7 +73,7 @@ pub(crate) fn run(args: &Parsed<'_>) -> Result<()> {
         let session_ref = reference(&target);
         if args.flag("dry-run") {
             crate::print_json(
-                &json!({"command":"turn","dryRun":true,"note":"local plan preview — no server state consulted, nothing dispatched","target":opts.target,"sessionRef":session_ref,"scopeRef":target.scope,"laneRef":target.lane,"projectId":project(&target),"placementResolution":placement["resolution"],"bodySource":opts.body_source,"bodyLength":crate::js::utf16_len(&opts.body),"clearContextFirst":new_context(args),"replyToMessageId":args.value("reply-to"),"responseFormat":opts.response_format,"output":{"format":args.value("format"),"pretty":args.flag("pretty"),"stackedWindowMs":opts.window_ms.map(crate::js::json_number),"stallAfterMs":crate::js::json_number(opts.stall_ms)},"runtimeIntent":intent}),
+                &json!({"command":"turn","dryRun":true,"note":"daemon-resolved plan preview — nothing dispatched","target":opts.target,"sessionRef":session_ref,"scopeRef":target.scope,"laneRef":target.lane,"projectId":project(&target),"placementResolution":placement["resolution"],"bodySource":opts.body_source,"bodyLength":crate::js::utf16_len(&opts.body),"clearContextFirst":new_context(args),"replyToMessageId":args.value("reply-to"),"responseFormat":opts.response_format,"output":{"format":args.value("format"),"pretty":args.flag("pretty"),"stackedWindowMs":opts.window_ms.map(crate::js::json_number),"stallAfterMs":crate::js::json_number(opts.stall_ms)},"runtimeIntent":intent}),
             );
             return Ok(());
         }

@@ -210,6 +210,9 @@ pub async fn inspect(server: &Shared, body: Value) -> Result<Response, ApiError>
         };
         out["brokerDispatch"] = json!({"dispatchGate":"live-seat","agreement":agreement,"runtimeProjection":runtime["status"],"invocationProjection":invocation_state,"liveSeatProbe":observation,"seatTransitions":d.get("seatTransitions").cloned().unwrap_or(json!([])),"submissions":d.get("submissions").cloned().unwrap_or(json!([])),"turns":d.get("turns").cloned().unwrap_or(json!([])),"lastUnexpectedClose":d.get("lastUnexpectedClose")});
     }
+    if let Some(v) = s.get("terminationReason").filter(|v| v.is_string()) {
+        out["terminationReason"] = v.clone();
+    }
     if let Some(v) = s.get("capture") {
         out["capture"] = v.clone();
     }
@@ -267,6 +270,7 @@ pub async fn inspect(server: &Shared, body: Value) -> Result<Response, ApiError>
             "reportedModel",
             "contextReading",
             "status",
+            "terminationReason",
             "createdAt",
             "createdAgeSec",
             "lastActivityAt",

@@ -22,7 +22,7 @@ FORWARD_IDS = re.findall(r'id: "([0-9]{4}_[^"]+)"', _REGISTRY[:_REGISTRY.index('
 
 _HUMAN = re.compile(
     r'store schema: (\S+) — schemaAhead: this release carries (\S+) \((\d+) pending\); '
-    r'run `hrc server restart` to apply it')
+    r'(?:run `hrc server restart`|activate this release \(authorized `hrc server restart --reason …`\)) to apply it')
 
 
 def schema(block):
@@ -47,7 +47,7 @@ def _human(match):
     if left <= 0:
         return f'store schema: {store} (matches this release)'
     return (f'store schema: {store} — schemaAhead: this release carries {BASELINE_HEAD} '
-            f'({left} pending); run `hrc server restart` to apply it')
+            f'({left} pending); activate this release (authorized `hrc server restart --reason …`) to apply it')
 
 
 def text(stdout):

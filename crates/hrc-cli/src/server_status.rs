@@ -479,7 +479,7 @@ fn render(s: &Value) -> String {
     lines.push(format!("  tmux:         {tm_summary}"));
     lines.push(format!("  tmux socket:  {}", text(&s["tmuxSocketPath"])));
     let schema = &s["schema"];
-    lines.push(if schema["readable"]!=true {format!("  store schema: unknown ({})",fallback(&schema["error"],"store unreadable"))} else if schema["schemaAhead"]==true {format!("  store schema: {} — schemaAhead: this release carries {} ({} pending); run `hrc server restart` to apply it",fallback(&schema["storeVersion"],"(none)"),text(&schema["releaseVersion"]),schema["pending"].as_array().map_or(0,Vec::len))} else {format!("  store schema: {} (matches this release)",fallback(&schema["storeVersion"],"(none)"))});
+    lines.push(if schema["readable"]!=true {format!("  store schema: unknown ({})",fallback(&schema["error"],"store unreadable"))} else if schema["schemaAhead"]==true {format!("  store schema: {} — schemaAhead: this release carries {} ({} pending); activate this release (authorized `hrc server restart --reason …`) to apply it",fallback(&schema["storeVersion"],"(none)"),text(&schema["releaseVersion"]),schema["pending"].as_array().map_or(0,Vec::len))} else {format!("  store schema: {} (matches this release)",fallback(&schema["storeVersion"],"(none)"))});
     for (key, label) in [
         ("cwd", "cwd:         "),
         ("binaryPath", "binary:      "),
