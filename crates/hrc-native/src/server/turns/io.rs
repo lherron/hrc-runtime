@@ -83,6 +83,38 @@ fn presentation_pane(runtime: &Value) -> Result<Option<[String; 6]>, ApiError> {
     }
 }
 
+fn no_screen(runtime_id: &str, scope: Option<&str>, session_ref: Option<&str>) -> ApiError {
+    let target = scope.filter(|s| !s.is_empty()).unwrap_or("<scope>");
+    let mut detail = json!({"runtimeId":runtime_id,"retryable":true});
+    if let Some(scope) = scope.filter(|s| !s.is_empty()) {
+        detail["scopeRef"] = scope.into();
+    }
+    if let Some(session_ref) = session_ref.filter(|s| !s.is_empty()) {
+        detail["sessionRef"] = session_ref.into();
+    }
+    ApiError::domain(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "no_screen",
+        format!("seat screen has not been opened yet; open it with `hrc seat screen {target}`"),
+        Some(detail),
+    )
+}
+
+async fn capture_hrcpty(
+    socket: &std::path::Path,
+    runtime_id: &str,
+    scope: Option<&str>,
+    session_ref: Option<&str>,
+) -> Result<Value, ApiError> {
+    hrcpty::capture(socket).await.map_err(|error| {
+        if hrcpty::no_child(&error) {
+            no_screen(runtime_id, scope, session_ref)
+        } else {
+            error.into()
+        }
+    })
+}
+
 /// handleCapture → captureRuntime
 pub async fn capture(
     server: &Shared,
@@ -101,7 +133,13 @@ pub async fn capture(
         .filter(|h| h["substrate"]["kind"] == hrcpty::SUBSTRATE)
         .and_then(|h| h["substrate"]["socketPath"].as_str().map(str::to_owned))
     {
-        let captured = hrcpty::capture(std::path::Path::new(&socket)).await?;
+        let captured = capture_hrcpty(
+            std::path::Path::new(&socket),
+            &id,
+            runtime["scopeRef"].as_str(),
+            None,
+        )
+        .await?;
         return Ok(Json(json!({"text":captured["text"],"cursor":captured["cursor"],"screen":captured["screen"]})).into_response());
     }
     let Some(pane) = presentation_pane(&runtime)? else {
@@ -477,7 +515,13 @@ pub async fn capture_by_selector(server: &Shared, body: Value) -> Result<Respons
             .map_err(anyhow::Error::from)?;
         rows.concat()
     } else if let Some((socket, _)) = hrcpty::substrate(&rt) {
-        let captured = hrcpty::capture(&socket).await?;
+        let captured = capture_hrcpty(
+            &socket,
+            &rt.runtime_id,
+            session["scopeRef"].as_str(),
+            Some(&session_ref),
+        )
+        .await?;
         captured["text"].as_str().unwrap_or("").to_owned()
     } else {
         let pane = rt.tmux.as_ref();
