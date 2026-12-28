@@ -1,6 +1,6 @@
 //! monitor selector sets (selector-shape.ts) and the --until plan grammar
 //! (until-args.ts) shared by watch and wait.
-use super::reader::{State, event_matches, s};
+use super::reader::{State, event_matches, s, scope_lane_key, select_latest};
 use super::selector::{Sel, parse_profile_aware};
 use crate::{Error, Result};
 use serde_json::Value;
@@ -135,11 +135,24 @@ pub(crate) fn condition_candidates(state: &State, specs: &[Spec]) -> Vec<Candida
             );
             continue;
         }
+        let mut latest: Vec<(String, &Value)> = vec![];
         for session in &state.sessions {
             let scope = s(session, "scopeRef").unwrap_or_default();
             if !scope_matches(scope, spec, false, session.get("identity")) {
                 continue;
             }
+            let key = scope_lane_key(session);
+            match latest.iter_mut().find(|(k, _)| *k == key) {
+                Some(entry) => {
+                    if std::ptr::eq(select_latest([entry.1, session]).unwrap(), session) {
+                        entry.1 = session;
+                    }
+                }
+                None => latest.push((key, session)),
+            }
+        }
+        for (_, session) in latest {
+            let scope = s(session, "scopeRef").unwrap_or_default();
             let host = s(session, "hostSessionId").unwrap_or_default();
             let selector = match session
                 .get("runtimeId")

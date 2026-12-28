@@ -113,7 +113,17 @@ fn is_role_tree_aware(sel: &Sel) -> bool {
         && role_name(sel.scope_ref().unwrap_or_default()).is_none()
 }
 
-fn select_latest<'a>(sessions: impl IntoIterator<Item = &'a Value>) -> Option<&'a Value> {
+pub(super) fn scope_lane_key(session: &Value) -> String {
+    format!(
+        "{}/lane:{}",
+        s(session, "scopeRef").unwrap_or("undefined"),
+        normalize_lane_id(s(session, "laneRef").unwrap_or_default())
+    )
+}
+
+pub(super) fn select_latest<'a>(
+    sessions: impl IntoIterator<Item = &'a Value>,
+) -> Option<&'a Value> {
     sessions.into_iter().fold(None, |latest, candidate| {
         let Some(latest) = latest else {
             return Some(candidate);
@@ -203,11 +213,7 @@ pub(crate) fn role_tree_parts(state: &State, sel: &Sel) -> Vec<RoleTreeParts> {
         let Some(kind) = session_match_kind(session, sel) else {
             continue;
         };
-        let key = format!(
-            "{}/lane:{}",
-            s(session, "scopeRef").unwrap_or("undefined"),
-            normalize_lane_id(s(session, "laneRef").unwrap_or_default())
-        );
+        let key = scope_lane_key(session);
         match latest.iter_mut().find(|(k, _, _)| *k == key) {
             Some(entry) => {
                 if std::ptr::eq(select_latest([entry.2, session]).unwrap(), session) {

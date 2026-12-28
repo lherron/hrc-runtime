@@ -116,7 +116,7 @@ post-mortem evidence, including retired runtimes. These sequences belong to
 the broker invocation. Monitor conditions use the HRC lifecycle ledger's
 `hrcSeq`.
 
-`hrc monitor wait --help` lists the conditions and exit codes. Four rules are
+`hrc monitor wait --help` lists the conditions and exit codes. Five rules are
 easy to miss:
 
 - A wait reports success only when it saw the evidence. Silence ends as a
@@ -127,6 +127,11 @@ easy to miss:
   firing. Use `--timeout` to bound a wait on one seat.
 - `show` and `watch` on a handle without a role include that seat's role
   children. A wait needs one runtime, and refuses if several match.
+- Task and `scope:*` set selectors take one member per scope and lane — its
+  current generation, using the same generation rule as target, scope and
+  session selectors. Superseded generations are ignored; a scope with no live
+  runtime still contributes its latest generation so death obstruction still
+  reports.
 
 ## Session continuity
 
