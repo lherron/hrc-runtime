@@ -24,6 +24,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, LockResult, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering::Relaxed},
         mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
     },
     time::{Duration, Instant},
@@ -40,7 +41,10 @@ const PRESSURE_EVENT: &str = "store.lock_pressure";
 const TOP_SITES: usize = 5;
 const WRITE_SLOW_THRESHOLD: Duration = Duration::from_millis(50);
 const WORKER_WAIT_BUDGET: Duration = Duration::from_millis(2);
-const MAX_IDLE_READERS: usize = 8;
+/// Every commit wakes all event followers at once, so this must exceed the
+/// readers one wake can hold across the worker threads. Each reader past it is
+/// opened, admitted and closed again on every wake.
+const MAX_IDLE_READERS: usize = 32;
 
 type Observe = Arc<dyn Fn(Value) + Send + Sync>;
 
@@ -94,11 +98,19 @@ struct Admission {
 #[derive(Default)]
 pub(super) struct ReaderPool {
     idle: Mutex<Vec<Store>>,
+    opened: AtomicU64,
+    reused: AtomicU64,
 }
 
 impl ReaderPool {
     pub(super) fn take(&self) -> Option<Store> {
-        self.idle.lock().unwrap().pop()
+        let reader = self.idle.lock().unwrap().pop();
+        let taken = match reader {
+            Some(_) => &self.reused,
+            None => &self.opened,
+        };
+        taken.fetch_add(1, Relaxed);
+        reader
     }
 
     pub(super) fn recycle(&self, store: Store) {
@@ -149,7 +161,7 @@ pub(super) struct Server {
     /// Bumped after every committed ledger write; followers re-query on change.
     pub(super) ledger: tokio::sync::watch::Sender<u64>,
     pub(super) event_head: Mutex<events::HeadReader>,
-    pub(super) continuity_generation: Arc<std::sync::atomic::AtomicU64>,
+    pub(super) continuity_generation: Arc<AtomicU64>,
     pub(super) lifecycle: lifecycle::State,
     /// Runtimes with a seat probe in flight (probeSeatInBackground).
     pub(super) probing: Mutex<HashSet<String>>,
@@ -178,7 +190,7 @@ pub(super) struct ServerInit {
     pub(super) command_targets: serde_json::Map<String, Value>,
     pub(super) accounting: Arc<accounting::Accounting>,
     pub(super) event_head: Mutex<events::HeadReader>,
-    pub(super) continuity_generation: Arc<std::sync::atomic::AtomicU64>,
+    pub(super) continuity_generation: Arc<AtomicU64>,
     pub(super) checkpoint: Option<checkpoint::State>,
     pub(super) runtime: PathBuf,
     pub(super) federation: federation::Node,
@@ -402,6 +414,10 @@ impl StoreLock {
                 "top": top,
                 "topByAcquisitions": top_by_acquisitions,
                 "rest": rest.fields(),
+                "readers": {
+                    "opened": self.readers.opened.swap(0, Relaxed),
+                    "reused": self.readers.reused.swap(0, Relaxed),
+                },
             }),
         );
         LockSample {
