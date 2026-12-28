@@ -134,7 +134,14 @@ pub async fn seat_descriptor(
     }
     let id = super::seat_streams::runtime_id(server, scope, hrc_store::storage_lane(&lane))?;
     super::lease::reconcile_liveness(server, &id).await?;
-    descriptor(server, &id, true)
+    let mut body = descriptor_value(server, &id, true)?;
+    if mode == "read-only"
+        && body["transport"] == "hrcpty"
+        && let Some(argv) = body["argv"].as_array_mut()
+    {
+        argv.push("--read-only".into());
+    }
+    Ok(Json(body).into_response())
 }
 
 pub fn attach(server: &Server, body: Value) -> Result<Response, ApiError> {
