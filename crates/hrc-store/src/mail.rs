@@ -48,8 +48,8 @@ impl Store {
     }
     pub fn mail_stop(&self, runtime: &str, target: &str, blocking: &[Value]) -> Result<Value> {
         let tx = self.sqlite.unchecked_transaction()?;
-        let previous:Option<(i64,i64,i64)>=tx.query_row("SELECT observed_envelope_seq,refusal_count,total_refusal_count FROM hrcmail_stop_refusals WHERE runtime_id=?",[runtime],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-        let (_, old, total) = previous.unwrap_or((0, 0, 0));
+        let previous:Option<(i64,i64,i64,String)>=tx.query_row("SELECT observed_envelope_seq,refusal_count,total_refusal_count,updated_at FROM hrcmail_stop_refusals WHERE runtime_id=?",[runtime],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+        let (seen, old, total, refused_at) = previous.unwrap_or_default();
         if blocking.is_empty() {
             return Ok(
                 json!({"decision":"allow","reason":"clear","runtimeId":runtime,"targetSessionRef":target,"unackedCount":0,"refusalCount":old,"totalRefusalCount":total}),
@@ -60,8 +60,20 @@ impl Store {
             .filter_map(|e| e["id"].as_str()?.strip_prefix("EN-")?.parse::<i64>().ok())
             .max()
             .unwrap_or(0);
-        let new = previous.is_none_or(|p| newest > p.0);
-        let refusal = (if new { 1 } else { old + 1 }).min(3);
+        let (reports, rest): (Vec<&Value>, Vec<&Value>) =
+            blocking.iter().partition(|e| e["reportRequired"] == true);
+        // A brief stays open for the whole task, so its refusals count per turn.
+        let restart = newest > seen
+            || !reports.is_empty()
+                && tx
+                    .query_row(
+                        "SELECT ts FROM hrc_events INDEXED BY idx_hrc_events_runtime_seq WHERE runtime_id=? AND event_kind='turn.started' ORDER BY hrc_seq DESC LIMIT 1",
+                        [runtime],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?
+                    .is_some_and(|started| started > refused_at);
+        let refusal = (if restart { 1 } else { old + 1 }).min(3);
         let total = (total + 1).min(50);
         let now = timestamp();
         tx.execute("INSERT INTO hrcmail_stop_refusals(runtime_id,target_session_ref,observed_envelope_seq,refusal_count,total_refusal_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(runtime_id) DO UPDATE SET target_session_ref=excluded.target_session_ref,observed_envelope_seq=excluded.observed_envelope_seq,refusal_count=excluded.refusal_count,total_refusal_count=excluded.total_refusal_count,updated_at=excluded.updated_at",params![runtime,target,newest,refusal,total,now,now])?;
@@ -71,33 +83,10 @@ impl Store {
         } else if refusal >= 3 {
             "refusal_cap".to_owned()
         } else {
-            let count = blocking.len();
-            let noun = if count == 1 { "envelope" } else { "envelopes" };
-            let mut lines = vec![format!(
-                "Turn finish paused: {count} unanswered {noun} remain (refusal {refusal}/3)."
-            )];
-            for envelope in blocking.iter().take(8) {
-                let from = envelope["from"]["scopeRef"]
-                    .as_str()
-                    .or_else(|| envelope["from"]["principalRef"].as_str())
-                    .unwrap_or_default();
-                let body = envelope["body"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                lines.push(format!(
-                    "- {} from {}: {}",
-                    clip(envelope["roomKey"].as_str().unwrap_or_default(), 80),
-                    clip(from, 120),
-                    clip(&body, 160)
-                ));
+            let mut lines: Vec<String> = reports.iter().map(|e| report_owed(e)).collect();
+            if !rest.is_empty() {
+                lines.extend(unanswered(&rest, refusal));
             }
-            if count > 8 {
-                lines.push(format!("- … and {} more", count - 8));
-            }
-            lines.push("Run `prae room mail find --to me`, then read `prae room mail get <EN-id> --json` for the body, replyTo and etag. Reply (`prae room say <EN-id> --to <replyTo> - <<'EOF'`) or defer (`prae room mail defer <EN-id> --reason '<why>' --if-match <etag>`) every envelope before stopping. Replying IS the ack; deferred envelopes leave this gate.".into());
             clip(&lines.join("\n"), 4096)
         };
         Ok(
@@ -105,6 +94,55 @@ impl Store {
         )
     }
 }
+fn sender(envelope: &Value) -> &str {
+    envelope["from"]["scopeRef"]
+        .as_str()
+        .or_else(|| envelope["from"]["principalRef"].as_str())
+        .unwrap_or_default()
+}
+
+/// The three ways to finish with a brief that only a report naming it clears.
+/// The defer is timed because an untimed one would leave the gate off.
+fn report_owed(envelope: &Value) -> String {
+    let id = envelope["id"].as_str().unwrap_or_default();
+    let room = envelope["roomKey"].as_str().unwrap_or_default();
+    let from = sender(envelope);
+    let to = envelope["replyTo"].as_str().unwrap_or(from);
+    format!(
+        "Turn finish paused: report owed on {id} ({room}, from {from}).\n\
+         - Finished?  prae room say {room} --to {to} --discharges {id} - <<'EOF'\n\
+         - Already reported?  prae room say {id} --to {to} --note --discharges {id} -m 'reported in EN-…'\n\
+         - Waiting on someone, or on your own run?  prae room mail defer {id} --reason '…' --retry-after 30m"
+    )
+}
+
+fn unanswered(blocking: &[&Value], refusal: i64) -> Vec<String> {
+    let count = blocking.len();
+    let noun = if count == 1 { "envelope" } else { "envelopes" };
+    let mut lines = vec![format!(
+        "Turn finish paused: {count} unanswered {noun} remain (refusal {refusal}/3)."
+    )];
+    for envelope in blocking.iter().take(8) {
+        let body = envelope["body"]
+            .as_str()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        lines.push(format!(
+            "- {} from {}: {}",
+            clip(envelope["roomKey"].as_str().unwrap_or_default(), 80),
+            clip(sender(envelope), 120),
+            clip(&body, 160)
+        ));
+    }
+    if count > 8 {
+        lines.push(format!("- … and {} more", count - 8));
+    }
+    lines.push("Run `prae room mail find --to me`, then read `prae room mail get <EN-id> --json` for the body, replyTo and etag. Reply (`prae room say <EN-id> --to <replyTo> - <<'EOF'`) or defer (`prae room mail defer <EN-id> --reason '<why>' --if-match <etag>`) every envelope before stopping. Replying IS the ack; deferred envelopes leave this gate.".into());
+    lines
+}
+
 fn clip(value: &str, max: usize) -> String {
     if value.encode_utf16().count() <= max {
         return value.into();
