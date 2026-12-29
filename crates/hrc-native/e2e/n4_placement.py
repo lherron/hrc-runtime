@@ -13,12 +13,15 @@ is the proof of where the seat landed.
 Failure modes: a registered project placed by guess instead of its registry
 root; a task worktree not refined (or refined with no branch); an unregistered
 project that skips marker scan or sibling fallback; a refusal with another
-message or detail; and a born seat whose pane opens somewhere else.
+message or detail; a subtask with its own worktree refused, or placed in a
+sibling's, because other worktrees share its task number; a project registered
+seconds ago refused from a cached registry; and a born seat whose pane opens somewhere else.
 """
 import argparse
 import json
 from pathlib import Path
 import subprocess
+import time
 
 from n3_scratch import Scratch
 
@@ -63,6 +66,8 @@ EXPECT = {
     'registered': ('wrkq-registry', '<root>/' + PROJECT, PROJECT),
     'worktree': ('task-worktree', '<root>/wt-' + TASK, PROJECT),
     'worktree-subtask': ('task-worktree', '<root>/wt-' + TASK, PROJECT),
+    'subtask-own': ('task-worktree', '<root>/wt-' + TASK + '.cleave', PROJECT),
+    'subtask-only': ('task-worktree', '<root>/wt-T-12346.sweep', PROJECT),
     'marker': ('marker-scan', '<root>/search/n4-unreg', 'n4-unreg'),
     'sibling': ('sibling-fallback', '<root>/' + PROJECT + '/n4-sib', 'n4-sib'),
     'unknown': None,
@@ -97,16 +102,19 @@ def judge(o, births, artifacts):
             ok = (v['status'] == 200 and v['body']['projectRoot'] == root and v['body']['cwd'] == root
                   and r.get('source') == source and r.get('projectId') == project)
             if source == 'task-worktree':
-                ok = ok and r.get('branch') == 'n4-' + TASK and r.get('canonicalRoot') == root
+                ok = ok and r.get('branch') == root.replace('<root>/wt-', 'n4-') and r.get('canonicalRoot') == root
             check(name, ok, f'resolved by {source} to {root}', [v['status'], v['body'].get('projectRoot'), r])
         if want is not None:
-            e = o[f'ensure:{case}']
+            e = o.get(f'ensure:{case}', {'status': 'not declared'})
             check(f'ensure:{case}', e['status'] == 200 and e['body']['lastAppliedIntentJson']['placement']['projectRoot'] == want[1],
                   'ensure applies the declared placement', e['status'])
     check('placements:unknown-nogit', refused('placements:unknown-nogit'), 'no repository above cwd: still refused')
     m = o['placements:marker-nogit']
     check('placements:marker-nogit', m['status'] == 200 and m['body']['resolution']['source'] == 'marker-scan'
           and m['body']['projectRoot'] == EXPECT['marker'][1], 'marker scan does not depend on cwd', m['body'].get('resolution'))
+    f = o['placements:just-registered']
+    check('placements:just-registered', f['status'] == 200 and f['body']['resolution']['source'] == 'wrkq-registry'
+          and f['body']['projectRoot'] == '<root>/n4-new', 'a root set after the registry was cached is found', f['body'])
     if births:
         for case in ('registered', 'worktree', 'marker'):
             b = o[f'birth:{case}']['body']
@@ -144,6 +152,9 @@ def main():
         git(genv, '-C', s.project, 'commit', '-q', '--allow-empty', '-m', 'n4 fixture')
         worktree = root / f'wt-{TASK}'
         git(genv, '-C', s.project, 'worktree', 'add', '-q', '-b', f'n4-{TASK}', worktree)
+        # Subtasks with worktrees of their own, beside their owner's and without one.
+        for task in (TASK + '.cleave', TASK + '.whirl', 'T-12346.sweep', 'T-12346.whirl'):
+            git(genv, '-C', s.project, 'worktree', 'add', '-q', '-b', f'n4-{task}', root / f'wt-{task}')
         # (c) an unregistered canonical checkout under a search root.
         (search / 'n4-unreg').mkdir(parents=True)
         git(genv, 'init', '-q', search / 'n4-unreg')
@@ -163,6 +174,8 @@ def main():
             'registered': scope(PROJECT, 'plain'),
             'worktree': scope(PROJECT, TASK),
             'worktree-subtask': scope(PROJECT, TASK + '.render'),
+            'subtask-own': scope(PROJECT, TASK + '.cleave'),
+            'subtask-only': scope(PROJECT, 'T-12346.sweep'),
             'marker': scope('n4-unreg', 'm1'),
             'sibling': scope('n4-sib', 's1'),
             'unknown': scope('n4-none', 'x1'),
@@ -186,6 +199,13 @@ def main():
         for name, ref in [('unknown-nogit', cases['unknown']), ('marker-nogit', cases['marker'])]:
             status, value = s.http('POST', '/v1/placements/resolve', {'scopeRef': ref, 'cwd': str(root / 'nogit')})
             observations[f'placements:{name}'] = {'status': status, 'body': value}
+        # The daemon has read the registry; now a project appears in it.
+        git(genv, 'init', '-q', root / 'n4-new')
+        s.command('wrkq-new', [str(Path.home() / ".local/bin/wrkq"), 'mkdir', '/n4-new', '--kind', 'project', '--json'])
+        s.command('wrkq-new-root', [str(Path.home() / ".local/bin/wrkq"), 'set', '/n4-new', '--root', root / 'n4-new', '--json'])
+        time.sleep(1)  # misses reread the registry at most once a second
+        status, value = s.http('POST', '/v1/placements/resolve', {'scopeRef': scope('n4-new', 'w1')})
+        observations['placements:just-registered'] = {'status': status, 'body': value}
         if not args.no_birth:
             for name in ('registered', 'worktree', 'marker'):
                 # No --project-id: that flag makes the CLI send cwd as an

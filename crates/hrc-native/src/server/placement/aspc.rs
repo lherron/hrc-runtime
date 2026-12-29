@@ -614,19 +614,28 @@ pub async fn resolve_placement(server: &super::Server, body: Value) -> Result<Va
     let project = project.or_else(|| placement::infer_project_id(&cwd));
     let (mut root, mut source, mut branch, mut worktree_warning) = (None, None, None, None);
     if explicit && let Some(id) = &project {
-        let projects = match body["registryProjects"].as_array() {
+        let given = body["registryProjects"].as_array();
+        let mut projects = match given {
             Some(entries) => entries.clone(),
             None => placement::load_registry(server).await,
         };
         let agents_root = placement::agents_root();
-        match placement::canonical_root(
-            id,
-            &cwd,
-            agent_root_override.or(agents_root.as_deref()),
-            project_root_override,
-            &projects,
-            search_roots.as_deref(),
-        ) {
+        let resolve = |projects: &[Value]| {
+            placement::canonical_root(
+                id,
+                &cwd,
+                agent_root_override.or(agents_root.as_deref()),
+                project_root_override,
+                projects,
+                search_roots.as_deref(),
+            )
+        };
+        let mut found = resolve(&projects);
+        if found.is_err() && given.is_none() && project_root_override.is_none() {
+            projects = placement::reload_registry(server).await;
+            found = resolve(&projects);
+        }
+        match found {
             Ok(found) => {
                 root = Some(found.root);
                 source = Some(found.source);

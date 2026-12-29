@@ -14,6 +14,8 @@ use std::{
 
 const REGISTRY_TTL: Duration = Duration::from_secs(30);
 const REGISTRY_RETRY: Duration = Duration::from_secs(5);
+/// How old the registry may be when a project root does not resolve from it.
+const REGISTRY_FRESH: Duration = Duration::from_secs(1);
 const WORKTREE_LIST_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn home() -> String {
@@ -204,28 +206,40 @@ fn sibling_root(project: &str, cwd: &str, agent_root: Option<&str>) -> Option<Pa
         .find_map(|candidate| find_project_marker(candidate))
 }
 
-/// task-id.ts `ownerTaskTokens`: `T-\d+` with digit-run edges.
-pub fn owner_tokens(value: &str) -> Vec<String> {
+/// Every `T-\d+` in `value`, with its `.slug` when it names a subtask.
+fn task_tokens(value: &str) -> Vec<&str> {
     let bytes = value.as_bytes();
+    let run = |from: usize, keep: fn(&u8) -> bool| {
+        from + bytes[from..].iter().take_while(|b| keep(b)).count()
+    };
     let mut out = Vec::new();
     let mut i = 0;
     while i + 2 < bytes.len() {
-        if bytes[i] == b'T'
-            && bytes[i + 1] == b'-'
-            && bytes[i + 2].is_ascii_digit()
-            && (i == 0 || !bytes[i - 1].is_ascii_digit())
+        if !bytes[i..].starts_with(b"T-")
+            || !bytes[i + 2].is_ascii_digit()
+            || (i > 0 && bytes[i - 1].is_ascii_digit())
         {
-            let mut end = i + 2;
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
-            }
-            out.push(value[i..end].to_owned());
-            i = end;
-        } else {
             i += 1;
+            continue;
         }
+        let mut end = run(i + 2, u8::is_ascii_digit);
+        if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_lowercase) {
+            end = run(end + 1, |b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-'
+            });
+        }
+        out.push(&value[i..end]);
+        i = end;
     }
     out
+}
+
+/// task-id.ts `ownerTaskTokens`: `T-\d+` with digit-run edges.
+pub fn owner_tokens(value: &str) -> Vec<String> {
+    task_tokens(value)
+        .into_iter()
+        .map(|t| t.split('.').next().unwrap_or(t).to_owned())
+        .collect()
 }
 
 /// task-id.ts `taskOwnerId`: `T-\d{5}` optionally followed by `.slug`.
@@ -515,60 +529,63 @@ async fn list_worktrees(root: &Path) -> Result<Vec<Worktree>, String> {
     Ok(list)
 }
 
-/// placement-policy.ts `refineTaskWorktree`: (path, branch) of the one
-/// worktree associated with the task's owner, if any.
+/// (path, branch) of the one worktree associated with the task, if any: one
+/// naming the exact task, else its owner, else any subtask of that owner.
 pub async fn refine_task_worktree(
     root: &Path,
     task: Option<&str>,
 ) -> Result<Option<(String, Option<String>)>, String> {
-    let Some(owner) = task.and_then(task_owner) else {
+    let Some((task, owner)) = task.and_then(|t| Some((t, task_owner(t)?))) else {
         return Ok(None);
     };
     let worktrees = list_worktrees(root).await?;
-    let matches: Vec<&Worktree> = worktrees
+    for exact in [task, &owner] {
+        let names = |value: &str| task_tokens(value).contains(&exact);
+        if let Some(found) = one_worktree(&worktrees, exact, names)? {
+            return Ok(Some(found));
+        }
+    }
+    let owned = |value: &str| owner_tokens(value).contains(&owner);
+    if let Some(found) = one_worktree(&worktrees, &owner, owned)? {
+        return Ok(Some(found));
+    }
+    if let Some((w, branch)) = worktrees
         .iter()
-        .filter(|w| {
-            w.branch
-                .as_deref()
-                .is_some_and(|b| owner_tokens(b).contains(&owner))
-        })
-        .collect();
+        .filter(|w| owned(&w.path))
+        .find_map(|w| Some((w, w.branch.as_deref()?)))
+    {
+        return Err(format!(
+            "worktree at {} appears associated with {owner} but branch {branch} does not carry {owner}",
+            w.path,
+        ));
+    }
+    Ok(None)
+}
+
+/// The one worktree whose branch names the task, else the one detached
+/// worktree whose path does.
+fn one_worktree(
+    worktrees: &[Worktree],
+    task: &str,
+    names: impl Fn(&str) -> bool,
+) -> Result<Option<(String, Option<String>)>, String> {
+    let branched = |w: &&Worktree| w.branch.as_deref().is_some_and(&names);
+    let detached = |w: &&Worktree| w.branch.is_none() && names(&w.path);
+    let mut matches: Vec<&Worktree> = worktrees.iter().filter(branched).collect();
+    if matches.is_empty() {
+        matches = worktrees.iter().filter(detached).collect();
+    }
     if matches.len() > 1 {
         let list: Vec<String> = matches
             .iter()
-            .map(|w| format!("{} ({})", w.path, w.branch.as_deref().unwrap_or("")))
+            .map(|w| format!("{} ({})", w.path, w.branch.as_deref().unwrap_or("detached")))
             .collect();
         return Err(format!(
-            "multiple worktrees match {owner}: {}",
+            "multiple worktrees match {task}: {}",
             list.join(", ")
         ));
     }
-    if let Some(w) = matches.first() {
-        return Ok(Some((w.path.clone(), w.branch.clone())));
-    }
-    let named: Vec<&Worktree> = worktrees
-        .iter()
-        .filter(|w| owner_tokens(&w.path).contains(&owner))
-        .collect();
-    let detached: Vec<&&Worktree> = named.iter().filter(|w| w.branch.is_none()).collect();
-    if detached.len() > 1 {
-        let list: Vec<String> = detached
-            .iter()
-            .map(|w| format!("{} (detached)", w.path))
-            .collect();
-        return Err(format!(
-            "multiple worktrees match {owner}: {}",
-            list.join(", ")
-        ));
-    }
-    if let Some(w) = named.iter().find(|w| w.branch.is_some()) {
-        return Err(format!(
-            "worktree at {} appears associated with {owner} but branch {} does not carry {owner}",
-            w.path,
-            w.branch.as_deref().unwrap_or("")
-        ));
-    }
-    Ok(detached.first().map(|w| (w.path.clone(), None)))
+    Ok(matches.first().map(|w| (w.path.clone(), w.branch.clone())))
 }
 
 #[derive(Default)]
@@ -609,10 +626,20 @@ async fn list_view(server: &Server) -> Result<Vec<Value>, String> {
 /// `wrkq.project.listView`; a failed or empty read serves the last good
 /// registry and waits out a 5s retry window. The lock is the single flight.
 pub async fn load_registry(server: &Server) -> Vec<Value> {
+    registry_within(server, REGISTRY_TTL).await
+}
+
+/// The registry for a root the cached one lacks: a project created or given
+/// its root moments ago. Bounded to one read a second across all misses.
+pub async fn reload_registry(server: &Server) -> Vec<Value> {
+    registry_within(server, REGISTRY_FRESH).await
+}
+
+async fn registry_within(server: &Server, max_age: Duration) -> Vec<Value> {
     let mut state = REGISTRY.lock().await;
     let now = Instant::now();
     if let Some((read_at, projects)) = &state.last_good
-        && now.duration_since(*read_at) < REGISTRY_TTL
+        && now.duration_since(*read_at) < max_age
     {
         return projects.clone();
     }
