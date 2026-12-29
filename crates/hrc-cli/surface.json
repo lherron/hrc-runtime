@@ -7167,6 +7167,7 @@
       ],
       "disposition": "always present: parked or null",
       "dispositionAt": "always present: park timestamp or null",
+      "participantHeld": "GET /v1/sessions/get only, always present: true while the participant address is reserved and not released",
       "peer": "preserve peer field presence; older peers may omit both"
     },
     "event": {

@@ -222,6 +222,8 @@ export type SessionGetResponse = SessionMetadataResponse & {
   /** Always present on native local reads; older peers may omit both. */
   disposition?: 'parked' | null | undefined
   dispositionAt?: string | null | undefined
+  /** A participant address that has not been released, parked or not. Absent on older nodes. */
+  participantHeld?: boolean | undefined
   continuity: { scopeRef: string; laneRef: string }
   identity: SessionIdentity
   generation: {

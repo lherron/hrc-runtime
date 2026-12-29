@@ -44,9 +44,10 @@ def events():
 def reservation():
     return s.rows('SELECT * FROM participant_address_reservations WHERE scope_ref=?',(scope,))[0]
 
-def reads(address, expected, stamp, name, lane="main"):
+def reads(address, expected, stamp, name, lane="main", held=False):
     status, get = s.http('GET','/v1/sessions/get?'+urlencode({'scopeRef':address,'laneRef':lane}))
     assert status == 200, get
+    assert get['participantHeld'] is held, get
     status, page = s.http('GET','/v1/sessions/page?'+urlencode({'q':address,'nodes':'local','limit':200}))
     assert status == 200, page
     candidates = [r for r in page['items'] if r['scopeRef']==address and r['laneRef']==('main' if lane=='main' else 'lane:'+lane.removeprefix('lane:'))]
@@ -96,7 +97,7 @@ def unpark(rid):
     first = case['first'] = s.http('POST', route, {'scopeRef':scope,'laneRef':'main'})
     res_id = reservation()['reservation_id']
     assert first == (200, {'reservationId':res_id,'scopeRef':scope,'laneRef':'main','disposition':None,'dispositionAt':None,'changed':True}), first
-    reads(scope,None,None,'unparked'); check_events([('parked',stamp),(None,None)])
+    reads(scope,None,None,'unparked',held=True); check_events([('parked',stamp),(None,None)])
     target = s.http('GET','/v1/targets/by-session-ref?'+urlencode({'sessionRef':scope+'/lane:main'}))
     assert target[0]==200 and (target[1]['disposition'],target[1]['dispositionAt'])==(None,None), target
     case['target'] = target
@@ -129,7 +130,7 @@ try:
     case = report['participant'] = {}
     joined = register(s,scope,case)
     sql("INSERT INTO placement_ledger(scope_ref,home_node_id,state,created_at,updated_at) VALUES (?,?,'active',?,?)",(scope,s.project_id,'2026-11-10T00:00:00Z','2026-11-10T00:00:00Z'))
-    reads(scope,None,None,'registeredUnparked'); check_events([])
+    reads(scope,None,None,'registeredUnparked',held=True); check_events([])
     sibling=s.http('POST','/v1/sessions/resolve',{'sessionRef':scope+'/lane:review','create':True})
     assert sibling[0]==200, sibling
     identity, broker, endpoint, ledger, body, snapshot = attach(s,a,scope,joined,case,log,held)
@@ -151,14 +152,14 @@ try:
     assert s.http('POST','/v1/terminate',retire)[0]==200
     parked = reservation(); stamp = parked['disposition_at']
     assert stamp and parked['disposition']=='parked', parked
-    reads(scope,'parked',stamp,'parked')
+    reads(scope,'parked',stamp,'parked',held=True)
     reads(scope,None,None,'siblingLaneWhileParked',lane='review')
     target = s.http('GET','/v1/targets/by-session-ref?'+urlencode({'sessionRef':scope+'/lane:main'}))
     assert target[0]==200 and (target[1]['disposition'],target[1]['dispositionAt'])==('parked',stamp), target
     report['target'] = target
     check_events([('parked',stamp)])
     assert s.http('POST','/v1/terminate',retire)[0]==200 and reservation()==parked
-    reads(scope,'parked',stamp,'replayedPark'); check_events([('parked',stamp)])
+    reads(scope,'parked',stamp,'replayedPark',held=True); check_events([('parked',stamp)])
     reads(ordinary,None,None,'ordinaryWhileOtherParked')
     if a.clear == 'unpark':
         unpark(rid)
@@ -166,22 +167,24 @@ try:
     successor = {'registrationMode':'direct','requestedSessionRef':scope,'hostIncarnationId':'successor-host','continuation':'fresh','expectedPredecessor':{'hostIncarnationId':case['hostIncarnationId'],'runtimeId':rid,'generation':joined['generation']}}
     report['successor'] = s.http('POST','/v1/participants/register',successor)
     assert report['successor'][0]==200 and report['successor'][1]['status']=='registered', report['successor']
-    reads(scope,None,None,'newAttempt'); rows = check_events([('parked',stamp),(None,None)])
+    reads(scope,None,None,'newAttempt',held=True); rows = check_events([('parked',stamp),(None,None)])
     # Repeat the registration and the stale eviction; neither changes the value.
     assert s.http('POST','/v1/participants/register',successor)[0]==200
     assert s.http('POST','/v1/terminate',retire)[0]==200
-    reads(scope,None,None,'registrationReplay'); check_events([('parked',stamp),(None,None)])
+    reads(scope,None,None,'registrationReplay',held=True); check_events([('parked',stamp),(None,None)])
     live = f.wait(lambda r:len([x for x in r if x['type']=='event'])>=2)
     time.sleep(1.2); live=f.records(); f.close(); f=None
     seqs = [r['hrc_seq'] for r in rows]
     assert [r['event']['hrcSeq'] for r in live if r['type']=='event']==seqs, live
     report['liveFollow'] = live
     s.down(owner); owner=s.up('native','restart')
-    reads(scope,None,None,'afterRestart')
+    reads(scope,None,None,'afterRestart',held=True)
     f=follow(); replay=f.wait(lambda r:len([x for x in r if x['type']=='event'])>=2)
     time.sleep(1.2); replay=f.records(); f.close(); f=None
     assert [r['event']['hrcSeq'] for r in replay if r['type']=='event']==seqs, replay
     assert [r['event'] for r in replay if r['type']=='event']==[r['event'] for r in live if r['type']=='event']
+    sql("UPDATE participant_address_reservations SET state='released',released_at=updated_at,released_by='agent:e2e',release_reason='probe' WHERE scope_ref=?",(scope,))
+    reads(scope,None,None,'released')
     report['replay'] = replay; report['events']=rows; report['pass']=True
 finally:
     if f: f.close()
