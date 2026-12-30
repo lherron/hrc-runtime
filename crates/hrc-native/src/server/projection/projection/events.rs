@@ -86,7 +86,7 @@ pub fn category(kind: &str) -> Option<&'static str> {
         | "submission.admission" => "input",
         "inflight.accepted" | "inflight.rejected" => "inflight",
         "surface.bound" | "surface.rebound" | "surface.unbound" => "surface",
-        "context.cleared" => "context",
+        "context.cleared" | "context.compacted" => "context",
         "participant.address_released" => "participant",
         "server.shutting_down"
         | "server.stopped"
@@ -559,6 +559,14 @@ pub fn emit_lifecycle(
         ev.ts = envelope["time"].as_str().unwrap_or(now).to_owned();
     } else {
         ev.ts = now.to_owned();
+    }
+    // Every driver reports a compaction as an info diagnostic of this kind.
+    if envelope["type"] == "diagnostic" && envelope["payload"]["kind"] == "compaction" {
+        let payload = diagnostic_payload(envelope, ev.run_id.as_deref());
+        return Ok(Some((
+            append(db, "context.compacted", &ev, &payload)?,
+            "context.compacted",
+        )));
     }
     if should_surface_diagnostic(envelope) {
         let payload = diagnostic_payload(envelope, ev.run_id.as_deref());
