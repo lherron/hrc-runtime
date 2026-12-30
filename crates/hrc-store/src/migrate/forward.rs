@@ -515,6 +515,8 @@ CREATE TRIGGER session_index_hrc_event_insert
 /// minutes), a repeated hand-off of one held input, and the seat monitor's own
 /// observations. Together they kept dead seats at the top of the session list.
 /// Rows already stamped keep their time; they sink once the stamping stops.
+/// The kernel keeps its own copy of this rule (`bookkeeping` in
+/// praesidium-kernel's hrc_cache.rs): change both together.
 pub(super) fn m0149_session_index_ignores_refusals_and_repeats(
     db: &Connection,
 ) -> anyhow::Result<()> {
