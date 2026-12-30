@@ -3,8 +3,7 @@
 # carries a store migration, also runs schema-compare.py against each node's
 # store before moving to the next. hrcdev is not in the chain while its VM is
 # off (Lance, 2026-12-23); when it is back it goes first for a migration and
-# after max3 for a code release. delta is not in the chain until its power
-# controller is reset (Lance, 2026-12-24); when it is, it goes after max3.
+# after max3 for a code release.
 # This runs under macOS /bin/bash 3.2: no ${x^^}, no associative arrays.
 set -euo pipefail
 
@@ -78,9 +77,6 @@ ssh_target() { case "$1" in svc) echo mini ;; *) echo "$1" ;; esac; }
 compare_schema() {
   local node="$1" target store='$HOME/praesidium/var/state/hrc/state.sqlite' bin='$HOME/praesidium/var/hrc-owner/bin/rusthrc'
   target="$(ssh_target "$node")"
-  if [[ "$node" == delta ]]; then
-    bin='$HOME/praesidium/var/hrc-owner/hrc-runtime-current/bin/rusthrc'
-  fi
   if [[ "$node" == max3 ]]; then
     python3 "$schema_compare" "$HOME/praesidium/var/state/hrc/state.sqlite" --rusthrc "$HOME/praesidium/var/hrc-owner/bin/rusthrc"
   elif [[ "$node" == alphawin ]]; then

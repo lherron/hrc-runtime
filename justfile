@@ -341,13 +341,13 @@ deploy-svc ref="@max3" aspd="@max3" restart="wait":
 # `hrcdev` here is the Tart macOS guest VM hosted on max3 (`ssh hrcdev`), not the
 # retired ~/praesidium/var/install/hrc-dev lane. See docs/fleet-deployment.md.
 
-# Put the `claude setup-token` value on the clipboard onto a satellite (mini, hrcdev or delta); Lance runs it
+# Put the `claude setup-token` value on the clipboard onto a satellite (mini or hrcdev); Lance runs it
 claude-token host:
     #!/usr/bin/env bash
     set -euo pipefail
     case '{{ host }}' in
-      mini|hrcdev|delta) ;;
-      *) echo "claude-token: host must be mini, hrcdev or delta" >&2; exit 2 ;;
+      mini|hrcdev) ;;
+      *) echo "claude-token: host must be mini or hrcdev" >&2; exit 2 ;;
     esac
     # A terminal wraps the token over lines, so drop all whitespace.
     token="$(pbpaste | tr -d '[:space:]')"
@@ -362,10 +362,6 @@ claude-token host:
 # Deploy to the hrcdev logical node (the Tart guest VM on max3)
 deploy-hrcdev ref="@max3" aspd="@max3" restart="wait":
     @just _deploy-node "hrcdev" "hrcdev" "{{ ref }}" "{{ aspd }}" "{{ restart }}" "no-publish"
-
-# Deploy to the Delta Linux node after its first supervised enrollment.
-deploy-delta ref="@max3" aspd="@max3" restart="wait":
-    @just _deploy-node "delta" "delta" "{{ ref }}" "{{ aspd }}" "{{ restart }}" "no-publish"
 
 # Cross-compile and package a pushed Windows release on max3.
 [positional-arguments]
@@ -552,7 +548,6 @@ fleet-status:
     probe max3 'max3'
     probe svc 'mini'
     probe hrcdev 'hrcdev'
-    probe delta 'delta'
     probe alphawin 'alphawin'
 
     # Harness tool versions. Read through a LOGIN shell so PATH matches what the
@@ -594,7 +589,6 @@ fleet-status:
     tools max3 'max3'
     tools svc 'mini'
     tools hrcdev 'hrcdev'
-    tools delta 'delta'
     tools alphawin 'alphawin'
 
     # Bun install layout (T-08855). The fleet runs one bun: ~/.bun/bin/{bun,bunx},
@@ -630,7 +624,6 @@ fleet-status:
     layout max3 'max3'
     layout svc 'mini'
     layout hrcdev 'hrcdev'
-    layout delta 'delta'
 
 # Print the hrc source commit max3's daemon is currently running.
 #

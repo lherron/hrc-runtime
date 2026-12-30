@@ -6,10 +6,10 @@ Moved from the root `AGENTS.md`. The authoritative build/deploy digest is
 `~/praesidium/build_deploy_guide.md`; daemon operation is in
 [operations-runbook.md](operations-runbook.md).
 
-Four logical nodes build from their own checkouts. **svc** runs
-on `mini` (user `lherron`), **max3** is a separate workstation, **hrcdev** is a
-Tart guest VM hosted on max3, and **delta** is an x86_64 Linux workstation.
-Use `just deploy-svc`, `deploy-max3`, `deploy-hrcdev`, or `deploy-delta` to
+Three logical nodes build from their own checkouts. **svc** runs
+on `mini` (user `lherron`), **max3** is a separate workstation, and
+**hrcdev** is a Tart guest VM hosted on max3.
+Use `just deploy-svc`, `deploy-max3`, or `deploy-hrcdev` to
 target one node. Alphawin consumes a Windows release built on max3 via
 `just deploy-alphawin`. Use `just fleet-status` for a read-only parity table and
 `just deploy-fleet` to bring svc to the builds max3 is running,
@@ -24,16 +24,12 @@ its ASPD to agent-spaces `2d5e8118` or later before anyone pulls `var/agents`
 there. An older ASPD ignores `placement-defaults.toml`, and the profiles no
 longer repeat what that file sets.
 
-**Delta is on but out of the multi-node recipes** (Lance, 2026-12-24). A power
-controller fault keeps dropping its CPU to 400 MHz, and it took most of every
-release's time. `deploy-fleet` and `deploy-chain` skip it, so it stays on its
-last build and `fleet-status` shows it behind. Once its controller is reset, run
-`just deploy-delta @max3 <aspd sha>` to catch it up, then put it back in both
-recipes after max3. Give the full commit of the ASPD that `fleet-status` shows
-for delta: raspd serves alone there, so the recipe refuses to move it.
+**delta was removed from the fleet** (Lance, 2026-12-30). It was an x86_64 Linux
+laptop with a power controller fault that kept dropping its CPU to 400 MHz. Its
+seats are retired for good, and no Linux node is live now.
 
 **The deploy installs aspd and HRC in dependency order**, each with its own
-release target. Darwin uses the LaunchAgents below. Delta uses systemd user units.
+release target. Darwin uses the LaunchAgents below. A Linux node uses systemd user units.
 
 | order | process | source | launchd label | proven by |
 |---|---|---|---|---|
@@ -62,7 +58,7 @@ live probe (`DOWN` when unreachable). The `INJECTOR` column is gone: ACP stopped
 the mail injector on every node on 2026-11-12 and read `absent` on each.
 
 **Targets are parameters, and `@max3` is the interesting default.**
-`deploy-svc`, `deploy-hrcdev`, and `deploy-delta` default every target to
+`deploy-svc` and `deploy-hrcdev` default every target to
 `@max3`, the builds max3 is *running right now*. HRC
 `.release.hrcBuild.sourceCommit` and aspd
 `.api.aspd.release.sourceCommit` — read on the driver and handed to the node as
@@ -81,12 +77,11 @@ other nodes already deployed. The default `current` resolves each satellite's AS
 its deploy. The driver prints its per-run log directory under `$SCRATCH` or
 `~/praesidium/var/scratch/hrc-runtime/primary/`. For a store migration, pass
 `migration` to deploy the nodes in the same order and compare
-each node's schema before advancing. Delta's comparison uses the staged
-systemd release at `hrc-runtime-current/bin/rusthrc`.
+each node's schema before advancing.
 
 **Only max3 publishes.** `deploy-max3`, and the max3 leg of `deploy-fleet`,
 publish the selected release to the fleet registry after the restart readback
-(`just _publish-selected-release`). The svc, hrcdev, and Delta legs are `no-publish`.
+(`just _publish-selected-release`). The svc and hrcdev legs are `no-publish`.
 The recipe refuses canonical publication from any node other than max3.
 
 Deployment preflight status reads retry up to five times, three seconds apart,
@@ -193,7 +188,7 @@ unregistration. The keeper itself can stay on an older release.
 
 `just deploy-alphawin <ref> <aspd> <restart>` defaults to `@max3 @max3 wait`.
 Both running and selected HRC commits must be ancestors of the target.
-As on a sole Delta, ASP must already be serving the target. Use `current`
+ASP must already be serving the target. Use `current`
 to pin the live ASP commit. The driver checks agent-spaces'
 `just aspd-status-windows alphawin` and HRC's own probe before staging
 and after readback. A Mable primary handles any required ASP change with
@@ -202,8 +197,8 @@ and after readback. A Mable primary handles any required ASP change with
 Under `var\\hrc-owner`, stage selects an immutable
 `hrc-runtime-releases\\release-*` by moving the `hrc-runtime-current`
 junction. It keeps the selected release, newest five and releases with
-live executables, including PTYs and other services' keepers. As on Delta,
-a pending schema requires a checked backup before selection. The invoking
+live executables, including PTYs and other services' keepers. A
+pending schema requires a checked backup before selection. The invoking
 seat requests the restart through the lifecycle door. Boot-check reads
 the owner log after the pre-restart byte mark and checks the store.
 Readback requires the selected commit, keeper child PID and creation time,
@@ -221,9 +216,9 @@ minutes, or another program that isn't a browser using the GPU. The check then
 says `HALF CHECKED`: run it again later. Lance allowed that one seat, for this
 check only (2026-12-25).
 
-### Delta on Linux
+### Linux nodes
 
-Delta is a consumer node. Its ASP and HRC releases build on x86_64 Linux from
+A Linux node is a consumer node. Its ASP and HRC releases build on x86_64 Linux from
 pinned source commits. Install the normal Rust and Bun toolchain, `just`,
 `zsh`, `tmux`, `lsof`, and Zig 0.17. The Linux HRC install builds
 libghostty-vt from the commit in `crates/hrc-pty/GHOSTTY_COMMIT` using
@@ -245,12 +240,13 @@ systemd restarts the owner after a completed restart and leaves it down after
 a completed stop. Each hrc-pty supervisor or dedicated tmux server starts in
 a separate user scope so the seat can survive owner replacement. Prove both
 hosting paths across a granted restart in isolated state before enrolling the
-node. After enrollment, a fresh Delta-pinned seat must answer room mail using
+node. After enrollment, a fresh seat pinned to the node must answer room mail using
 the shared registry, and the user services must return after reboot.
 
-`just deploy-delta` promotes an already healthy Delta node and proves the
-systemd-owned process, running source commits, and broker reattachment.
-`just fleet-status` shows Delta in the normal parity table.
+`just _deploy-node <node> <ssh host> <hrc> <aspd> <restart> no-publish` promotes
+an already healthy Linux node and proves the systemd-owned process, running
+source commits, and broker reattachment. Give a new node its own deploy recipe
+and its lines in `just fleet-status`.
 
 Guards, all checked before anything moves (the agent-spaces checkout never moves —
 aspd builds in a throwaway worktree at the exact target, so another agent's branch
@@ -408,7 +404,7 @@ linger. Two traps that cost real time:
 
 ### Claude credentials
 
-max3 uses a normal `claude auth login`. mini, hrcdev and Delta share one one-year
+max3 uses a normal `claude auth login`. mini and hrcdev share one one-year
 `claude setup-token` (Lance rulings 2026-12-06 and 2026-12-09), because a login ends 30 days
 after its browser sign-in and refreshing it does not extend that.
 
@@ -424,14 +420,14 @@ they start normally and ignore `--remote-control`. `claude` run by hand or by a
 script outside HRC still uses the node's login.
 
 - **Add or rotate:** on max3, Lance runs `claude setup-token`, copies the token it
-  prints, and runs `just claude-token <mini|hrcdev|delta>` in this checkout for each
+  prints, and runs `just claude-token <mini|hrcdev>` in this checkout for each
   node. That writes the file from the clipboard without showing it. Alternatively,
   write one node and copy it node to node with
   `ssh hrcdev 'cat ~/.config/praesidium/claude-oauth-token' | ssh <node> ...`,
   keeping the file's modification time, which the check reads as the mint date.
   Restart that node's Claude seats, since a running seat keeps the
   credential it started with. Then revoke the old token from his Claude account. Revoking the shared token
-  cuts off all three nodes at once.
+  cuts off both nodes at once.
 - **Switch back to a login:** delete the file, run `claude auth login` in the
   node's own session if the stored login has lapsed, and restart its Claude seats.
 - **Check:** Lance watches expiry himself (2026-12-09). `scripts/claude-auth-expiry.py`
