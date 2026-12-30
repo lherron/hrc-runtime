@@ -11,11 +11,12 @@ daemon `crates/hrc-native/src/main.rs` (`server serve` dispatch), `server.rs` (`
 
 - `~/.bun/bin/hrc server status` (human) and `--json`: pid, socket responsiveness, lock, tmux, `daemon {pid, pidAlive,
   pidFileExists}`, `.schema {readable, storeVersion, releaseVersion, pending, schemaAhead}`
-  (`0148_session_index_ignores_attach_activity` on 2026-12-21; 0147 is `transcript_turn_identity` (6f673aaf, kept
+  (`0149_session_index_ignores_refusals_and_repeats` since 2026-12-30: refused admissions, repeated hand-offs and
+  `broker.seat.*` rows are not session activity; 0147 is `transcript_turn_identity` (6f673aaf, kept
   turns, T-16753), 0148 keeps `runtime.attached` out of session activity (bf421fbc), 0146
   `session_index_ignores_annotation_deletes`, 0145 `member_continuity_selectors`, 0144 `steer_admissions`;
   `0131_runtime_live_indexes` is the baseline, and a scratch's `store.created` names `baseline 0131` plus
-  `forward [0132 … 0148]`, seventeen ids, 2026-12-21), `release` (`mode`, `releaseId`, `hrcBuild.sourceCommit`, `aspContracts`,
+  `forward [0132 … 0149]`, eighteen ids), `release` (`mode`, `releaseId`, `hrcBuild.sourceCommit`, `aspContracts`,
   `runningEqualsInstalled`), `binaryPath`, `node` (`nodeId`, `nodeIdProvenance` declared|derived, `mode`,
   `configPath`, `configExists`, `peerCount`, `peers`) and `api.aspd`. Live: `atomic`, and `binaryPath` (=
   `current_exe`) is the signed fixed exe `~/praesidium/var/hrc-owner/bin/rusthrc` that the plist now runs

@@ -510,7 +510,8 @@ pub fn asp_home() -> String {
 }
 
 /// A stale task placement is a terminal admission refusal, never a request to
-/// fall back to another checkout. Call before recording or realizing a start.
+/// fall back to another checkout. Call before recording or realizing a start:
+/// the refusal says that no input was written.
 pub fn require_cwd(cwd: &str, host: &str, scope: &str) -> Result<(), ApiError> {
     match fs::metadata(cwd) {
         Ok(metadata) if metadata.is_dir() => return Ok(()),
@@ -519,12 +520,12 @@ pub fn require_cwd(cwd: &str, host: &str, scope: &str) -> Result<(), ApiError> {
         }
         _ => {}
     }
-    Err(ApiError::domain(
+    Err(super::turns::admission::not_written(ApiError::domain(
         StatusCode::UNPROCESSABLE_ENTITY,
         "cwd_missing",
         format!("cannot start session {host} ({scope}): working directory does not exist: {cwd}"),
         Some(json!({"cwd":cwd,"hostSessionId":host,"scopeRef":scope,"retryable":false})),
-    ))
+    )))
 }
 
 pub struct Compiled {

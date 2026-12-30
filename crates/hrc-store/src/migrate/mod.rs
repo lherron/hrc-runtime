@@ -117,6 +117,11 @@ pub const FORWARD: &[Forward] = &[
         rebuild: false,
         apply: forward::m0148_session_index_ignores_attach_activity,
     },
+    Forward {
+        id: "0149_session_index_ignores_refusals_and_repeats",
+        rebuild: false,
+        apply: forward::m0149_session_index_ignores_refusals_and_repeats,
+    },
 ];
 
 /// Who moved the store, recorded in the `store.migrated` row of an upgrade.

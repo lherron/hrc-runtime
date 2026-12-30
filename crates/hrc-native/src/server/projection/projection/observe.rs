@@ -84,13 +84,18 @@ pub fn update_submission(
     let mut milestone = Value::Null;
     let mut applied = String::new();
     let mut reason = None;
+    let mut repeated = false;
     update_diagnostics(db, s.runtime_id, s.observed_at, |d| {
         let mut list = d["submissions"].as_array().cloned().unwrap_or_default();
         let index = list
             .iter()
             .position(|e| e["submissionId"] == s.submission_id);
         let previous = index.map(|i| list[i].clone());
-        let resolved = patch(previous.as_ref());
+        let mut resolved = patch(previous.as_ref());
+        // About this one observation, so it stays out of the merged record.
+        repeated = resolved
+            .as_object_mut()
+            .is_some_and(|r| r.remove("repeated").is_some());
         applied = resolved["lastMilestone"].as_str().unwrap_or("").to_owned();
         reason = resolved.get("unconfirmedReason").cloned();
         let last = match &previous {
@@ -137,6 +142,9 @@ pub fn update_submission(
     let mut fields = json!({"runtimeId":s.runtime_id,"invocationId":s.invocation_id,"submissionId":s.submission_id,"runId":milestone["runId"],"door":milestone["door"],"admissionClass":milestone["admissionClass"],"milestone":applied,"observedAt":s.observed_at});
     if let Some(reason) = reason {
         fields["reason"] = reason;
+    }
+    if repeated {
+        fields["repeated"] = true.into();
     }
     append_durable(
         db,
@@ -192,7 +200,15 @@ pub fn record(
         update_submission(
             db,
             &submission(runtime_id, invocation, &id, run_id, now),
-            |_| json!({"handedToHarnessAt":now,"lastMilestone":"handed_to_harness"}),
+            |previous| match previous {
+                // The broker offers a held input to the harness again on every
+                // retry. The prompt view counts these rows, so each is kept,
+                // but only the first one is activity on the seat.
+                Some(p) if !p["handedToHarnessAt"].is_null() => {
+                    json!({"lastMilestone":"handed_to_harness","repeated":true})
+                }
+                _ => json!({"handedToHarnessAt":now,"lastMilestone":"handed_to_harness"}),
+            },
         )?;
     }
     // The broker wrote the text but never saw it submitted. It may still run, so

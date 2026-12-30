@@ -509,3 +509,31 @@ CREATE TRIGGER session_index_hrc_event_insert
     )?;
     Ok(())
 }
+
+/// Three more kinds of row that are not session activity: an admission HRC
+/// refused (mail delivery retries a seat whose directory is gone every five
+/// minutes), a repeated hand-off of one held input, and the seat monitor's own
+/// observations. Together they kept dead seats at the top of the session list.
+/// Rows already stamped keep their time; they sink once the stamping stops.
+pub(super) fn m0149_session_index_ignores_refusals_and_repeats(
+    db: &Connection,
+) -> anyhow::Result<()> {
+    db.execute_batch(
+        "DROP TRIGGER session_index_hrc_event_insert;
+CREATE TRIGGER session_index_hrc_event_insert
+      AFTER INSERT ON hrc_events
+      WHEN NEW.event_kind NOT IN ('runtime.detached', 'runtime.attached', 'participant.address_released',
+                                  'broker.seat.transition', 'broker.seat.stalled')
+        AND CASE NEW.event_kind
+              WHEN 'session.annotation.changed' THEN json_extract(NEW.payload_json, '$.op') IS NOT 'delete'
+              WHEN 'submission.admission' THEN json_extract(NEW.payload_json, '$.outcome') IS NOT 'refused'
+              WHEN 'broker.submission.milestone' THEN json_extract(NEW.payload_json, '$.repeated') IS NULL
+              ELSE 1 END
+      BEGIN
+        UPDATE session_index
+        SET last_activity_at = max(last_activity_at, NEW.ts)
+        WHERE host_session_id = NEW.host_session_id AND generation = NEW.generation;
+      END;",
+    )?;
+    Ok(())
+}
