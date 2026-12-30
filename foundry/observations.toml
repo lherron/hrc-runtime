@@ -1,0 +1,292 @@
+version = 1
+
+[[entities]]
+id = "service:hrc-server"
+kind = "service"
+name = "hrc-server"
+value = "Runtime daemon"
+path = "crates/hrc-native/src/server/front/hosting.rs"
+symbol = "serve"
+
+[[entities.edges]]
+relation = "listens-on"
+target_id = "socket:hrc.sock"
+target_label = "hrc.sock"
+
+[[entities.edges]]
+relation = "routes-to"
+target_id = "service:federation-peers"
+target_label = "federation-peers"
+
+[[entities.edges]]
+relation = "calls"
+target_id = "project:wrkq"
+target_label = "wrkq"
+
+[[entities.edges]]
+relation = "calls"
+target_id = "project:agent-spaces"
+target_label = "agent-spaces"
+
+[[entities.edges]]
+relation = "serves-to"
+target_id = "project:agent-control-plane"
+target_label = "agent-control-plane"
+
+[[entities]]
+id = "socket:hrc.sock"
+kind = "socket"
+name = "hrc.sock"
+value = "Unix socket"
+path = "crates/hrc-native/src/server/placement/owner.rs"
+symbol = "Owner"
+
+[[entities]]
+id = "service:federation-peers"
+kind = "service"
+name = "federation-peers"
+value = "Fenced steering"
+path = "crates/hrc-native/src/server/placement/federation/steer.rs"
+symbol = "route"
+
+[[entities]]
+id = "project:wrkq"
+kind = "project"
+name = "wrkq"
+value = "Project timeline"
+path = "crates/hrc-native/src/server/lifecycle/publication.rs"
+symbol = "post"
+
+[[entities]]
+id = "project:agent-spaces"
+kind = "project"
+name = "agent-spaces"
+value = "Runtime declarations"
+path = "crates/hrc-native/src/server/placement/aspc.rs"
+symbol = "resolve_intent"
+
+[[entities]]
+id = "project:agent-control-plane"
+kind = "project"
+name = "agent-control-plane"
+value = "Mobile sessions"
+path = "crates/hrc-native/src/server/lifecycle/force_session.rs"
+symbol = "resolve_intent"
+
+# --- Behaviour: runtime-lifecycle ---
+
+[[states]]
+machine = "runtime-lifecycle"
+name = "absent"
+summary = "No live runtime"
+path = "crates/hrc-native/src/server/turns/turns/route.rs"
+symbol = "execute"
+
+[[states]]
+machine = "runtime-lifecycle"
+name = "live"
+path = "crates/hrc-native/src/server/turns/turns/route.rs"
+symbol = "execute"
+
+[[states]]
+machine = "runtime-lifecycle"
+name = "armed"
+summary = "Restart at turn end"
+path = "crates/hrc-native/src/server/lifecycle/self_restart.rs"
+symbol = "handle"
+
+[[transitions]]
+machine = "runtime-lifecycle"
+trigger = "turn.submit"
+from = "absent"
+to = "live"
+guard = "!reusable && !live_unbound"
+effect = "start broker"
+path = "crates/hrc-native/src/server/turns/turns/route.rs"
+symbol = "execute"
+
+[[transitions]]
+machine = "runtime-lifecycle"
+trigger = "seat.retire"
+from = "live"
+to = "absent"
+guard = "retirable && at == expect"
+effect = "close and retire"
+path = "crates/hrc-native/src/server/broker/seat_retirement.rs"
+symbol = "door"
+
+[[transitions]]
+machine = "runtime-lifecycle"
+trigger = "seat.restart"
+from = "live"
+to = "armed"
+guard = "pending_handoff && turn_active"
+effect = "bind restart intent"
+path = "crates/hrc-native/src/server/lifecycle/self_restart.rs"
+symbol = "handle"
+
+[[transitions]]
+machine = "runtime-lifecycle"
+trigger = "seat.restart.cancel"
+from = "armed"
+to = "live"
+effect = "remove intent"
+path = "crates/hrc-native/src/server/lifecycle/self_restart.rs"
+symbol = "handle"
+
+[[transitions]]
+machine = "runtime-lifecycle"
+trigger = "turn.terminal"
+from = "armed"
+to = "live"
+guard = "matching_turn"
+effect = "rotate and submit handoff"
+path = "crates/hrc-native/src/server/lifecycle/self_restart.rs"
+symbol = "execute"
+
+# --- Behaviour: scope-binding ---
+
+[[states]]
+machine = "scope-binding"
+name = "unbound"
+path = "crates/hrc-native/src/server/placement/federation/registry_listener.rs"
+symbol = "route_request"
+
+[[states]]
+machine = "scope-binding"
+name = "bound"
+path = "crates/hrc-native/src/server/placement/federation/registry_listener.rs"
+symbol = "route_request"
+
+[[states]]
+machine = "scope-binding"
+name = "fenced_registry_pending"
+summary = "Wire: fenced-registry-pending"
+path = "crates/hrc-native/src/server/placement/federation/retirement.rs"
+symbol = "retire"
+
+[[states]]
+machine = "scope-binding"
+name = "retired"
+summary = "Old home fenced"
+path = "crates/hrc-native/src/server/placement/federation/retirement.rs"
+symbol = "retire"
+
+[[transitions]]
+machine = "scope-binding"
+trigger = "registry.establish"
+from = "unbound"
+to = "bound"
+guard = "inserted == 1"
+effect = "record home"
+path = "crates/hrc-native/src/server/placement/federation/registry_listener.rs"
+symbol = "establish"
+
+[[transitions]]
+machine = "scope-binding"
+trigger = "scope.retire"
+from = "bound"
+to = "retired"
+guard = "!live_runtimes && (deleted || idempotent)"
+effect = "fence old home"
+path = "crates/hrc-native/src/server/placement/federation/retirement.rs"
+symbol = "retire"
+
+[[transitions]]
+machine = "scope-binding"
+trigger = "scope.retire"
+from = "bound"
+to = "fenced_registry_pending"
+guard = "conflict || registry_unavailable"
+effect = "retain local fence"
+path = "crates/hrc-native/src/server/placement/federation/retirement.rs"
+symbol = "retire"
+
+[[transitions]]
+machine = "scope-binding"
+trigger = "scope.retire.retry"
+from = "fenced_registry_pending"
+to = "retired"
+guard = "deleted || idempotent"
+effect = "confirm binding absent"
+path = "crates/hrc-native/src/server/placement/federation/retirement.rs"
+symbol = "retire"
+
+# --- Behaviour: turn-steering ---
+
+[[states]]
+machine = "turn-steering"
+name = "idle"
+path = "crates/hrc-native/src/server/broker/controller/seat.rs"
+symbol = "settle_idle"
+
+[[states]]
+machine = "turn-steering"
+name = "busy"
+summary = "Active turn"
+path = "crates/hrc-native/src/server/turns/turns/route.rs"
+symbol = "turn_live"
+
+[[transitions]]
+machine = "turn-steering"
+trigger = "submission.steer"
+from = "idle"
+to = "busy"
+guard = "!turn_live"
+effect = "start turn"
+path = "crates/hrc-native/src/server/turns/turns/route.rs"
+symbol = "record_input_run"
+
+[[transitions]]
+machine = "turn-steering"
+trigger = "submission.steer"
+from = "busy"
+to = "busy"
+guard = "turn_live"
+effect = "join active turn"
+path = "crates/hrc-native/src/server/turns/turns/route.rs"
+symbol = "record_input_run"
+
+[[transitions]]
+machine = "turn-steering"
+trigger = "probe.idle"
+from = "busy"
+to = "idle"
+guard = "completed_at && !open_ask"
+effect = "clear run ownership"
+path = "crates/hrc-native/src/server/broker/controller/seat.rs"
+symbol = "settle_idle"
+
+# --- Facts ---
+
+[[facts]]
+id = "fact:runtime:socket"
+group = "runtime"
+label = "Socket mode"
+value = "0600 owner only"
+path = "crates/hrc-native/src/server/front/hosting.rs"
+symbol = "bind_main_socket"
+
+[[facts]]
+id = "fact:runtime:typing"
+group = "runtime"
+label = "Attached typing protection"
+value = "30 minutes"
+path = "crates/hrc-native/src/server/broker/seat_retirement.rs"
+symbol = "TYPED_WINDOW_MS"
+
+[[facts]]
+id = "fact:runtime:steer"
+group = "runtime"
+label = "Steer receipt"
+value = "At admission"
+path = "crates/hrc-native/src/server/turns/turns/route.rs"
+symbol = "input_turn"
+
+[[facts]]
+id = "fact:runtime:handoff"
+group = "runtime"
+label = "Restart handoff"
+value = "Latest pending handoff"
+path = "crates/hrc-native/src/server/lifecycle/self_restart.rs"
+symbol = "execute"
