@@ -1,6 +1,7 @@
 //! hrc-pty: per-seat pty supervisor and attach client (T-12046 spec §4).
 mod attach;
 mod attach_seat;
+mod overlay;
 mod responder;
 mod rpc;
 mod serve;

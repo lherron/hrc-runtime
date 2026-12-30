@@ -2,6 +2,7 @@
 //! Claude Code and the broker as their real parent, tees Claude's output into
 //! a headless libghostty-vt terminal, relays bytes to attach clients, and
 //! answers Claude's startup queries while no read-write client is attached.
+use crate::overlay::{Canvas, Clicks, Hit, Overlay, Owed};
 use crate::responder::{Live, RECORDED, Responder};
 use crate::rpc;
 use crate::vt::{KittyImage, KittyPlacement, Vt};
@@ -100,6 +101,9 @@ struct State {
     clients: HashMap<String, AttachedClient>,
     pending: HashMap<String, PendingAttach>,
     responder: Responder,
+    overlay: Option<Overlay>,
+    /// A closed picture is still on the viewers' screens.
+    erase_overlay: bool,
     answered: Vec<Value>,
     bytes_out: u64,
     bytes_in: u64,
@@ -129,6 +133,72 @@ impl State {
         }
     }
 
+    /// The area every viewer can show, for the picture over the terminal.
+    fn canvas(&self) -> Canvas {
+        let (cols, rows) = self
+            .clients
+            .values()
+            .map(|c| (c.cols, c.rows))
+            .fold(self.size, |a, b| (a.0.min(b.0), a.1.min(b.1)));
+        Canvas {
+            cols,
+            rows,
+            cell_px: self.cell_px,
+        }
+    }
+
+    /// Send `bytes`, then whatever the picture is owed, to every viewer in one
+    /// write. The picture waits for the next output while the program is
+    /// inside a sequence or its cursor is about to wrap: moving the cursor
+    /// there would change what the program draws.
+    fn send_with_overlay(&mut self, mut bytes: Vec<u8>) {
+        let canvas = self.canvas();
+        if let Some(vt) = self.vt.as_ref()
+            && (self.erase_overlay || self.overlay.is_some())
+            && vt.continuation().is_empty()
+        {
+            if std::mem::take(&mut self.erase_overlay) {
+                bytes.extend(Overlay::erase());
+            }
+            if let Some(overlay) = self.overlay.as_mut()
+                && !vt.pending_wrap()
+                && let Some(owed) = overlay.owed.take()
+            {
+                bytes.extend(overlay.draw(owed, &canvas, vt.mouse_tracking()));
+                let (x, y) = vt.cursor();
+                bytes.extend(format!("\x1b[{};{}H", y + 1, x + 1).into_bytes());
+            }
+        }
+        if !bytes.is_empty() {
+            self.broadcast(Arc::from(bytes));
+        }
+    }
+
+    /// Queue `bytes` for every viewer; one that can't keep up is dropped.
+    fn broadcast(&mut self, bytes: Arc<[u8]>) {
+        let previous_clients = self.clients.len();
+        self.clients
+            .retain(|_, client| match client.tx.try_send(bytes.clone()) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                    let _ = client.stream.shutdown(std::net::Shutdown::Both);
+                    false
+                }
+            });
+        if self.clients.len() != previous_clients {
+            self.recompute_size();
+        }
+    }
+
+    fn clear_overlay(&mut self) -> bool {
+        let cleared = self.overlay.take().is_some();
+        if cleared {
+            self.erase_overlay = true;
+            self.send_with_overlay(Vec::new());
+        }
+        cleared
+    }
+
     fn apply_size(
         &mut self,
         cols: u16,
@@ -146,6 +216,10 @@ impl State {
             platform::set_winsize(fd, cols, rows, cw, ch)?;
         }
         self.size = (cols, rows);
+        // Drawn with the program's own repaint, which a resize brings.
+        if let Some(overlay) = self.overlay.as_mut() {
+            overlay.owe(Owed::Place);
+        }
         if let Some(vt) = self.vt.as_mut() {
             vt.resize(cols, rows, cw, ch);
         }
@@ -305,6 +379,8 @@ fn start(args: &ServeArgs, socket: PathBuf, ipc_dir: &Path) -> anyhow::Result<Ar
             clients: HashMap::new(),
             pending: HashMap::new(),
             responder,
+            overlay: None,
+            erase_overlay: false,
             answered: Vec::new(),
             bytes_out: 0,
             bytes_in: 0,
@@ -558,10 +634,16 @@ fn hello(shared: &Shared, params: &Value) -> anyhow::Result<Value> {
         !expected.trim().is_empty() && params["token"].as_str() == Some(expected.trim()),
         "token mismatch"
     );
+    // `overlay`: show and clear a picture over the terminal (T-18135 §2).
+    let capabilities: &[&str] = if cfg!(windows) {
+        &["inputIfIdle"]
+    } else {
+        &["inputIfIdle", "overlay"]
+    };
     let st = shared.state.lock().unwrap();
     Ok(json!({
         "protocol": PROTOCOL,
-        "capabilities": ["inputIfIdle"],
+        "capabilities": capabilities,
         "pid": std::process::id(),
         "child": st.child.json(),
         "size": {"cols": st.size.0, "rows": st.size.1},
@@ -617,6 +699,29 @@ fn dispatch(shared: &Arc<Shared>, method: &str, params: &Value) -> anyhow::Resul
                 st.apply_size(cols, rows, None)?;
             }
             Ok(json!({"cols": cols, "rows": rows}))
+        }
+        "overlay.show" if cfg!(unix) => {
+            let png = params["png"]
+                .as_str()
+                .context("bad_request: png is required")?;
+            let overlay = Overlay::new(
+                png,
+                u16_param(params, "columns")?,
+                u16_param(params, "rows")?,
+            )?;
+            let mut st = shared.state.lock().unwrap();
+            let (columns, rows) = overlay.fit(&st.canvas());
+            st.overlay = Some(overlay);
+            st.send_with_overlay(Vec::new());
+            Ok(json!({
+                "viewers": if st.vt.is_some() { st.clients.len() } else { 0 },
+                "columns": columns,
+                "rows": rows,
+                "closable": st.vt.as_ref().is_some_and(Vt::mouse_tracking),
+            }))
+        }
+        "overlay.clear" if cfg!(unix) => {
+            Ok(json!({"cleared": shared.state.lock().unwrap().clear_overlay()}))
         }
         "capture" => capture(shared, params),
         "status" => Ok(status(shared)),
@@ -801,6 +906,9 @@ fn spawn(shared: &Arc<Shared>, params: &Value) -> anyhow::Result<Value> {
             let _ = client.tx.try_send(ris.clone());
         }
     }
+    if let Some(overlay) = st.overlay.as_mut() {
+        overlay.owe(Owed::Send);
+    }
     st.child_gen += 1;
     let generation = st.child_gen;
     st.vt = Some(vt);
@@ -852,7 +960,7 @@ fn output_loop(shared: Arc<Shared>, mut master: File, generation: u64) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
-        let chunk: Arc<[u8]> = Arc::from(&buf[..n]);
+        let chunk = buf[..n].to_vec();
         let replies = {
             let mut guard = shared.state.lock().unwrap();
             let st = &mut *guard;
@@ -862,6 +970,9 @@ fn output_loop(shared: Arc<Shared>, mut master: File, generation: u64) {
             st.bytes_out += n as u64;
             if let Some(vt) = st.vt.as_mut() {
                 vt.write(&chunk);
+            }
+            if let Some(overlay) = st.overlay.as_mut() {
+                overlay.saw_output(&chunk);
             }
             let replies = if st.read_write_clients() == 0 {
                 let live = Live {
@@ -882,18 +993,7 @@ fn output_loop(shared: Arc<Shared>, mut master: File, generation: u64) {
                 st.answered
                     .push(json!({"query": name, "atMs": st.started.elapsed().as_millis() as u64}));
             }
-            let previous_clients = st.clients.len();
-            st.clients
-                .retain(|_, client| match client.tx.try_send(chunk.clone()) {
-                    Ok(()) => true,
-                    Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-                        let _ = client.stream.shutdown(std::net::Shutdown::Both);
-                        false
-                    }
-                });
-            if st.clients.len() != previous_clients {
-                st.recompute_size();
-            }
+            st.send_with_overlay(chunk);
             replies
         };
         for (name, reply) in replies {
@@ -942,8 +1042,10 @@ fn data_connection(
         );
         // Count the new window before rendering its replay at the effective size.
         st.recompute_size();
-        let prefix = match st.vt.as_ref() {
-            Some(vt) => replay_prefix(vt).unwrap_or_else(|e| {
+        let canvas = st.canvas();
+        let state = &mut *st;
+        let prefix = match state.vt.as_ref() {
+            Some(vt) => replay_prefix(vt, state.overlay.as_mut(), &canvas).unwrap_or_else(|e| {
                 log(&format!("replay prefix failed: {e:#}"));
                 b"\x1bc".to_vec()
             }),
@@ -970,6 +1072,7 @@ fn data_connection(
         }
         let _ = out.shutdown(std::net::Shutdown::Both);
     });
+    let mut clicks = Clicks::default();
     let mut buf = vec![0u8; 16 * 1024];
     loop {
         let n = match reader.read(&mut buf) {
@@ -981,21 +1084,32 @@ fn data_connection(
         if read_only {
             continue;
         }
+        let input = clicks.filter(&buf[..n], |col, row| {
+            let mut st = shared.state.lock().unwrap();
+            match st.overlay.as_ref().and_then(|o| o.hit(col, row)) {
+                Some(Hit::Close) => st.clear_overlay(),
+                Some(Hit::Picture) => true,
+                None => false,
+            }
+        });
+        if input.is_empty() {
+            continue;
+        }
         let written = {
             let mut master = shared.master.lock().unwrap();
-            if is_human_input(&buf[..n]) {
+            if is_human_input(&input) {
                 master.last_human_input = Some(Instant::now());
             }
-            master.write(&buf[..n])
+            master.write(&input)
         };
         let mut st = shared.state.lock().unwrap();
-        if let Some(focused) = focus_report(&buf[..n])
+        if let Some(focused) = focus_report(&input)
             && let Some(client) = st.clients.get_mut(&attach_id)
         {
             client.focused = focused;
         }
         if written {
-            st.bytes_in += n as u64;
+            st.bytes_in += input.len() as u64;
         }
     }
     let _ = stream.shutdown(std::net::Shutdown::Both);
@@ -1099,14 +1213,22 @@ fn focus_report(bytes: &[u8]) -> Option<bool> {
 }
 
 /// §4.3 step 2, in the REV 4/5 order: reset + sync start; modes; content;
-/// retained Kitty graphics; cursor, sync end, continuation.
-fn replay_prefix(vt: &Vt) -> anyhow::Result<Vec<u8>> {
+/// retained Kitty graphics and the picture over them; cursor, sync end,
+/// continuation.
+fn replay_prefix(
+    vt: &Vt,
+    overlay: Option<&mut Overlay>,
+    canvas: &Canvas,
+) -> anyhow::Result<Vec<u8>> {
     let mut out = b"\x1bc\x1b[?2026h".to_vec();
     // The formatter writes modes (incl. ?1049h on the alternate screen),
     // keyboard state, scroll region and tabstops before the content.
     out.extend(vt.format_vt(false)?);
     let (placements, images) = vt.kitty_snapshot();
     out.extend(kitty_replay(&placements, &images));
+    if let Some(overlay) = overlay {
+        out.extend(overlay.draw(Owed::Send, canvas, vt.mouse_tracking()));
+    }
     let (x, y) = vt.cursor();
     out.extend(format!("\x1b[{};{}H", y + 1, x + 1).into_bytes());
     out.extend_from_slice(if vt.cursor_visible() {
@@ -1214,6 +1336,8 @@ mod human_input_tests {
                 clients: HashMap::new(),
                 pending: HashMap::new(),
                 responder: Responder::load(RECORDED).unwrap(),
+                overlay: None,
+                erase_overlay: false,
                 answered: vec![],
                 bytes_out: 0,
                 bytes_in: 0,

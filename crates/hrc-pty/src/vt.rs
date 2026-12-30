@@ -18,9 +18,11 @@ const DATA_COLS: c_int = 1;
 const DATA_ROWS: c_int = 2;
 const DATA_CURSOR_X: c_int = 3;
 const DATA_CURSOR_Y: c_int = 4;
+const DATA_CURSOR_PENDING_WRAP: c_int = 5;
 const DATA_ACTIVE_SCREEN: c_int = 6;
 const DATA_CURSOR_VISIBLE: c_int = 7;
 const DATA_KITTY_KEYBOARD_FLAGS: c_int = 8;
+const DATA_MOUSE_TRACKING: c_int = 11;
 const DATA_TOTAL_ROWS: c_int = 14;
 const DATA_KITTY_GRAPHICS: c_int = 30;
 
@@ -365,6 +367,16 @@ impl Vt {
 
     pub(crate) fn cursor_visible(&self) -> bool {
         self.get::<bool>(DATA_CURSOR_VISIBLE)
+    }
+
+    /// The next printed character wraps first; any cursor move cancels that.
+    pub(crate) fn pending_wrap(&self) -> bool {
+        self.get::<bool>(DATA_CURSOR_PENDING_WRAP)
+    }
+
+    /// The program asked for mouse reports, in any of the tracking modes.
+    pub(crate) fn mouse_tracking(&self) -> bool {
+        self.get::<bool>(DATA_MOUSE_TRACKING)
     }
 
     pub(crate) fn screen(&self) -> ScreenKind {
