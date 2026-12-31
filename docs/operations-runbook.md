@@ -143,9 +143,9 @@ and `just deploy-hrcdev` consume `@max3` without publication.
 HRC, aspd, and kernel readbacks. Parity means matching source commits, not
 per-node set versions.
 
-**Restart authority.** Five Mable seats may restart shared services on any node,
-from any project: `mable@<project>:primary`, `:alphawin`, `:minisvc`, `:hrcdev`
-and `:delta` (Lance, 2026-12-25). HRC gives all five the same authority: stop
+**Restart authority.** Four Mable seats may restart shared services on any node,
+from any project: `mable@<project>:primary`, `:alphawin`, `:minisvc`
+and `:hrcdev` (Lance, 2026-12-25 and 2026-12-30). HRC gives all four the same authority: stop
 or restart HRC on any node, and end, clear or drop the continuation of any seat
 on any node.
 Every other seat is refused, including Mable's task seats. Lance retains

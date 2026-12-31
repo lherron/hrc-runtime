@@ -63,8 +63,8 @@ daemon `crates/hrc-native/src/main.rs` (`server serve` dispatch), `server.rs` (`
   (2026-12-14, `T-16515/01-server-health/drive-extra.txt`). With only one of `HRC_KEEPER_SOCKET`/`HRC_KEEPER_GRANT` set
   every `hrc` command prints `Error: keeper_invalid_configuration`, rc 1. The binary also carries offline verbs that run before CLI dispatch:
   `rusthrc store migrate|state|backup` (feature 6) and `rusthrc federation rebuild-registry` (feature 5).
-- `~/.bun/bin/hrc server restart|stop --reason`: operator only. Since d11b5fb1 five Mable seats, in any project and on
-  any node, hold the authority: `:primary`, `:alphawin`, `:minisvc`, `:hrcdev`, `:delta` (`lifecycle/authority.rs`).
+- `~/.bun/bin/hrc server restart|stop --reason`: operator only. Four Mable seats, in any project and on
+  any node, hold the authority: `:primary`, `:alphawin`, `:minisvc`, `:hrcdev` (`lifecycle/authority.rs`).
   Named here, never driven.
 - The daemon log: live `~/praesidium/var/logs/hrc-runtime/rusthrc-owner.log`, JSON lines `{ts, server:"rusthrc",
   level, component, event, data}`; a scratch logs to stdout, kept by `hv` as `/tmp/hv/<name>/serve.log`.

@@ -48,10 +48,10 @@ pub fn refused(
     )
 }
 /// The Mable seats that hold operator authority, in any project and on every
-/// node (Lance, 2026-12-25).
-const OPERATOR_SEATS: [&str; 5] = ["primary", "alphawin", "minisvc", "hrcdev", "delta"];
+/// node (Lance, 2026-12-25; `delta` dropped 2026-12-30).
+const OPERATOR_SEATS: [&str; 4] = ["primary", "alphawin", "minisvc", "hrcdev"];
 /// How a refusal names them.
-const OPERATORS: &str = "mable@<project>:primary, :alphawin, :minisvc, :hrcdev or :delta";
+const OPERATORS: &str = "mable@<project>:primary, :alphawin, :minisvc or :hrcdev";
 /// Whether a scope is one of them: canonical, and role-free.
 pub fn mable_operator(scope: &str) -> bool {
     hrc_common::scope::ScopeRef::parse(scope).is_ok_and(|p| {
