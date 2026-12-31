@@ -1094,6 +1094,13 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
     bash scripts/retire-nightly-prune.sh
     RETIRE
 
+    # The new release is proven, so the pre-migration backup leaves the boot
+    # volume now instead of at the next migration (max3: 32 GiB). A node with no
+    # backup-offload file does nothing; a failure keeps the file and the deploy.
+    if declare -F on_node >/dev/null; then
+      on_node offload-backups || echo "deploy-{{ expected-node }}: WARN backup offload failed; the backup stays on the node" >&2
+    fi
+
 # Read a node back after a deploy: healthy with a live pid,
 # the expected node, release identity (sourceCommit, running == installed) for
 # its owner kind, aspd, launchd ownership with the plist environment, and
