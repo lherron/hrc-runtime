@@ -560,6 +560,7 @@ async fn launch(
     let carry = call.first_turn.as_deref().map(|prompt| attached::Carry {
         prompt,
         run_id: &run_id,
+        replayed: false,
     });
     let mut answer = json!({"outcome":"launched","hostSessionId":host,"generation":generation});
     let started = match admission {

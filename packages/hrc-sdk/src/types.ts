@@ -214,6 +214,8 @@ export type {
   RestartStyle,
   StartRuntimeRequest,
   StartRuntimeResponse,
+  SummonSeatRequest,
+  SummonSeatResponse,
   InspectRuntimeRequest,
   InspectRuntimeResponse,
   KillBrokerTmuxLeasesResponse,

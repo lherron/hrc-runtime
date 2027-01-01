@@ -216,6 +216,8 @@ pub async fn replace_live(
 pub struct Carry<'a> {
     pub prompt: &'a str,
     pub run_id: &'a str,
+    /// A repeat of a recorded claim: an earlier attempt may have delivered it.
+    pub replayed: bool,
 }
 
 /// Selection admitted by ASP before an exact Force startup. A fresh operation
@@ -466,6 +468,20 @@ async fn start_selected(
         }
         session = current;
     }
+    // A runtime is on record before anything launches, so only a repeat that
+    // finds none may carry its prompt: an earlier attempt could have sent it
+    // (T-18447). A lone live runtime is the first attempt's own.
+    let recorded: i64 = server
+        .read()?
+        .sqlite
+        .query_row(
+            "SELECT COUNT(*) FROM runtimes WHERE host_session_id=?",
+            [&host],
+            |r| r.get(0),
+        )
+        .map_err(anyhow::Error::from)?;
+    let repeat = carry.as_ref().is_some_and(|c| c.replayed);
+    let withheld = || json!({"delivered":false,"reason":"delivery_not_confirmed"});
     if let Some(rt) = live_runtime(server, &host).await? {
         if let Some(successor) = successor {
             successor.check_live(server, &session, &rt, None)?;
@@ -493,8 +509,13 @@ async fn start_selected(
         super::compile::require_runtime_tools(server, &rt, requested_tools)?;
         drop(seat);
         turns::publish_presentation(server, &rt.runtime_id, attach_door)?;
-        return Ok((start_response(server, &rt.runtime_id)?, None));
+        return Ok((
+            start_response(server, &rt.runtime_id)?,
+            (repeat && recorded > 1).then(withheld),
+        ));
     }
+    let withhold = repeat && recorded > 0;
+    let carry = carry.filter(|_| !withhold);
     if let Some(successor) = successor {
         let db = server.read()?;
         successor.check_seed(&db, &session)?;
@@ -546,7 +567,8 @@ async fn start_selected(
     }
     // A run-carrying birth returns only with the launch run's submission id.
     let delivered = (!prompt.is_empty())
-        .then(|| json!({"runId":body["runId"],"submissionId":body["submissionId"]}));
+        .then(|| json!({"runId":body["runId"],"submissionId":body["submissionId"]}))
+        .or_else(|| withhold.then(withheld));
     Ok((start_response(server, &runtime_id)?, delivered))
 }
 

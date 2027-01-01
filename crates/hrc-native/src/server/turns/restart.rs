@@ -585,6 +585,7 @@ async fn rotate_and_launch(
     let carry = first_turn.map(|prompt| attached::Carry {
         prompt,
         run_id: &run_id,
+        replayed: false,
     });
     let mut carried = None;
     let started = match selection {

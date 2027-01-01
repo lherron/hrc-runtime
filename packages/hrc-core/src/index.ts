@@ -338,6 +338,8 @@ export type {
   ExactStartRuntimeRequest,
   StartRuntimeRosterClaim,
   StartRuntimeInitialPrompt,
+  SummonSeatRequest,
+  SummonSeatResponse,
   ClaimStartColdBirth,
   SuffixStartRuntimeRequest,
   ConfirmStartRuntimeRequest,

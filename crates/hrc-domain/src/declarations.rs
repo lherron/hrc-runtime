@@ -12,7 +12,7 @@ pub(crate) fn described(mut declaration: Value) -> Value {
                 "The seat: its scope followed by /lane:<lane>, usually /lane:main.",
             "body" if summon => "The seat's first message.",
             "images" =>
-                "Absolute paths of png, jpg, gif or webp files on the node that receives the call, attached to the first message; each path is also appended to it. Needs body.",
+                "Absolute paths of png, jpg, gif or webp files on the node that receives the call, attached to the first message; each path is also appended to it.",
             "cwd" => "Working directory override for this birth.",
             "project_root" => "Project root override for this birth.",
             "prior_host_session_id" =>
@@ -26,6 +26,10 @@ pub(crate) fn described(mut declaration: Value) -> Value {
             "expected_generation" => "The HRC generation that must still be current.",
             "fresh" =>
                 "When the seat's scope is occupied, start a new seat beside it (HRC suffixes its name) instead of refusing.",
+            "confirm" =>
+                "Start the seat if it is free; if it is occupied, refuse with session_scope_confirmation_required and a free seat beside it to confirm.",
+            "confirmed_task_id" =>
+                "With confirm: the proposed seat's task id, to start that one. Use a new request_id.",
             "continuation" => "Use resume to continue the seat's recorded conversation.",
             "request_id" => "The request identity HRC uses to replay a summon.",
             "provision" =>

@@ -110,6 +110,8 @@ import type {
   StartRuntimeRequest,
   StartRuntimeResponse,
   SteerSubmissionRequest,
+  SummonSeatRequest,
+  SummonSeatResponse,
   SweepRuntimesRequest,
   SweepRuntimesResponse,
   SweepZombieRunsRequest,
@@ -376,6 +378,10 @@ export class HrcClientRuntimeMethods extends HrcClientTransport {
 
   async startRuntime(request: StartRuntimeRequest): Promise<StartRuntimeResponse> {
     return this.postJson<StartRuntimeResponse>('/v1/runtimes/start', request)
+  }
+
+  async summonSeat(request: SummonSeatRequest): Promise<SummonSeatResponse> {
+    return this.postJson<SummonSeatResponse>('/v1/seats/summon', request)
   }
 
   async launchCommandScopedRun(

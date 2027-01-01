@@ -767,6 +767,7 @@ impl Claim {
         let carry = self.cold_birth.then(|| attached::Carry {
             prompt: self.intent["initialPrompt"].as_str().unwrap_or(""),
             run_id: &run_id,
+            replayed,
         });
         // A claim meets a live runtime only on a keyed replay or a lost race.
         // Either returns that runtime, whatever restartStyle asks.
@@ -801,6 +802,8 @@ impl Claim {
         let mut started = with_identity(server, started)?;
         if self.cold_birth {
             started["initialPrompt"] = match delivered {
+                // A repeat may withhold the prompt, and says so itself.
+                Some(withheld) if withheld["delivered"] == false => withheld,
                 Some(mut evidence) => {
                     evidence["delivered"] = true.into();
                     evidence

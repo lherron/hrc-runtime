@@ -150,11 +150,12 @@ export type ClaimStartColdBirth = { promptMode: 'append-to-priming' }
  * `coldBirth`. `delivered: true` names the launch run and its broker
  * submission id. `runtime_reused`: this call's start found the runtime live (a
  * replay, or a concurrent birth won the continuity gate) and delivered
- * nothing.
+ * nothing. `delivery_not_confirmed` answers a repeat whose earlier attempt may
+ * or may not have delivered the prompt; it is never sent a second time.
  */
 export type StartRuntimeInitialPrompt =
   | { delivered: true; runId: string; submissionId: string }
-  | { delivered: false; reason: 'runtime_reused' }
+  | { delivered: false; reason: 'runtime_reused' | 'delivery_not_confirmed' }
 
 export type SuffixStartRuntimeRequest = {
   /** Base session ref (`<scopeRef>/lane:<lane>`); the roster is derived from it. */
@@ -293,6 +294,43 @@ export type StartRuntimeResponse = (
   claim?: StartRuntimeRosterClaim | undefined
   /** Present only when a claim-and-start request carried `coldBirth` (T-14472). */
   initialPrompt?: StartRuntimeInitialPrompt | undefined
+}
+
+/**
+ * `POST /v1/seats/summon`: HRC places the seat, resolves its launch and starts
+ * it on its home node. Without `fresh` or `confirm` it claims exactly
+ * `session_ref`. A refusal carries HRC's own detail at `detail.detail`.
+ */
+export type SummonSeatRequest = {
+  /** `<scopeRef>/lane:<lane>` */
+  session_ref: string
+  /** One per logical request; a retry reuses it. */
+  request_id: string
+  /** Start the first free seat of the roster. */
+  fresh?: boolean | undefined
+  /** Start the seat if it is free; else refuse with a free one to confirm. */
+  confirm?: boolean | undefined
+  /** The proposed seat, confirmed. Needs `confirm` and a new `request_id`. */
+  confirmed_task_id?: string | undefined
+  /** The seat's first message. */
+  body?: string | undefined
+  /** Absolute paths on the node that receives the call. */
+  images?: string[] | undefined
+  provision?: Record<string, string | number | boolean> | undefined
+  viewer_window?: string | undefined
+  restart_style?: RestartStyle | undefined
+}
+
+export type SummonSeatResponse = {
+  session_ref: string
+  host_session_id: string
+  runtime_id: string
+  status: string
+  replayed: boolean
+  /** The explicit harness, model and effort the launch was resolved with. */
+  summon_directives?: Record<string, unknown> | undefined
+  /** The start route's answer, with `claim` and `initialPrompt`. */
+  hrc: StartRuntimeResponse
 }
 
 export type LaunchCommandScopedRunBinding = {

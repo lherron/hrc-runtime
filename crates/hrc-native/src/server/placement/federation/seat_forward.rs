@@ -341,8 +341,7 @@ async fn write_images(server: &Shared, images: &Value) -> Result<Vec<String>, Su
             .iter()
             .map(|data| {
                 let (bytes, kind) = super::seat_image::decode_image(data)?;
-                super::seat_image::write_image_file(&root, &bytes, kind)
-                    .map(|(path, _)| path)
+                super::seat_image::write_image_by_content(&root, &bytes, kind)
                     .map_err(ApiError::from)
             })
             .collect::<Result<Vec<_>, ApiError>>()

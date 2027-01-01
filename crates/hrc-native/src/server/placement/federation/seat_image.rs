@@ -18,6 +18,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs::OpenOptions,
     io::Write,
@@ -173,6 +174,20 @@ pub(crate) fn write_image_file(
         return Err(err.into());
     }
     Ok((file_path.to_string_lossy().into_owned(), file_name))
+}
+
+/// An image named by its content: a repeated request names the same path, so
+/// it still reads as the same request (T-18447).
+pub(crate) fn write_image_by_content(
+    runtime_root: &Path,
+    bytes: &[u8],
+    kind: ImageKind,
+) -> anyhow::Result<String> {
+    let (written, _) = write_image_file(runtime_root, bytes, kind)?;
+    let path =
+        Path::new(&written).with_file_name(format!("{:x}.{}", Sha256::digest(bytes), kind.ext));
+    std::fs::rename(&written, &path)?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 async fn store_local(

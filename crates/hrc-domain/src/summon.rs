@@ -20,12 +20,12 @@ pub fn declaration() -> Value {
     let string = || json!({"kind":"string"});
     let boolean = || json!({"kind":"boolean"});
     crate::declarations::described(json!({"name":OPERATION,"fences":"none","effect":"write",
-        "description":"Summon a seat through HRC: placement, declaration, claim-and-start, run on the seat's home node. HRC owns replay of a fresh start; reuse request_id on retry. fresh allows a new seat beside an occupied scope (else refused). continuation \"resume\" instead continues the seat's latest recorded conversation in a successor session; HRC refuses it with no_resumable_continuation or resume_runtime_live, never starts fresh, and does not replay it. body is the seat's first message; images are absolute paths on the node that receives the call, attached to it. provision overrides the profile for this birth with scalar directives (harness, model_provider, model, reasoning_effort, presentation, node, approval, remote); node names the home of a seat that has none.",
-        "input":{"kind":"object","fields":{"session_ref":string(),"fresh":boolean(),"continuation":string(),"request_id":string(),
+        "description":"Summon a seat through HRC: placement, declaration, claim-and-start, run on the seat's home node. HRC owns replay of a fresh start; reuse request_id on retry. fresh allows a new seat beside an occupied scope (else refused). confirm starts a free seat, and refuses an occupied one with session_scope_confirmation_required and a free seat to propose (detail.scopeConfirmation); a second call with confirm and confirmed_task_id (and a new request_id) starts that one. continuation \"resume\" instead continues the seat's latest recorded conversation in a successor session; HRC refuses it with no_resumable_continuation or resume_runtime_live, never starts fresh, and does not replay it. body is the seat's first message; images, with or without a body, are absolute paths on the node that receives the call, attached to it. provision overrides the profile for this birth with scalar directives (harness, model_provider, model, reasoning_effort, presentation, node, approval, remote); node names the home of a seat that has none. summon_directives in the answer is what the launch was resolved with.",
+        "input":{"kind":"object","fields":{"session_ref":string(),"fresh":boolean(),"confirm":boolean(),"confirmed_task_id":string(),"continuation":string(),"request_id":string(),
             "provision":{"kind":"map","values":{"kind":"json"}},"body":string(),"images":{"kind":"array","items":{"kind":"string"}},
             "cwd":string(),"project_root":string(),"prior_host_session_id":string(),"prior":boolean(),
             "viewer_window":string(),"no_viewer":boolean(),"restart_style":string()},"required":["session_ref","request_id"]},
-        "output":{"kind":"object","fields":{"session_ref":string(),"host_session_id":string(),"runtime_id":string(),"status":string(),"replayed":boolean(),"hrc":{"kind":"json"}},"required":["session_ref","host_session_id","runtime_id","status","replayed","hrc"]}}))
+        "output":{"kind":"object","fields":{"session_ref":string(),"host_session_id":string(),"runtime_id":string(),"status":string(),"replayed":boolean(),"summon_directives":json!({"kind":"json"}),"hrc":{"kind":"json"}},"required":["session_ref","host_session_id","runtime_id","status","replayed","hrc"]}}))
 }
 
 #[derive(Deserialize)]
@@ -34,6 +34,10 @@ pub struct Summon {
     session_ref: String,
     #[serde(default)]
     fresh: bool,
+    #[serde(default)]
+    confirm: bool,
+    #[serde(default)]
+    confirmed_task_id: Option<String>,
     #[serde(default)]
     continuation: Option<Continuation>,
     request_id: String,
@@ -120,6 +124,12 @@ impl Summon {
         if args.fresh && args.continuation.is_some() {
             return Err(invalid("fresh and continuation are mutually exclusive"));
         }
+        if args.confirm && (args.fresh || args.continuation.is_some()) {
+            return Err(invalid("confirm excludes fresh and continuation"));
+        }
+        if args.confirmed_task_id.is_some() && !args.confirm {
+            return Err(invalid("confirmed_task_id needs confirm"));
+        }
         if args.prior && args.prior_host_session_id.is_some() {
             return Err(invalid("prior and prior_host_session_id conflict"));
         }
@@ -130,9 +140,6 @@ impl Summon {
         }
         if args.body.as_deref().is_some_and(|b| b.trim().is_empty()) {
             return Err(invalid("body must not be empty"));
-        }
-        if !args.images.is_empty() && args.body.is_none() {
-            return Err(invalid("images need a message"));
         }
         for image in &args.images {
             if image_type(image).is_none() {
@@ -251,14 +258,21 @@ impl Summon {
     }
 
     /// The first message, with a line per image: some harnesses drop
-    /// attachments, so every seat also gets the path.
+    /// attachments, so every seat also gets the path. The phone counts photos
+    /// by these lines.
     fn message(&self) -> Option<String> {
-        let mut text = self.body.clone()?;
-        for image in &self.images {
-            text.push_str("\n\nAttached image: ");
-            text.push_str(image);
+        let images = self
+            .images
+            .iter()
+            .enumerate()
+            .map(|(i, path)| format!("Image {}: {path}", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n");
+        match &self.body {
+            Some(body) if images.is_empty() => Some(body.clone()),
+            Some(body) => Some(format!("{body}\n\n{images}")),
+            None => (!images.is_empty()).then_some(images),
         }
-        Some(text)
     }
 
     fn restart_style(&self) -> &'static str {
@@ -277,18 +291,27 @@ impl Summon {
             return self.resume(owner, intent, message);
         }
         let mut intent = intent;
+        let directives = intent.get("summonDirectives").cloned();
         if let Some(prompt) = &message {
             intent["initialPrompt"] = json!(prompt);
         }
         // Historical idempotency prefix is retained across the fold.
-        let mut request = json!({"runtimeIntent":intent,"conflictPolicy":if self.fresh {"suffix"} else {"reject"},
+        let policy = match (self.fresh, self.confirm) {
+            (true, _) => "suffix",
+            (_, true) => "confirm",
+            _ => "reject",
+        };
+        let mut request = json!({"runtimeIntent":intent,"conflictPolicy":policy,
             "summonIntent":"implicit","idempotencyKey":format!("hrc-kernel-summon-{}",self.request_id),
             "restartStyle":self.restart_style()});
-        request[if self.fresh {
-            "baseSessionRef"
-        } else {
+        request[if policy == "reject" {
             "sessionRef"
+        } else {
+            "baseSessionRef"
         }] = json!(self.session_ref);
+        if let Some(task) = &self.confirmed_task_id {
+            request["confirmedTaskId"] = json!(task);
+        }
         if message.is_some() {
             // The message rides the birth: the seat's first turn is its
             // priming followed by the message, as a mail-born seat's is.
@@ -312,12 +335,14 @@ impl Summon {
             }));
         }
         let string = |v: &Value| text(v).ok_or_else(omitted);
-        Ok(
-            json!({"session_ref":string(&started["claim"]["sessionRef"])?,
+        let mut answer = json!({"session_ref":string(&started["claim"]["sessionRef"])?,
             "host_session_id":string(&started["hostSessionId"])?,"runtime_id":string(&started["runtimeId"])?,
             "status":string(&started["status"])?,
-            "replayed":started["claim"]["replayed"].as_bool().ok_or_else(omitted)?,"hrc":started}),
-        )
+            "replayed":started["claim"]["replayed"].as_bool().ok_or_else(omitted)?,"hrc":started});
+        if let Some(directives) = directives {
+            answer["summon_directives"] = directives;
+        }
+        Ok(answer)
     }
 
     /// As `hrc resume --no-attach`: the resume route only mints the successor
@@ -485,7 +510,14 @@ mod shapes {
                 json!({"prior":true}),
                 "prior and prior_host_session_id need continuation \"resume\"",
             ),
-            (json!({"images":["/tmp/x.png"]}), "images need a message"),
+            (
+                json!({"confirm":true,"fresh":true}),
+                "confirm excludes fresh and continuation",
+            ),
+            (
+                json!({"confirmed_task_id":"t-nova"}),
+                "confirmed_task_id needs confirm",
+            ),
             (json!({"body":"  "}), "body must not be empty"),
             (
                 json!({"body":"b","images":["/tmp/x.txt"]}),

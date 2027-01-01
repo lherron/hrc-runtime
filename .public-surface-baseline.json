@@ -4879,6 +4879,22 @@
     },
     {
       "package": "hrc-core",
+      "symbol": "SummonSeatRequest",
+      "kind": "type",
+      "file": "packages/hrc-core/src/http-contracts-dispatch.ts",
+      "hash": "hrc-core|SummonSeatRequest|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-core",
+      "symbol": "SummonSeatResponse",
+      "kind": "type",
+      "file": "packages/hrc-core/src/http-contracts-dispatch.ts",
+      "hash": "hrc-core|SummonSeatResponse|type",
+      "count": 1
+    },
+    {
+      "package": "hrc-core",
       "symbol": "SweepRuntimeResult",
       "kind": "type",
       "file": "packages/hrc-core/src/http-contracts-runtime.ts",
