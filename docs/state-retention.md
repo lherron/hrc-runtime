@@ -162,6 +162,9 @@ store about 250 ms, at most 16 runtimes, with a pause between batches. One
 runtime is the floor, so a runtime with a very large ledger holds longer;
 `maxWriteHoldMs` reports the longest hold.
 
+**Kept reports.** The owner log rotates within a day, so every `retention.report` and
+`prune.report` is also appended to `maintenance-reports.jsonl` beside `state.sqlite`.
+
 **Report.** Every run, scheduled or by hand, logs one `prune.report` line
 (component `maintenance`): `trigger`, `dryRun`, `window`, `startedAt`,
 `deadline`, the `mark` it read (`reconciledAt`, `incarnation`, `anchors`) or

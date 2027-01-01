@@ -107,7 +107,7 @@ def main():
                     if row['event_kind']=='server.started':
                         assert payload['processStartedAt']==started_at
                         assert payload['release'] is None and payload['sourceCommit'] is None
-                        assert payload['storeSchema']=='0137_invocation_payloads', payload
+                        assert payload['storeSchema']=='0149_session_index_ignores_refusals_and_repeats', payload
                         payload['processStartedAt']='<owner startedAt>'
                     if row['event_kind']=='server.stopped':
                         seq = payload['shuttingDownHrcSeq']
@@ -132,6 +132,7 @@ def main():
                 'clean-grant':[('server.stopped',{'pid':3133700,'grant':{'requestedBy':'agent:mable:project:n5-t11819:task:primary','reason':'owned prior grant'}},None,None)],
                 'unclosed-start':[('server.started',{'pid':3133700},None,None)],
                 'unclosed-shutdown':[('server.shutting_down',{'pid':3133700},None,None)],
+                'granted-unclosed-shutdown':[('server.shutting_down',{'pid':3133700,'grant':{'requestedBy':'agent:mable:project:n5-t11819:task:primary','reason':'owned prior grant'}},None,None)],
                 'unattributed':[('server.previous_exit_unattributed',{'previousPid':3133700},None,None)],
                 'unsafe-pid':[('server.started',{'pid':9007199254740992},None,None)],
                 'nonobject':[('server.started',['not a record'],None,None)],
@@ -156,14 +157,14 @@ def main():
                     assert live_rows and live_rows[-1]['event_kind']=='server.started','missing new boot fact'
                     assert len(live_rows)>len(records),'only historical rows were observed'
                     assert live['lastRestart']['at']==live_rows[-1]['ts']
-                    unclosed=name in ('unclosed-start','unclosed-shutdown','unsafe-pid','nonobject','foreign-latest','retained-latest')
+                    unclosed=name in ('unclosed-start','unclosed-shutdown','granted-unclosed-shutdown','unsafe-pid','nonobject','foreign-latest','retained-latest')
                     assert [r['event_kind'] for r in live_rows[len(records):]] == (['server.previous_exit_unattributed','server.started'] if unclosed else ['server.started']),name
                     expected_pid=None if name in ('empty','unsafe-pid','nonobject') else 3133700
                     boot=json.loads(live_rows[-1]['payload_json'])
                     assert boot.get('previousPid')==expected_pid,(name,boot)
                     if unclosed:
                         assert json.loads(live_rows[-2]['payload_json'])=={'previousPid':expected_pid},name
-                    expected_reason={'clean-legacy':'owned prior legacy stop','clean-grant':'owned prior grant'}.get(name)
+                    expected_reason={'clean-legacy':'owned prior legacy stop','clean-grant':'owned prior grant','granted-unclosed-shutdown':'owned prior grant'}.get(name)
                     assert live['lastRestart']['reason']==expected_reason,(name,live['lastRestart'])
                     assert live['lastRestart']['requestedBy']==('agent:mable:project:n5-t11819:task:primary' if expected_reason else None),(name,live['lastRestart'])
                     if not a.boot_only:
@@ -176,7 +177,7 @@ def main():
                 assert good, name
         finally:
             down()
-            report=dict(mode='boot-only' if a.boot_only else 'boot-and-clean-stop',cases=cases,**{'pass':len(cases)==11 and all(c['pass'] for c in cases)},cleanup=dict(socketAbsent=not(root/'run/hrc.sock').exists(),lockAbsent=not(root/'run/server.lock').exists()))
+            report=dict(mode='boot-only' if a.boot_only else 'boot-and-clean-stop',cases=cases,**{'pass':len(cases)==12 and all(c['pass'] for c in cases)},cleanup=dict(socketAbsent=not(root/'run/hrc.sock').exists(),lockAbsent=not(root/'run/server.lock').exists()))
             (a.artifacts/'results.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps(dict(pass_=report['pass'],cases=len(cases))))
     return int(not report['pass'])

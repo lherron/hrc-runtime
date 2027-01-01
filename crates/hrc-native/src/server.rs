@@ -266,6 +266,26 @@ pub fn stderr_json(level: &str, component: &str, event: &str, data: Value) {
     );
 }
 
+/// Log a nightly report and keep it beside the store: the owner log rotates
+/// within a day, before anyone reads last night's line (T-17063).
+fn keep_report(server: &Server, event: &str, data: Value) {
+    let line = json!({"ts":timestamp(),"event":event,"data":data});
+    let kept = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(server.state.join("maintenance-reports.jsonl"))
+        .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()));
+    if let Err(error) = kept {
+        stderr_json(
+            "warn",
+            "maintenance",
+            "maintenance.report_not_kept",
+            json!({"report":event,"error":error.to_string()}),
+        );
+    }
+    stderr_json("info", "maintenance", event, data);
+}
+
 /// Every log record is formatted first and written whole under one lock, so a
 /// stdout record and a stderr record never interleave inside a line when both
 /// streams share a file.

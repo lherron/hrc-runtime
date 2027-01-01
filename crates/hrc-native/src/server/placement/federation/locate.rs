@@ -11,6 +11,7 @@ use axum::{
     Json,
     response::{IntoResponse, Response},
 };
+use futures_util::{StreamExt, stream};
 use hrc_common::federation::FederationPeer;
 use hrc_store::timestamp;
 use serde_json::{Value, json};
@@ -396,6 +397,9 @@ pub async fn designations(
 }
 
 const BINDINGS_SCAN_BUDGET: std::time::Duration = std::time::Duration::from_millis(20_000);
+/// Policy lookups in flight at once: one at a time, a busy node ran out of
+/// budget halfway through its bindings (T-16537).
+const BINDINGS_SCAN_WIDTH: usize = 8;
 const BINDINGS_SCAN_SLOW_MS: u64 = 5_000;
 
 /// Concurrent doctor reads share one in-flight scan (T-09760).
@@ -468,14 +472,20 @@ async fn scan_bindings(server: &Server) -> Value {
         })
         .unwrap_or_default();
     let started = Instant::now();
+    let deadline = tokio::time::Instant::now() + BINDINGS_SCAN_BUDGET;
+    let scopes: Vec<String> = rows.iter().map(|(scope, _, _)| scope.clone()).collect();
+    let mut resolves = stream::iter(scopes)
+        .map(|scope| async move {
+            let started = Instant::now();
+            (declared(server, &scope).await, started.elapsed())
+        })
+        .buffered(BINDINGS_SCAN_WIDTH);
     let (mut skewed, mut unreadable, mut slowest) = (vec![], vec![], Vec::<(String, u64)>::new());
     let mut scanned = 0;
     let mut truncated = None;
     for (index, (scope, binding, live)) in rows.iter().enumerate() {
-        let remaining = BINDINGS_SCAN_BUDGET.saturating_sub(started.elapsed());
-        let resolve_started = Instant::now();
-        let declared = match tokio::time::timeout(remaining, declared(server, scope)).await {
-            Ok(declared) if !remaining.is_zero() => declared,
+        let (declared, took) = match tokio::time::timeout_at(deadline, resolves.next()).await {
+            Ok(Some(resolved)) if tokio::time::Instant::now() < deadline => resolved,
             _ => {
                 truncated = Some(
                     json!({"budgetMs":BINDINGS_SCAN_BUDGET.as_millis() as u64,"notAssessed":rows.len() - index,"inFlightScopeRef":scope}),
@@ -483,7 +493,7 @@ async fn scan_bindings(server: &Server) -> Value {
                 break;
             }
         };
-        slowest.push((scope.clone(), resolve_started.elapsed().as_millis() as u64));
+        slowest.push((scope.clone(), took.as_millis() as u64));
         slowest.sort_by_key(|(_, ms)| std::cmp::Reverse(*ms));
         slowest.truncate(5);
         scanned += 1;

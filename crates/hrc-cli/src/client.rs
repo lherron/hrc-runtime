@@ -175,7 +175,10 @@ impl Daemon {
             .get("x-hrc-next-cursor")
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let text = response.text().map_err(|e| Error::failure(e.to_string()))?;
+        let expected = response.content_length();
+        let text = response
+            .text()
+            .map_err(|e| Error::failure(body_failure(&e, expected)))?;
         if let Some(span) = span.as_ref() {
             span.finish(status.as_u16(), text.len());
         }
@@ -191,6 +194,20 @@ impl Daemon {
         let value = decode_json(status.as_u16(), &text)?;
         Ok((value, cursor))
     }
+}
+/// reqwest prints every broken body as "error decoding response body"; the
+/// cause is only in its sources (T-12229).
+fn body_failure(error: &dyn std::error::Error, expected: Option<u64>) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    if let Some(bytes) = expected {
+        message.push_str(&format!(" (the response declared {bytes} bytes)"));
+    }
+    message
 }
 pub(crate) fn decode_json(status: u16, text: &str) -> Result<Value> {
     let value: Value = serde_json::from_str(text).map_err(|_| {

@@ -152,9 +152,19 @@ pub fn last_restart(db: &Connection) -> Result<Value> {
     let Some(started) = latest(db, None, Some("server.started"))? else {
         return Ok(Value::Null);
     };
-    let previous = latest(db, Some(started.seq), None)?;
+    let mut previous = latest(db, Some(started.seq), None)?;
+    // A stop that timed out on one step writes no `server.stopped`, but its
+    // `server.shutting_down` already names who asked (T-15943).
+    if let Some(unattributed) = previous
+        .as_ref()
+        .filter(|p| p.kind == "server.previous_exit_unattributed")
+    {
+        previous = latest(db, Some(unattributed.seq), None)?;
+    }
     let mut result = json!({"at":started.ts,"requestedBy":null,"reason":null});
-    if let Some(previous) = previous.filter(|p| p.kind == "server.stopped") {
+    if let Some(previous) =
+        previous.filter(|p| matches!(p.kind.as_str(), "server.stopped" | "server.shutting_down"))
+    {
         if let Some(grant) = previous.payload.get("grant") {
             result["requestedBy"] = text(&grant["requestedBy"]);
             result["reason"] = text(&grant["reason"]);

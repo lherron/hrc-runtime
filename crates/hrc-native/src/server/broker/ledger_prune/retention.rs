@@ -489,9 +489,8 @@ pub async fn after(s: &Shared, mut b: Budget) {
     if let Err(e) = vacuum {
         b.failed(e);
     }
-    stderr_json(
-        "info",
-        "maintenance",
+    keep_report(
+        s,
         "retention.report",
         json!({"rowsDeleted":b.rows,"backupsRemoved":b.backups,"imagesRemoved":b.images,"pagesReturned":b.pages,"checkpointed":b.checkpointed,"firstTurnBundles":b.bundles,"maxWriteHoldMs":b.max_hold.as_secs_f64()*1000.,"elapsedMs":b.started.elapsed().as_millis() as u64,"stopReason":b.stop,"errors":b.errors,"deadline":b.deadline.to_rfc3339()}),
     );

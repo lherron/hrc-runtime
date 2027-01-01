@@ -8,7 +8,7 @@
 #[path = "ledger_prune/retention.rs"]
 mod retention;
 
-use super::{ApiError, Server, Shared, maintenance, stderr_json};
+use super::{ApiError, Server, Shared, keep_report, maintenance};
 use axum::{
     Json,
     http::StatusCode,
@@ -503,7 +503,7 @@ async fn run(server: &Server, o: Options) -> Value {
     if !detail.is_null() {
         report["detail"] = detail;
     }
-    stderr_json("info", "maintenance", "prune.report", report.clone());
+    keep_report(server, "prune.report", report.clone());
     report["deletedRuntimeIds"] = t.deleted_ids.into();
     report["skippedRuntimes"] = t.skipped_ids.into();
     report
