@@ -184,8 +184,11 @@ pub(crate) fn write_image_by_content(
     kind: ImageKind,
 ) -> anyhow::Result<String> {
     let (written, _) = write_image_file(runtime_root, bytes, kind)?;
-    let path =
-        Path::new(&written).with_file_name(format!("{:x}.{}", Sha256::digest(bytes), kind.ext));
+    // A UUID name, as every image here has: retention ages out only those.
+    let mut id = [0; 16];
+    id.copy_from_slice(&Sha256::digest(bytes)[..16]);
+    let id = uuid::Uuid::from_bytes(id);
+    let path = Path::new(&written).with_file_name(format!("{id}.{}", kind.ext));
     std::fs::rename(&written, &path)?;
     Ok(path.to_string_lossy().into_owned())
 }
