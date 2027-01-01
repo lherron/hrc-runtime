@@ -54,6 +54,7 @@ def main():
     p.add_argument('--root', type=Path, default=Path(f'/tmp/h14455-{os.getpid()}'))
     p.add_argument('--artifacts', type=Path, default=Path(os.environ.get('SCRATCH') or '/tmp') / 'seat-retirement-e2e')
     p.add_argument('--keep', action='store_true')
+    p.add_argument('--skip-aging', action='store_true', help='door cases only: no wait for the 300 s aging pass')
     args = p.parse_args()
     binary = args.binary.resolve()
     assert (binary.parent / 'hrc-pty').is_file(), 'build hrc-pty beside rusthrc: cargo build -p hrc-native -p hrc-pty'
@@ -150,24 +151,26 @@ def main():
         settled(c)
         d = birth('D', 'primary', 'first turn')
         settle_claude(d)
-        e = birth('E', 'aging-e', 'first turn')
-        settle_claude(e)
-        f = birth('F', 'aging-f', 'first turn')
-        settled(f)
+        if not args.skip_aging:
+            e = birth('E', 'aging-e', 'first turn')
+            settle_claude(e)
+            f = birth('F', 'aging-f', 'first turn')
+            settled(f)
         for s in seats.values():
             r.check(f'0.{s["name"]}.born-hrcpty', r.runtime(s['rt'])['transport'] == 'hrcpty' and alive(s['pid']),
                     runtimeId=s['rt'], pid=s['pid'])
-        # == 1. aging: kill E's child and F's supervisor on the running daemon
-        e_child = ops(e['sock'], e['token'], 'status')['status']['child']['pid']
-        f_status = ops(f['sock'], f['token'], 'status')['status']
-        os.kill(e_child, signal.SIGKILL)
-        os.kill(f['pid'], signal.SIGKILL)
-        r.wait(lambda: not alive(e_child) and not alive(f['pid']), 10, 'killed')
-        time.sleep(2)
-        r.check('1.pre-pass-still-ready', r.runtime(e['rt'])['status'] == 'ready' and r.runtime(f['rt'])['status'] == 'ready',
-                E=r.runtime(e['rt'])['status'], F=r.runtime(f['rt'])['status'])
-        boot_line = [l for l in r.daemon_log('1') if l.get('event') == 'runtime.hrcpty_aging_complete']
-        r.check('1.boot-pass-ran', len(boot_line) == 1, lines=boot_line)
+        if not args.skip_aging:
+            # == 1. aging: kill E's child and F's supervisor on the running daemon
+            e_child = ops(e['sock'], e['token'], 'status')['status']['child']['pid']
+            f_status = ops(f['sock'], f['token'], 'status')['status']
+            os.kill(e_child, signal.SIGKILL)
+            os.kill(f['pid'], signal.SIGKILL)
+            r.wait(lambda: not alive(e_child) and not alive(f['pid']), 10, 'killed')
+            time.sleep(2)
+            r.check('1.pre-pass-still-ready', r.runtime(e['rt'])['status'] == 'ready' and r.runtime(f['rt'])['status'] == 'ready',
+                    E=r.runtime(e['rt'])['status'], F=r.runtime(f['rt'])['status'])
+            boot_line = [l for l in r.daemon_log('1') if l.get('event') == 'runtime.hrcpty_aging_complete']
+            r.check('1.boot-pass-ran', len(boot_line) == 1, lines=boot_line)
         status, held = r.http('POST', '/v1/turns', {'hostSessionId': c['host'], 'prompt': 'HOLD for the retire door',
                                                     'runtimeIntent': c['intent']})
         assert status in (200, 202), (status, held)
@@ -357,25 +360,57 @@ def main():
         resumes(rr, r_key, r_before, '4')
         r.check('4.C.D.untouched', r.runtime(c['rt'])['status'] == 'busy' and r.runtime(d['rt'])['status'] == 'ready'
                 and r.runtime(d['rt'])['active_run_id'] is None, C=r.runtime(c['rt'])['status'], D=r.runtime(d['rt'])['status'])
-        # Wait for the next real aging pass after the boot pass.
-        r.wait(lambda: sum(l.get('event') == 'runtime.hrcpty_aging_complete'
-                           for l in r.daemon_log('1')) > 1, 420, 'hrcpty aging pass')
-        log = r.daemon_log('1')
-        passes = [l['data'] for l in log if l.get('event') == 'runtime.hrcpty_aging_complete']
-        aging = passes[1] if len(passes) > 1 else {}
-        time.sleep(3)
-        e_row, f_row = r.runtime(e['rt']), r.runtime(f['rt'])
-        r.check('1.E.child-exit-stale', e_row['status'] == 'stale'
-                and e_row['state'].get('staleReason') == 'broker_hrcpty_child_exited'
-                and not r.events(e['rt'], 'runtime.crashed'), status=e_row['status'],
-                reason=e_row['state'].get('staleReason'), crashed=r.events(e['rt'], 'runtime.crashed'))
-        r.check('1.F.supervisor-gone-stale', f_row['status'] == 'stale'
-                and f_row['state'].get('staleReason') == 'broker_hrcpty_supervisor_missing', status=f_row['status'],
-                reason=f_row['state'].get('staleReason'))
-        r.check('1.E.lease-ended', not alive(e['pid']), supervisor=e['pid'])
-        r.check('1.aging-summary', aging.get('stale') == 2 and aging.get('errors') == 0
-                and all(r.runtime(seats[n]['rt'])['status'] in ('ready', 'busy') for n in 'CD'), passes=passes)
-        r.notes.append({'orphanBrokerAfterSupervisorKill': {'pid': f_status['broker']['pid'], 'alive': alive(f_status['broker']['pid'])}})
+        # == 5. a delivery that meets a closing seat ==========================
+        # The stub holds invocation.stop for 2 s. A run that lands meanwhile must
+        # reach a new runtime, never the one that is going away.
+        def closing(name, task, prompt, end):
+            s = birth(name, task, 'first turn CONT SLOWSTOP', agent='foundry')
+            settled(s)
+            key = json.loads(r.rows('SELECT continuation_json FROM sessions WHERE host_session_id=?', (s['host'],))[0]['continuation_json'])['key']
+            answer = []
+            ender = threading.Thread(target=lambda: answer.append(end(s)))
+            ender.start()
+            time.sleep(0.5)
+            during = r.runtime(s['rt'])['status']
+            status, out = r.http('POST', '/v1/turns', {'hostSessionId': s['host'], 'prompt': prompt, 'runtimeIntent': s['intent']})
+            ender.join(timeout=60)
+            r.wait(lambda: r.runtime(s['rt'])['status'] == 'terminated', 30, name + ' closed')
+            runs = r.rows('SELECT run_id,status,error_code FROM runs WHERE runtime_id=? ORDER BY accepted_at', (s['rt'],))
+            return s, key, during, answer, status, out, runs
+
+        s, key, during, answer, status, out, runs = closing(
+            'S', 'door-s', 'sent while closing', lambda s: door(ask(s)))
+        r.check('5.S.retired-while-delivering', during == 'stopping' and answer and answer[0][0] == 200, during=during, answer=answer)
+        r.check('5.S.delivered-to-a-new-runtime', status in (200, 202) and out.get('runtimeId') not in (None, s['rt']), status=status, response=out)
+        r.check('5.S.nothing-ran-on-the-closing-seat', len(runs) == 1 and runs[0]['run_id'] == s['run'], runs=runs)
+        if isinstance(out, dict) and out.get('runId'):
+            r.wait(lambda: r.rows("SELECT 1 FROM runs WHERE run_id=? AND completed_at IS NOT NULL", (out['runId'],)), 30, 'S delivered turn')
+            final = r.rows('SELECT status FROM runs WHERE run_id=?', (out['runId'],))[0]['status']
+            r.check('5.S.turn-completed', final == 'completed', status=final)
+        t, key, during, answer, status, out, runs = closing(
+            'T', 'door-t', 'HOLD while ending', lambda s: r.http('POST', '/v1/terminate', {'runtimeId': s['rt'], 'reason': 'e2e race'}))
+        r.check('5.T.no-run-left-open', answer and answer[0][0] == 200
+                and all(x['status'] in ('completed', 'failed') for x in runs), during=during, answer=answer, response=out, runs=runs)
+        if not args.skip_aging:
+            # Wait for the next real aging pass after the boot pass.
+            r.wait(lambda: sum(l.get('event') == 'runtime.hrcpty_aging_complete'
+                               for l in r.daemon_log('1')) > 1, 420, 'hrcpty aging pass')
+            log = r.daemon_log('1')
+            passes = [l['data'] for l in log if l.get('event') == 'runtime.hrcpty_aging_complete']
+            aging = passes[1] if len(passes) > 1 else {}
+            time.sleep(3)
+            e_row, f_row = r.runtime(e['rt']), r.runtime(f['rt'])
+            r.check('1.E.child-exit-stale', e_row['status'] == 'stale'
+                    and e_row['state'].get('staleReason') == 'broker_hrcpty_child_exited'
+                    and not r.events(e['rt'], 'runtime.crashed'), status=e_row['status'],
+                    reason=e_row['state'].get('staleReason'), crashed=r.events(e['rt'], 'runtime.crashed'))
+            r.check('1.F.supervisor-gone-stale', f_row['status'] == 'stale'
+                    and f_row['state'].get('staleReason') == 'broker_hrcpty_supervisor_missing', status=f_row['status'],
+                    reason=f_row['state'].get('staleReason'))
+            r.check('1.E.lease-ended', not alive(e['pid']), supervisor=e['pid'])
+            r.check('1.aging-summary', aging.get('stale') == 2 and aging.get('errors') == 0
+                    and all(r.runtime(seats[n]['rt'])['status'] in ('ready', 'busy') for n in 'CD'), passes=passes)
+            r.notes.append({'orphanBrokerAfterSupervisorKill': {'pid': f_status['broker']['pid'], 'alive': alive(f_status['broker']['pid'])}})
         r.down(daemon)
     except Exception as error:  # noqa: BLE001 - recorded as a failed check
         import traceback

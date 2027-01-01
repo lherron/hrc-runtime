@@ -223,6 +223,8 @@ def run_turn(input_id, prompt):
             state['state'] = 'ready'
         emit('turn.interrupted', {'reason': 'interrupt'}, input_id)
         return
+    if 'SLOWSTOP' in prompt:
+        state['slowStop'] = True
     if state['driver'] == 'codex-app-server' and 'CONT' in prompt:
         emit('continuation.updated', {'provider': 'openai', 'kind': 'thread',
                                       'key': 'thread-stub-' + str(abs(hash(SOCKET)) % 10**8)}, input_id)
@@ -367,6 +369,9 @@ def handle(conn, method, params):
             return {'accepted': True, 'effect': 'turn_interrupted'}
         return {'ok': True}
     if method == 'invocation.stop':
+        # Holds a closing seat open long enough to deliver into it.
+        if state.get('slowStop'):
+            time.sleep(2)
         with lock:
             state['state'] = 'stopped'
         return {'ok': True}

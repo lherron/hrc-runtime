@@ -37,6 +37,26 @@ pub struct Options<'a> {
     pub early_steer: Option<&'a super::early_steer::Pending>,
 }
 
+/// How long a delivery waits for a closing seat before it gives up.
+const CLOSING_WAIT: Duration = Duration::from_secs(20);
+
+/// [`reusable`], once a seat that is closing has closed. Its caller then births
+/// on the kept continuation instead of writing into a harness about to exit.
+async fn settled_reusable(server: &Shared, host: &str) -> Result<Option<db::Rt>, ApiError> {
+    let deadline = tokio::time::Instant::now() + CLOSING_WAIT;
+    loop {
+        match reusable(server, host).await? {
+            Some(rt)
+                if controller::is_terminating(server, &rt.runtime_id)
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            found => return Ok(found),
+        }
+    }
+}
+
 /// findReusableProducerSelectedRuntime: the latest live broker runtime, after a
 /// leased tmux seat proves its harness live.
 async fn reusable(server: &Shared, host: &str) -> Result<Option<db::Rt>, ApiError> {
@@ -238,6 +258,14 @@ fn record_input_run(
             if !active {
                 return Err(unavailable("steer target changed before admission", json!({"runtimeId":rt.runtime_id})));
             }
+        }
+        // A seat being ended takes no new run. The retire door marks it before
+        // it checks for unfinished runs, and both checks hold the write lock.
+        if controller::is_terminating(server, &rt.runtime_id) {
+            return Err(super::admission::not_written(unavailable(
+                "the seat is closing; nothing was sent",
+                json!({"runtimeId":rt.runtime_id,"runId":o.run_id,"route":route,"retryable":true}),
+            )));
         }
         let now = hrc_store::timestamp();
         match db::run(&tx, o.run_id)? {
@@ -789,7 +817,7 @@ pub async fn execute(server: &Shared, plan: &Plan, o: &Options<'_>) -> Result<Va
     drop(gate_wait);
     broker::require_active_host(server, &plan.session)?;
     let reuse = super::startup_timing::phase("runtimeLookupMs");
-    let reusable = reusable(server, &host).await?;
+    let reusable = settled_reusable(server, &host).await?;
     drop(reuse);
     let body = match reusable {
         Some(rt) => {

@@ -831,25 +831,14 @@ pub(super) fn finalize(
     if let Some(current) = db::runtime(db, &rt.runtime_id)? {
         super::submission_loss::settle_runtime(db, &current, now, "operator_termination")?;
     }
-    if let Some(run) = &rt.active_run_id {
-        db.execute(
-            "UPDATE runtimes SET active_run_id=NULL, updated_at=? WHERE runtime_id=?",
-            params![now, rt.runtime_id],
-        )?;
-        if db::run(db, run)?.is_some_and(|row| row.completed_at.is_none()) {
-            db::mark_run_completed(
-                db,
-                run,
-                db::Completion {
-                    status: "failed",
-                    completed_at: now,
-                    updated_at: now,
-                    error_code: Some("runtime_unavailable"),
-                    error_message: Some(&format!("runtime {} was terminated", rt.runtime_id)),
-                },
-            )?;
-        }
-    }
+    // Every open run, not only the active one: a run admitted while the seat was
+    // being ended has nothing else left to end it.
+    db::settle_terminal_runtime_runs(
+        db,
+        &rt.runtime_id,
+        now,
+        &format!("runtime {} was terminated", rt.runtime_id),
+    )?;
     db::update_runtime(
         db,
         &rt.runtime_id,

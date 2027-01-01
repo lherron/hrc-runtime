@@ -208,6 +208,8 @@ pub async fn door(server: &Shared, headers: &HeaderMap, body: &[u8]) -> Result<R
         return Err(changed());
     }
     let seat = seat(server, &rt)?;
+    // From here until the seat is ended, deliveries wait and then start it again.
+    let _terminating = super::controller::begin_terminating(server, &rt.runtime_id);
     if !close(server, &rt)? {
         return Err(changed());
     }
