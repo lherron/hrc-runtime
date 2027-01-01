@@ -73,7 +73,7 @@ design; its read-only drive counts as driven.
 | --- | --- | --- |
 | Doc drift | The build is right; the file is stale | Fix the feature file (Gotchas with date and evidence) |
 | Harness gap | `hv` or this skill can't reach or observe it | Fix `hv` or SKILL.md |
-| Product gap | The build is wrong | File a task under `hrc-runtime/inbox` with the failing drive; never paper over it in the map |
+| Product gap | The build is wrong | File a task with `--kind bug` under `hrc-runtime/inbox` with the failing drive, so the bug-fix nights find it; never paper over it in the map |
 
 ## 6. Ship
 
