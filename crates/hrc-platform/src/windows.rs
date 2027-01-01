@@ -40,6 +40,26 @@ pub fn boot_ms() -> Option<f64> {
     Some(now.as_secs_f64() * 1000.0 - unsafe { GetTickCount64() } as f64)
 }
 
+pub(crate) fn load_reading() -> Option<(&'static str, f64)> {
+    use windows_sys::Win32::System::Performance::*;
+    let counter_path = windows_sys::w!("\\System\\Processor Queue Length");
+    let mut query = null_mut();
+    if unsafe { PdhOpenQueryW(null_mut(), 0, &mut query) } != 0 {
+        return None;
+    }
+    let mut counter = null_mut();
+    let mut reading = PDH_FMT_COUNTERVALUE::default();
+    let read = unsafe {
+        PdhAddEnglishCounterW(query, counter_path, 0, &mut counter) == 0
+            && PdhCollectQueryData(query) == 0
+            && PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, null_mut(), &mut reading) == 0
+    };
+    unsafe { PdhCloseQuery(query) };
+    // Every PDH format writes the same 8-byte union, so this is always a valid f64.
+    let length = unsafe { reading.Anonymous.doubleValue };
+    read.then_some(("processorQueueLength", length))
+}
+
 // Only for fresh handles returned by Win32 functions that transfer ownership.
 fn owned(raw: HANDLE) -> io::Result<OwnedHandle> {
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {

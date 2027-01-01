@@ -333,6 +333,7 @@ pub static ROUTES: &[Route] = &[
     // A node or the fleet.
     row("GET", "/v1/health", NotSeat),
     row("GET", "/v1/status", NotSeat),
+    row("GET", crate::server::node_load::ROUTE, NotSeat),
     row("POST", "/v1/server/lifecycle", NotSeat),
     row("GET", "/v1/server/subscribers", NotSeat),
     row("POST", "/v1/server/subscribers", NotSeat),

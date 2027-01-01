@@ -459,6 +459,11 @@
     {
       "listener": "main",
       "method": "GET",
+      "route": "/v1/node/load"
+    },
+    {
+      "listener": "main",
+      "method": "GET",
       "route": "/v1/runtimes/live-refs"
     },
     {
@@ -720,6 +725,11 @@
       "listener": "peer",
       "method": "GET",
       "route": "/v1/seat-handoffs"
+    },
+    {
+      "listener": "peer",
+      "method": "GET",
+      "route": "/v1/node/load"
     },
     {
       "listener": "peer",

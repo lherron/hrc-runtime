@@ -184,6 +184,11 @@ pub fn boot_ms() -> Option<f64> {
     Some(now.as_secs_f64() * 1000.0 - uptime * 1000.0)
 }
 
+pub(crate) fn load_reading() -> Option<(&'static str, f64)> {
+    let mut average = 0.0;
+    (unsafe { libc::getloadavg(&mut average, 1) } == 1).then_some(("loadAverage1m", average))
+}
+
 /// Double-fork and setsid (§4.1). The original process waits on a pipe until
 /// the grandchild has bound the socket, so a caller that sees exit 0 can dial.
 pub fn daemonize(log_path: &Path) -> Result<File> {

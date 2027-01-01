@@ -23,6 +23,8 @@ mod hosting;
 mod index;
 #[path = "server/projection/member_continuities.rs"]
 mod member_continuities;
+#[path = "server/projection/node_load.rs"]
+mod node_load;
 mod process;
 #[path = "server/front/proxy.rs"]
 mod proxy;
@@ -579,6 +581,8 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         index::handle(server, uri.path(), &query, local_only).await
     } else if method == Method::POST && uri.path() == member_continuities::ROUTE {
         member_continuities::handle(server, &body).await
+    } else if method == Method::GET && uri.path() == node_load::ROUTE {
+        node_load::handle(server, query.get("node").map(String::as_str)).await
     } else if method == Method::POST && uri.path() == annotation_presence::ROUTE {
         annotation_presence::handle(server, &body).await
     } else if method == Method::GET && uri.path() == "/v1/runtime-diagnostics" {

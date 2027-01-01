@@ -55,3 +55,21 @@ pub fn private_directory() -> std::fs::DirBuilder {
     std::os::unix::fs::DirBuilderExt::mode(&mut options, 0o700);
     options
 }
+
+/// How busy this machine is now. Windows has no load average, so it reports
+/// the threads waiting for a processor.
+pub struct Load {
+    pub measure: &'static str,
+    pub value: f64,
+    pub cores: usize,
+}
+
+pub fn load() -> Option<Load> {
+    let (measure, value) = load_reading()?;
+    let cores = std::thread::available_parallelism().ok()?.get();
+    Some(Load {
+        measure,
+        value,
+        cores,
+    })
+}
