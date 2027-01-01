@@ -732,22 +732,8 @@ pub async fn reconcile(server: &Shared) -> Result<()> {
     if let Err(e) = hrcpty_log_sweep(server) {
         startup_issue("hrcpty log sweep failed", json!({}), &e);
     }
-    if let Err(e) = (|| -> Result<()> {
-        let ids = super::submission_loss::unavailable_runtimes(server)?;
-        server.write(|db| {
-            let tx = db.sqlite.unchecked_transaction()?;
-            super::submission_loss::settle_runtimes(
-                &tx,
-                &ids,
-                &hrc_store::timestamp(),
-                "startup_terminal_sweep",
-            )?;
-            tx.commit()?;
-            Ok(())
-        })
-    })() {
-        startup_issue("terminal runtime submission repair failed", json!({}), &e);
-    }
+    // Submissions left open by dead runtimes wait for the first active-run pass,
+    // right after boot: that history scan took up to 5 s of it (T-18454).
     if let Err(e) = terminal_active_runs(server) {
         startup_issue("terminal runtime run repair failed", json!({}), &e);
     }

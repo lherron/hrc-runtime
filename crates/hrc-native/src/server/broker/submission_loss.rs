@@ -197,8 +197,8 @@ fn unavailable_sql() -> String {
 
 /// The scan half of the unavailable-runtime repair, on its own WAL reader. It
 /// reads the admission history of every dead broker runtime, cold from disk
-/// (2-3 s per sweep and about 6 s at boot on max3), so neither the sweep nor
-/// the boot runs it under the store lock. The lock covers only the settles.
+/// (2-5 s on max3), so the sweep runs it outside the store lock and boot does
+/// not wait for it. The lock covers only the settles.
 pub(super) fn unavailable_runtimes(server: &Shared) -> Result<Vec<String>> {
     let mut reader = hrc_store::Store::open_readonly(&server.state.join("state.sqlite"))?;
     if !server.front {
