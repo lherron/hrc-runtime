@@ -448,7 +448,7 @@ pub fn request(
         _ => {}
     }
     let mut material = json!({});
-    for key in ["initialPrompt", "omitPriming"] {
+    for key in ["initialPrompt", "omitPriming", "sessionNote"] {
         if let Some(value) = intent.get(key) {
             material[key] = value.clone();
         }

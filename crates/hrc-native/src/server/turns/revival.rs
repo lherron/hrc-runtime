@@ -13,6 +13,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+#[path = "replace.rs"]
+pub mod replace;
+
 pub const ROUTE: &str = "/v1/sessions/revival";
 
 fn sql<T>(result: rusqlite::Result<T>) -> Result<T, ApiError> {
@@ -158,7 +161,7 @@ pub(super) fn effective_seed(db: &Connection, session: &Value) -> Result<Value, 
     {
         return Ok(Value::Null);
     }
-    Ok(json!({"provider":c["provider"],"kind":c["kind"],"key":c["key"]}))
+    Ok(accepted_seed(c))
 }
 
 /// The interactive harness that continues what `driver` ran.
@@ -174,6 +177,11 @@ pub(in crate::server) fn interactive_harness(driver: &str) -> Option<&'static st
         "muse-hrcpty" | "muse-cli-hrcpty" => Some("muse-hrcpty"),
         _ => None,
     }
+}
+
+/// What a birth on `continuation` has to start with.
+fn accepted_seed(c: &Value) -> Value {
+    json!({"provider":c["provider"],"kind":c["kind"],"key":c["key"]})
 }
 
 struct Eligibility {
@@ -432,7 +440,14 @@ pub(super) fn successor_changed() -> ApiError {
     )
 }
 
-pub fn get(server: &Shared, query: &HashMap<String, String>) -> Result<Response, ApiError> {
+pub async fn get(
+    server: &Shared,
+    query: &HashMap<String, String>,
+    peer: bool,
+) -> Result<Response, ApiError> {
+    if query.get("mode").is_some_and(|mode| mode == replace::MODE) {
+        return replace::get(server, query, peer).await;
+    }
     let fence = Fence {
         host: required(
             query.get("hostSessionId").map(String::as_str),
@@ -622,6 +637,9 @@ pub enum Caller<'a> {
 /// `POST /v1/sessions/revival`. A recap for a seat homed on another node is
 /// authorized here and runs there.
 pub async fn door(server: &Shared, headers: &HeaderMap, body: Value) -> Result<Response, ApiError> {
+    if body["mode"] == replace::MODE {
+        return replace::door(server, headers, body).await;
+    }
     if body["mode"] == "recap"
         && let Some(home) = federation::seat_forward::door_home(server, &body).await?
     {
@@ -632,6 +650,9 @@ pub async fn door(server: &Shared, headers: &HeaderMap, body: Value) -> Result<R
 }
 
 pub async fn post(server: &Shared, caller: Caller<'_>, body: Value) -> Result<Response, ApiError> {
+    if body["mode"] == replace::MODE {
+        return replace::post(server, body).await;
+    }
     // The routing selector is checked against the host, never stored.
     let mut body = body;
     let scope = body
@@ -743,14 +764,14 @@ pub async fn post(server: &Shared, caller: Caller<'_>, body: Value) -> Result<Re
                         && attempt.outcome == "start_retry"
                         && retry_revision == Some(attempt.start_revision)
                     {
-                        launch(server, key, attempt).await?;
+                        launch(server, key, attempt, None).await?;
                     }
                 }
                 None if retry => return Err(fence.missing()),
                 None => {
                     restart::refuse_participant(server, &original, "session revival")?;
                     let attempt = mint(server, &fence, &body, key)?;
-                    launch(server, key, attempt).await?;
+                    launch(server, key, attempt, None).await?;
                 }
             }
             let db = server.read()?;
@@ -819,6 +840,16 @@ fn settle(
     Ok(())
 }
 
+fn start_failed(server: &Shared, key: &str, code: &str, message: &str) -> Result<(), ApiError> {
+    server.write(|db| {
+        sql(db.sqlite.execute(
+            "UPDATE session_revivals SET outcome='start_retry',code=?,message=? WHERE request_id=? AND outcome='unknown'",
+            params![code, message, key],
+        ))
+    })?;
+    Ok(())
+}
+
 /// Positive broker acceptance is independent of snapshot and launch readback.
 pub(super) fn accepted(
     server: &Shared,
@@ -840,7 +871,15 @@ pub(super) fn accepted(
 }
 
 /// The caller holds the continuity gate from the binding/read through birth.
-async fn launch(server: &Shared, key: &str, attempt: Attempt) -> Result<(), ApiError> {
+async fn launch(
+    server: &Shared,
+    key: &str,
+    attempt: Attempt,
+    note: Option<&str>,
+) -> Result<(), ApiError> {
+    // A replace has stopped a session by now, so nothing here is a refusal.
+    let replace = attempt.request["mode"] == replace::MODE;
+    let refused = if replace { "start_retry" } else { "refused" };
     let session = {
         let db = server.read()?;
         let session = db
@@ -854,7 +893,7 @@ async fn launch(server: &Shared, key: &str, attempt: Attempt) -> Result<(), ApiE
         if effective_seed(&db.sqlite, &session)? != attempt.seed
             || latest_runtimes(&db, &session)?.iter().any(runtime_live)
         {
-            return settle(server, key, "refused", Some(successor_changed()), None);
+            return settle(server, key, refused, Some(successor_changed()), None);
         }
         session
     };
@@ -890,8 +929,12 @@ async fn launch(server: &Shared, key: &str, attempt: Attempt) -> Result<(), ApiE
         early_steer: None,
         attach: None,
     };
-    let mut result =
-        broker::birth_revival(server, birth(attempt.intent.clone()), key, &attempt.seed).await;
+    let revival = broker::Revival {
+        key,
+        seed: &attempt.seed,
+        note,
+    };
+    let mut result = broker::birth_revival(server, birth(attempt.intent.clone()), revival).await;
     // The revival pins the predecessor's harness and lets the model follow the
     // profile, as a resume does. When ASP refuses the profile's model under
     // that harness (a profile that moved to another provider), keep the model
@@ -903,17 +946,21 @@ async fn launch(server: &Shared, key: &str, attempt: Attempt) -> Result<(), ApiE
     {
         let ran = {
             let db = server.read()?;
-            predecessor_model(&db, attempt.request["hostSessionId"].as_str())?
+            let prior = attempt.request["hostSessionId"]
+                .as_str()
+                .or_else(|| attempt.request["resume"]["hostSessionId"].as_str());
+            predecessor_model(&db, prior)?
         };
         if let Some(ran) = ran {
             let mut intent = attempt.intent.clone();
             for (k, v) in ran {
                 intent["summonDirectives"][k] = v;
             }
-            result = broker::birth_revival(server, birth(intent), key, &attempt.seed).await;
+            result = broker::birth_revival(server, birth(intent), revival).await;
         }
     }
     match result {
+        Ok(body) if replace => replace::confirm(server, key, &body["runtimeId"]).await,
         Ok(body) => {
             let first_turn = (!prompt.is_empty() && body["submissionId"].is_string()).then(||
                 json!({"delivered":true,"via":"birth","runId":body["runId"],"submissionId":body["submissionId"]}));
@@ -928,7 +975,7 @@ async fn launch(server: &Shared, key: &str, attempt: Attempt) -> Result<(), ApiE
             settle(
                 server,
                 key,
-                "refused",
+                refused,
                 Some(error),
                 (!prompt.is_empty()).then(|| json!({"delivered":false,"reason":"launch_refused"})),
             )
@@ -956,12 +1003,12 @@ async fn launch(server: &Shared, key: &str, attempt: Attempt) -> Result<(), ApiE
             let outcome = if unsent { "start_retry" } else { "unknown" };
             let first_turn = (unsent && !prompt.is_empty())
                 .then(|| json!({"delivered":false,"reason":"launch_failed"}));
-            let error = ApiError::domain(
-                error.status,
-                error.code,
-                "the revival runtime did not confirm startup",
-                None,
-            );
+            let message = if replace {
+                error.message.as_str()
+            } else {
+                "the revival runtime did not confirm startup"
+            };
+            let error = ApiError::domain(error.status, error.code, message, None);
             settle(server, key, outcome, Some(error), first_turn)
         }
     }

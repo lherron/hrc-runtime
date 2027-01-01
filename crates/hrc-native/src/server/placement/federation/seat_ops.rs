@@ -129,6 +129,14 @@ pub static SEAT_DOOR: Op = op(
     SEAT_FORWARD,
     START_SECONDS,
 );
+/// A home that doesn't know this mode would take it for another revival.
+pub static SESSION_REPLACE: Op = op(
+    "session-replace",
+    super::seat_forward::DOOR_PATH,
+    "resuming an earlier session",
+    Needs::Capabilities(&["sessionReplace"]),
+    START_SECONDS,
+);
 /// The caller names the home in `node`.
 pub static INTERRUPT: Op = Op {
     reads: Reads::AsIs,
@@ -201,6 +209,8 @@ const HOOK: &str = "A harness calls it on the node it runs on.";
 const BY_ID: &str =
     "It names no scope to find a home by. The recap module reads it from the home's peer listener.";
 
+const REVIVAL_READ: &str = "`mode=replace` names a scope and is read on its home. The other modes are read by id, on one node.";
+
 const fn row(method: &'static str, path: &'static str, reach: Reach) -> Route {
     Route {
         method,
@@ -219,7 +229,7 @@ pub static ROUTES: &[Route] = &[
     row("POST", hrc_domain::summon::ROUTE, Travels(&[&SEAT_SUMMON])),
     row("POST", "/v1/seats/restart", Travels(&[&SEAT_DOOR])),
     row("POST", "/v1/seats/force-new-session", Travels(&[&SEAT_DOOR])),
-    row("POST", crate::server::revival::ROUTE, Travels(&[&SEAT_DOOR])),
+    row("POST", crate::server::revival::ROUTE, Travels(&[&SEAT_DOOR, &SESSION_REPLACE])),
     row("POST", "/v1/terminate", Travels(&[&TERMINATE])),
     row("POST", "/v1/clear-context", Travels(&[&CLEAR_CONTEXT])),
     row("POST", "/v1/sessions/drop-continuation", Travels(&[&DROP_CONTINUATION])),
@@ -286,7 +296,7 @@ pub static ROUTES: &[Route] = &[
     row("GET", "/v1/targets/by-session-ref", Local("/v1/sessions/get travels and answers for the same seat.")),
     row("GET", "/v1/sessions/attention", Local("The home's kernel derives it from the home's own ledger.")),
     row("GET", BY_HOST, Local(BY_ID)),
-    row("GET", crate::server::revival::ROUTE, Local(BY_ID)),
+    row("GET", crate::server::revival::ROUTE, Local(REVIVAL_READ)),
     row("GET", "/v1/transcript-turns", Local("Peers read one named seat's kept turns from its home's peer listener.")),
     row("POST", "/v1/transcript-turns", Local(TRANSCRIPT)),
     row("POST", "/v1/transcript-search", Local(TRANSCRIPT)),

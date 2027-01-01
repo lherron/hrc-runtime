@@ -101,6 +101,12 @@ impl Generation {
     pub fn running(&self) -> Option<&Runtime> {
         self.runtimes.iter().rev().find(|r| r.live())
     }
+    pub fn live_runtimes(&self) -> impl Iterator<Item = String> {
+        self.runtimes
+            .iter()
+            .filter(|r| r.live())
+            .map(|r| r.id.clone())
+    }
     /// The interactive harness a resume of this generation starts.
     pub fn harness(&self) -> Option<&'static str> {
         let Some(runtime) = self.runtimes.last() else {

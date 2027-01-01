@@ -741,7 +741,7 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
     } else if method == Method::GET && uri.path() == generations::ROUTE {
         generations::get(server, &query)
     } else if method == Method::GET && uri.path() == revival::ROUTE {
-        revival::get(server, &query)
+        revival::get(server, &query, local_only).await
     } else if method == Method::POST && uri.path() == revival::ROUTE {
         match parse_body(&body) {
             Ok(value) => revival::door(server, &headers, value).await,

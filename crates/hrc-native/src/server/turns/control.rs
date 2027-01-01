@@ -23,6 +23,10 @@ use serde_json::{Map, Value, json};
 use std::time::Duration;
 
 const DISPOSE_TIMEOUT: Duration = Duration::from_millis(15_000);
+/// A proven stop: what the broker gets to answer, and then to exit in. The
+/// supervisor KILLs a broker that outlives its TERM by 5 s.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const EXIT_WAIT: Duration = Duration::from_secs(8);
 
 struct Action {
     runtime_id: String,
@@ -895,6 +899,86 @@ pub(super) async fn dispose_logged(
     }
 }
 
+/// Stop and dispose the invocation, then close the connection.
+async fn stop_invocation(
+    client: &super::rpc::JsonRpc,
+    invocation: &str,
+    reason: &str,
+) -> anyhow::Result<()> {
+    client
+        .request(
+            "invocation.stop",
+            json!({"invocationId":invocation,"reason":reason}),
+        )
+        .await?;
+    if let Err(error) = client
+        .request("invocation.dispose", json!({"invocationId":invocation}))
+        .await
+    {
+        // The broker may exit on stop before answering dispose.
+        let text = error.to_string();
+        if !text.contains("RPC connection closed") && !text.contains("RPC peer closed") {
+            return Err(error);
+        }
+    }
+    client.close();
+    Ok(())
+}
+
+/// Tell a runtime's broker and supervisor to end, and wait for the recorded
+/// broker process. Writes nothing and kills nothing: [`dispose`] records an
+/// end that it has not seen. False when the process still runs, or when none
+/// is recorded.
+pub(super) async fn stop_and_watch(
+    server: &Shared,
+    rt: &db::Rt,
+    reason: &str,
+) -> anyhow::Result<bool> {
+    controller::mark_closing(server, &rt.runtime_id, reason);
+    if let Some((invocation, client)) = controller::active(server, &rt.runtime_id) {
+        let told =
+            tokio::time::timeout(STOP_TIMEOUT, stop_invocation(&client, &invocation, reason)).await;
+        if matches!(told, Ok(Ok(()))) {
+            controller::delete_active(server, &rt.runtime_id);
+        } else {
+            controller::log(
+                "warn",
+                "broker.stop_unanswered",
+                json!({"runtimeId":rt.runtime_id,"answer":format!("{told:?}")}),
+            );
+        }
+    }
+    if let Some((socket, _)) = hrcpty::substrate(rt).filter(|(s, _)| s.starts_with(&server.runtime))
+    {
+        hrcpty::ask_shutdown(&socket).await;
+    }
+    let pid = broker_pid(server, rt)?;
+    if let Some(pid) = pid {
+        hrcpty::wait_gone(pid, EXIT_WAIT).await;
+    }
+    Ok(pid.is_some_and(gone))
+}
+
+/// The broker process HRC recorded for the runtime.
+pub(super) fn broker_pid(server: &Shared, rt: &db::Rt) -> anyhow::Result<Option<i64>> {
+    let recorded: Option<i64> = server
+        .read()?
+        .sqlite
+        .query_row(
+            "SELECT broker_pid FROM broker_invocations INDEXED BY idx_broker_invocations_runtime_id
+             WHERE runtime_id=? AND broker_pid IS NOT NULL ORDER BY created_at DESC LIMIT 1",
+            [&rt.runtime_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(recorded.or_else(|| rt.state_object()["broker"]["brokerPid"].as_i64()))
+}
+
+/// Positive proof only: a process that can't be judged is not gone.
+pub(super) fn gone(pid: i64) -> bool {
+    i32::try_from(pid).is_ok_and(|pid| pid > 0 && matches!(hrc_platform::pid_alive(pid), Ok(false)))
+}
+
 /// controller.dispose: stop, dispose, close within the dispose bound.
 pub async fn dispose(
     server: &Shared,
@@ -907,26 +991,7 @@ pub async fn dispose(
     };
     let reason = reason.unwrap_or("dispose");
     controller::mark_closing(server, runtime_id, reason);
-    let sequence = async {
-        client
-            .request(
-                "invocation.stop",
-                json!({"invocationId":invocation,"reason":reason}),
-            )
-            .await?;
-        if let Err(error) = client
-            .request("invocation.dispose", json!({"invocationId":invocation}))
-            .await
-        {
-            // The broker may exit on stop before answering dispose.
-            let text = error.to_string();
-            if !text.contains("RPC connection closed") && !text.contains("RPC peer closed") {
-                return Err(error);
-            }
-        }
-        client.close();
-        anyhow::Ok(())
-    };
+    let sequence = stop_invocation(&client, &invocation, reason);
     let result = tokio::time::timeout(DISPOSE_TIMEOUT, sequence).await;
     controller::delete_active(server, runtime_id);
     match result {

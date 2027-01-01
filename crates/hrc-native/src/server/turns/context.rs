@@ -180,39 +180,110 @@ async fn invalidate(server: &Shared, host: &str, reason: &str) -> Result<(i64, i
                 lease::tmux(socket, &["kill-session", "-t", session]).await?;
             }
         }
-        let now = hrc_store::timestamp();
-        server.write(|db| -> Result<(), ApiError> {
-            let tx = db
-                .sqlite
-                .unchecked_transaction()
-                .map_err(anyhow::Error::from)?;
-            control::finalize(&tx, rt, &now)?;
-            // Publish the end with the state change, so ledger consumers can
-            // retire this runtime even after the host rotates to a successor.
-            let mut ev = control::session_event(&tx, rt, &now)?;
-            ev.transport = Some(rt.transport.clone());
-            events::append(
-                &tx,
-                "runtime.terminated",
-                &ev,
-                &json!({"transport":rt.transport,"reason":reason}),
-            )?;
-            tx.commit().map_err(anyhow::Error::from)?;
-            Ok(())
-        })?;
-        server.ledger_committed();
+        record_end(server, rt, reason)?;
         terminated += 1;
     }
+    let unbound = unbind_surfaces(server, host, reason)?;
+    Ok((unbound, terminated))
+}
+
+/// Write the end of a runtime, with its event in the same transaction.
+fn record_end(server: &Shared, rt: &db::Rt, reason: &str) -> Result<(), ApiError> {
     let now = hrc_store::timestamp();
-    let unbound = server.write(|db| -> Result<i64, ApiError> {
+    server.write(|db| -> Result<(), ApiError> {
+        let tx = db
+            .sqlite
+            .unchecked_transaction()
+            .map_err(anyhow::Error::from)?;
+        control::finalize(&tx, rt, &now)?;
+        // Publish the end with the state change, so ledger consumers can
+        // retire this runtime even after the host rotates to a successor.
+        let mut ev = control::session_event(&tx, rt, &now)?;
+        ev.transport = Some(rt.transport.clone());
+        events::append(
+            &tx,
+            "runtime.terminated",
+            &ev,
+            &json!({"transport":rt.transport,"reason":reason}),
+        )?;
+        tx.commit().map_err(anyhow::Error::from)?;
+        Ok(())
+    })?;
+    server.ledger_committed();
+    Ok(())
+}
+
+pub(super) fn unbind_surfaces(server: &Shared, host: &str, reason: &str) -> Result<i64, ApiError> {
+    let now = hrc_store::timestamp();
+    server.write(|db| -> Result<i64, ApiError> {
         Ok(db.sqlite
             .execute(
                 "UPDATE surface_bindings SET unbound_at=?, reason=? WHERE host_session_id=? AND unbound_at IS NULL",
                 params![now, reason, host],
             )
             .map_err(anyhow::Error::from)? as i64)
-    })?;
-    Ok((unbound, terminated))
+    })
+}
+
+pub(super) fn live(rt: &db::Rt) -> bool {
+    !hrc_store::status::LISTED_TERMINAL.contains(&rt.status.as_str())
+}
+
+/// End a runtime and record it only once its processes are gone. False when
+/// they are not: the runtime then stays live in HRC's records and its
+/// supervisor is left alone.
+pub(super) async fn end_proven(
+    server: &Shared,
+    rt: &db::Rt,
+    reason: &str,
+) -> Result<bool, ApiError> {
+    let _terminating = controller::begin_terminating(server, &rt.runtime_id);
+    if control::stop_and_watch(server, rt, reason).await?
+        && finish_if_gone(server, rt, reason).await?
+    {
+        return Ok(true);
+    }
+    controller::clear_closing(server, &rt.runtime_id);
+    controller::log(
+        "warn",
+        "broker.stop_unconfirmed",
+        json!({"runtimeId":rt.runtime_id,"hostSessionId":rt.host_session_id,"reason":reason}),
+    );
+    Ok(false)
+}
+
+/// The same without telling anything to stop, for a stop sent earlier.
+pub(super) async fn end_if_gone(
+    server: &Shared,
+    rt: &db::Rt,
+    reason: &str,
+) -> Result<bool, ApiError> {
+    let _terminating = controller::begin_terminating(server, &rt.runtime_id);
+    finish_if_gone(server, rt, reason).await
+}
+
+async fn finish_if_gone(server: &Shared, rt: &db::Rt, reason: &str) -> Result<bool, ApiError> {
+    if !control::broker_pid(server, rt)?.is_some_and(control::gone) {
+        return Ok(false);
+    }
+    // The harness may run under the supervisor, so that has to end as well.
+    lease::teardown(
+        server,
+        rt,
+        "broker lease teardown failed after a proven stop",
+    )
+    .await;
+    if let Some(pid) = super::hrcpty::substrate(rt).and_then(|(_, pid)| pid) {
+        // It exits a moment after its broker, once its child has ended.
+        super::hrcpty::wait_gone(pid, control::EXIT_WAIT).await;
+        if !control::gone(pid) {
+            return Ok(false);
+        }
+    }
+    if live(rt) {
+        record_end(server, rt, reason)?;
+    }
+    Ok(true)
 }
 
 /// rotateSessionContext

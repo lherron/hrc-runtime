@@ -155,6 +155,8 @@ pub(super) struct Server {
     pub(super) self_restart: self_restart::State,
     /// Seat-restart door outcomes by idempotency key (T-14486).
     pub(super) seat_restart: seat_restart::Replay,
+    /// Requests to resume an earlier session that are being worked on (T-18565).
+    pub(super) replacing: super::revival::replace::InFlight,
     pub(super) controller: controller::State,
     /// Runtimes whose user-exit lease reap already fired.
     pub(super) reaped: Mutex<HashSet<String>>,
@@ -233,6 +235,7 @@ impl Server {
             handoff: handoff::State::default(),
             self_restart: self_restart::State::default(),
             seat_restart: Default::default(),
+            replacing: Default::default(),
             controller: controller::State::default(),
             owner_writes: writes::OwnerWrites::default(),
             checkpoint,

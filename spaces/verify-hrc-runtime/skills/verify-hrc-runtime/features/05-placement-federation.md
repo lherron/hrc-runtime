@@ -154,8 +154,8 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
 - Since T-17111 a seat starts and restarts on its home from any node. The kernel's `seat.summon` (plain, `fresh`,
   `continuation`) goes whole to the home's `seat-summon` when the seat is bound elsewhere or, unbound, declared
   elsewhere (pin, placement home, or the `:primary` rule: every `:primary` seat lives on max3, `gate.rs PRIMARY_HOME`).
-  The seat-restart module doors (`/v1/seats/restart`, its reconcile, `/v1/seats/force-new-session`, recap
-  `POST /v1/sessions/revival`) authorize the module at the origin and route by an optional `scopeRef` to the home's
+  The seat-restart module doors (`/v1/seats/restart`, its reconcile, `/v1/seats/force-new-session`,
+  `POST /v1/sessions/revival` with `recap` or `replace`) authorize the module at the origin and route by an optional `scopeRef` to the home's
   `seat-door`. Logs: `seat.summon.forwarded|received`, `seat.door.forwarded|received|refused`. Isolated proof:
   `~/praesidium/var/wrkq-artifacts/T-17111/e2e/seat_forward_e2e.py` (two private owners, one named max3).
 - Since T-17513 every seat operation runs on the seat's home from any node, or has a reason not to. The list is

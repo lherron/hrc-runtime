@@ -96,6 +96,15 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
   ASP refuses the profile's model under the predecessor's harness, the birth is retried once with the predecessor's
   model, provider and effort, and a compile rejection settles the revival `refused` with ASP's reason in the message
   (source-only: it needs a profile that changed provider).
+- `mode: "replace"` on `GET|POST /v1/sessions/revival` (T-18565) ends a seat's live session and continues an earlier one
+  on the same seat as a new generation. It admits only `agent:seat-restart` and travels to the seat's home. The request is
+  recorded before anything is told to stop, so `refused` always means that nothing was touched. The old session counts as
+  ended only when its recorded broker and supervisor processes are gone; until then the outcome is `unknown` with
+  `stop_unconfirmed`, and the seat gets no successor. A read settles an attempt that no longer runs from evidence only.
+  In `session_revivals`, `start_retry` is this mode's `start_failed`. The resumed conversation gets one note about what
+  ran in between (`materialization.sessionNote`), which never enters the stored intent.
+  `started` waits until the harness reports the conversation (`continuation.updated`) or has lived for 10 seconds: Claude
+  starts without a conversation it no longer has and exits about 3 seconds later, which is `harness_exited`.
 - Tool policy (0cbf0d35, a9ab06b1; HTTP only, `+tools=` is `UNKNOWN_PROVISION_KEY`): `POST /v1/turns` with
   `runtimeIntent.provision.tools: "none"` on a seat born without it is 409 `provision_tools_mismatch`
   (`deliveryEvidence: not_written`, no new run), and literal input with `tools` is 400 (2026-12-07,

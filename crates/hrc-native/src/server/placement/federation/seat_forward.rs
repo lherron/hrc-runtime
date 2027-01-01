@@ -5,7 +5,7 @@
 //!   there. The home is the bound home, or for an unbound scope the declared
 //!   home (the `:primary` rule, a pin or a placement home).
 //! - The seat-restart module doors (`/v1/seats/restart`, its reconcile,
-//!   `/v1/seats/force-new-session`, the recap revival) authorize the module at
+//!   `/v1/seats/force-new-session`, the recap and replace revivals) authorize the module at
 //!   the origin, exactly as a local call does, and then go to the home's
 //!   `POST /v1/federation/seat-door` as an origin-authorized request naming the
 //!   origin node, the door, the module principal and `onBehalfOf`. The home
@@ -16,12 +16,12 @@
 //! queued or retried; an unreachable home is refused naming it. A received
 //! request never forwards again.
 use super::{
-    gate,
-    seat_ops::{Op, SEAT_DOOR, SEAT_SUMMON},
+    gate, request_headers,
+    seat_ops::{Op, SEAT_DOOR, SEAT_SUMMON, SESSION_REPLACE},
     sender::{self, Answer, Failure, Unknown},
-    session_home,
+    session_home, transport_text,
 };
-use crate::server::{ApiError, Shared, stderr_json};
+use crate::server::{ApiError, Shared, revival::replace::MODE as REPLACE, stderr_json};
 use axum::{
     Json,
     http::StatusCode,
@@ -29,6 +29,10 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use std::{collections::HashMap, time::Duration};
+
+/// Settling a receipt may first end a lease whose broker has exited.
+const READ_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub const SUMMON_PATH: &str = "/v1/federation/seat-summon";
 pub const DOOR_PATH: &str = "/v1/federation/seat-door";
@@ -410,15 +414,9 @@ pub(super) fn not_origin(peer: &str, body: &Value) -> ApiError {
     )
 }
 
-/// Origin: the door has already authorized the module here. Send the request
-/// to the seat's home as origin-authorized.
-pub async fn forward_door(
-    server: &Shared,
-    home: &str,
-    door: &'static str,
-    request: Value,
-) -> Result<Response, ApiError> {
-    let scope = request["scopeRef"].as_str().unwrap_or_default().to_owned();
+/// The origin-authorized request, and its log line.
+fn door_envelope(server: &Shared, home: &str, door: &'static str, request: Value) -> Value {
+    let scope = request["scopeRef"].clone();
     let envelope = json!({
         "originNode": server.federation.node_id(),
         "door": door,
@@ -433,6 +431,87 @@ pub async fn forward_door(
         json!({"door":door,"scopeRef":scope,"homeNodeId":home,"onBehalfOf":envelope["onBehalfOf"],
                "idempotencyKey":envelope["request"]["idempotencyKey"].clone()}),
     );
+    envelope
+}
+
+/// What is known about a request to resume an earlier session on its home.
+pub enum Forward {
+    Answered(StatusCode, Value),
+    /// It never left for that machine, so nothing was touched.
+    NotSent(String),
+    /// It was sent and no answer came back.
+    Lost(String),
+}
+
+/// Origin: unlike [`not_run`], keep "never sent" and "answer lost" apart.
+pub async fn forward_replace(server: &Shared, home: &str, request: Value) -> Forward {
+    let envelope = door_envelope(server, home, "revival", request);
+    let sent = sender::send(
+        server,
+        &SESSION_REPLACE,
+        home,
+        envelope.to_string(),
+        |_, _| true,
+    );
+    match sent.await {
+        Ok(answer) => {
+            let (status, answer) = answer.into_json();
+            Forward::Answered(status, answer)
+        }
+        Err(Failure::Unknown(unknown)) => Forward::Lost(unknown.cause()),
+        Err(Failure::NoPeer) => Forward::NotSent(format!("{home} is not a configured peer")),
+        Err(Failure::Upgrade { .. }) => Forward::NotSent(format!(
+            "{home} runs an HRC that can't resume an earlier session yet"
+        )),
+        Err(Failure::NotConnected(cause)) => {
+            Forward::NotSent(format!("{home} can't be reached: {cause}"))
+        }
+        Err(Failure::Unhealthy { cause, status }) => Forward::NotSent(format!(
+            "{home} can't be reached: {}",
+            cause.unwrap_or_else(|| format!("health check HTTP {}", status.unwrap_or_default()))
+        )),
+    }
+}
+
+/// Origin: read such a request's receipt on the home.
+pub async fn read_replace(
+    server: &Shared,
+    home: &str,
+    query: &HashMap<String, String>,
+) -> Result<(StatusCode, Value), String> {
+    let peer = server
+        .federation
+        .peer(home)
+        .ok_or_else(|| format!("{home} is not a configured peer"))?;
+    let mut url = reqwest::Url::parse(&peer.endpoint)
+        .and_then(|url| url.join(crate::server::revival::ROUTE))
+        .map_err(|e| e.to_string())?;
+    url.query_pairs_mut().extend_pairs(query);
+    let response = server
+        .federation
+        .http_client()
+        .get(url)
+        .bearer_auth(&peer.token)
+        .headers(request_headers())
+        .timeout(READ_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| transport_text(&e))?;
+    let status = response.status();
+    let body = response.json().await.map_err(|e| transport_text(&e))?;
+    Ok((status, body))
+}
+
+/// Origin: the door has already authorized the module here. Send the request
+/// to the seat's home as origin-authorized.
+pub async fn forward_door(
+    server: &Shared,
+    home: &str,
+    door: &'static str,
+    request: Value,
+) -> Result<Response, ApiError> {
+    let scope = request["scopeRef"].as_str().unwrap_or_default().to_owned();
+    let envelope = door_envelope(server, home, door, request);
     sender::send(
         server,
         &SEAT_DOOR,
@@ -506,8 +585,10 @@ async fn receive(server: &Shared, peer: &str, body: Value) -> Result<Response, A
         ));
     }
     let scope = scope_ref(&request["scopeRef"])?.to_owned();
-    if door == "revival" && request["mode"] != "recap" {
-        return Err(refuse("only a recap revival is forwarded".into()));
+    if door == "revival" && request["mode"] != "recap" && request["mode"] != REPLACE {
+        return Err(refuse(
+            "only a recap or replace revival is forwarded".into(),
+        ));
     }
     let home = session_home::home(server, &scope).await;
     match (home["state"].as_str(), home["nodeId"].as_str()) {

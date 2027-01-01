@@ -261,6 +261,20 @@ pub(super) fn mint_in(
     event: Value,
 ) -> Result<String, ApiError> {
     let host = format!("hsid-{}", Uuid::new_v4());
+    mint_as(tx, &host, prior, generation, intent, continuation, event)?;
+    Ok(host)
+}
+
+/// Mint the session whose id a record already names.
+pub(super) fn mint_as(
+    tx: &rusqlite::Transaction<'_>,
+    host: &str,
+    prior: &Value,
+    generation: i64,
+    intent: Option<&Value>,
+    continuation: Option<&Value>,
+    event: Value,
+) -> Result<(), ApiError> {
     let now = hrc_store::timestamp();
     let scope = prior["scopeRef"].as_str().unwrap_or("");
     let lane = hrc_store::storage_lane(prior["laneRef"].as_str().unwrap_or("main"));
@@ -297,14 +311,14 @@ pub(super) fn mint_in(
     }
     let ev = events::Ev {
         ts: now.clone(),
-        host_session_id: host.clone(),
+        host_session_id: host.to_owned(),
         scope_ref: scope.to_owned(),
         lane_ref: lane.to_owned(),
         generation,
         ..Default::default()
     };
     events::append(tx, "session.created", &ev, &event)?;
-    Ok(host)
+    Ok(())
 }
 
 /// bindResumeContinuationToSuccessor: a keyless active successor (a

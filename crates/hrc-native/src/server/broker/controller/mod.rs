@@ -198,6 +198,10 @@ pub fn mark_closing(server: &Server, runtime: &str, reason: &str) {
         .unwrap()
         .insert(runtime.to_owned(), reason.to_owned());
 }
+/// A stop that was not proven: a later end of the runtime is recorded as usual.
+pub fn clear_closing(server: &Server, runtime: &str) {
+    server.controller.closing.lock().unwrap().remove(runtime);
+}
 pub fn intentional_close_reason(server: &Server, runtime: &str) -> Option<String> {
     server
         .controller

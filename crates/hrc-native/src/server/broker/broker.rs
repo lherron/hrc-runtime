@@ -196,11 +196,20 @@ async fn make_scratch_dir(dir: &str) -> Result<()> {
     Ok(())
 }
 
+/// The record a revival's birth belongs to, the continuation it must start with
+/// and what the resumed conversation is told.
+#[derive(Clone, Copy)]
+pub struct Revival<'a> {
+    pub key: &'a str,
+    pub seed: &'a Value,
+    pub note: Option<&'a str>,
+}
+
 /// normalizeDispatchIntent / compile: freeze and read back the committed preparation.
 async fn prepare_dispatch(
     server: &Shared,
     birth: &Birth<'_>,
-    revival: Option<(&str, &Value)>,
+    revival: Option<Revival<'_>>,
     successor: Option<&SuccessorStart>,
 ) -> Result<(Value, Value), ApiError> {
     let session = &birth.session;
@@ -280,6 +289,10 @@ async fn prepare_dispatch(
     if run.is_some() {
         intent["initialPrompt"] = prompt.into();
     }
+    // For this start only, so the stored intent never repeats it (T-18565).
+    if let Some(note) = revival.and_then(|r| r.note) {
+        intent["sessionNote"] = note.into();
+    }
     if let Some(selection) = successor.and_then(|start| start.staged_selection.as_ref()) {
         compile::direct_pin(&mut intent, selection);
     }
@@ -313,7 +326,7 @@ async fn prepare_dispatch(
     // the preparation: launch, leases, start graph and watch all follow it.
     compile::require_cwd(string(&spec["process"], "cwd")?, &host, scope)?;
     let mut record = preparation(&prepared, &stored, &server.runtime, idempotency)?;
-    if let Some((key, seed)) = revival {
+    if let Some(Revival { key, seed, .. }) = revival {
         check_revival_plan(&record, seed)?;
         record["revivalRequestId"] = key.into();
     }
@@ -321,7 +334,7 @@ async fn prepare_dispatch(
         if let Some(successor) = successor {
             successor.check_seed(db, session)?;
         }
-        if let Some((_, expected)) = revival {
+        if let Some(Revival { seed: expected, .. }) = revival {
             let current = db
                 .session(&host)?
                 .ok_or_else(|| ApiError::missing_host(&host))?;
@@ -350,7 +363,7 @@ async fn prepare_dispatch(
     let record = server
         .read()?
         .broker_preparation(string(&identity, "operationId")?)?;
-    if let Some((_, seed)) = revival {
+    if let Some(Revival { seed, .. }) = revival {
         check_revival_plan(&record, seed)?;
     }
     Ok((identity, record))
@@ -520,10 +533,9 @@ pub async fn birth_successor(
 pub async fn birth_revival(
     server: &Shared,
     birth: Birth<'_>,
-    key: &str,
-    seed: &Value,
+    revival: Revival<'_>,
 ) -> Result<Value, ApiError> {
-    birth_impl(server, birth, Some((key, seed)), None).await
+    birth_impl(server, birth, Some(revival), None).await
 }
 
 fn commit_start_graph(
@@ -594,7 +606,7 @@ fn commit_start_graph(
 async fn birth_impl(
     server: &Shared,
     birth: Birth<'_>,
-    revival: Option<(&str, &Value)>,
+    revival: Option<Revival<'_>>,
     successor: Option<&SuccessorStart>,
 ) -> Result<Value, ApiError> {
     // assertParticipantAddressNotSubstituted: delivery routes a participant
@@ -673,7 +685,7 @@ async fn birth_impl(
     let mut submission = execution["dispatchRequest"]["startRequest"]["initialInput"]["inputId"]
         .as_str()
         .map(str::to_owned);
-    if let Some((key, _)) = revival {
+    if let Some(Revival { key, .. }) = revival {
         verify_revival_start(
             server,
             key,

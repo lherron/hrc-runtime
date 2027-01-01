@@ -225,6 +225,18 @@ pub async fn capture(socket: &Path) -> Result<Value> {
     Ops::connect(socket).await?.call("capture", json!({})).await
 }
 
+/// Ask the supervisor to end the child, the broker and itself. Answers the pid
+/// it names, or None when nothing answers on the socket.
+pub async fn ask_shutdown(socket: &Path) -> Option<Option<i64>> {
+    let ops = Ops::connect(socket).await.ok()?;
+    // The token-gated socket's own answer names the supervisor.
+    let pid = ops.hello["pid"].as_i64();
+    // A child that already exited answers no_child; shutdown still runs.
+    let _ = ops.call("signal", json!({"signal":"TERM"})).await;
+    let _ = ops.call("shutdown", json!({})).await;
+    Some(pid)
+}
+
 /// §4.6 lease end: TERM the child, then `shutdown` (hrc-pty TERMs the broker,
 /// KILLs a child that outlives 5 s, removes its socket and exits). A
 /// supervisor still alive after that is KILLed, but only once identified as
@@ -232,13 +244,8 @@ pub async fn capture(socket: &Path) -> Result<Value> {
 pub async fn end_lease(socket: &Path, pid: Option<i64>) -> Result<bool> {
     let mut pid = pid;
     let mut ended = false;
-    if let Ok(ops) = Ops::connect(socket).await {
-        // The token-gated socket's own answer names the supervisor.
-        pid = ops.hello["pid"].as_i64().or(pid);
-        // A child that already exited answers no_child; shutdown still runs.
-        let _ = ops.call("signal", json!({"signal":"TERM"})).await;
-        let _ = ops.call("shutdown", json!({})).await;
-        drop(ops);
+    if let Some(named) = ask_shutdown(socket).await {
+        pid = named.or(pid);
         ended = true;
         if let Some(pid) = pid {
             wait_gone(pid, SHUTDOWN_GRACE).await;
@@ -282,7 +289,7 @@ pub fn settle(
     )?;
     Ok(())
 }
-async fn wait_gone(pid: i64, budget: Duration) {
+pub async fn wait_gone(pid: i64, budget: Duration) {
     let deadline = tokio::time::Instant::now() + budget;
     while alive(pid) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
