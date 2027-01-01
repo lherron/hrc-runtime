@@ -143,6 +143,10 @@ pub(super) async fn notify_keeper(
     if !crate::keeper::managed() {
         return Ok(());
     }
+    // The keeper stops HRC as soon as it is told, so the box comes first.
+    if request.action == "restart" {
+        super::actuation::warn_person().await;
+    }
     // The keeper closes stdin before writing its acknowledgement. Let the
     // EOF path observe the admitted grant only after we have that reply.
     let _ack = crate::keeper::ACK.lock().await;

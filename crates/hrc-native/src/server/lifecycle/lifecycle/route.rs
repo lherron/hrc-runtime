@@ -135,7 +135,8 @@ async fn execute(
     let actuation = grant.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(150)).await;
-        if actuation["action"] == "restart" {
+        // A keeper's restart showed it before the keeper was told.
+        if actuation["action"] == "restart" && !crate::keeper::managed() {
             super::actuation::warn_person().await;
         }
         if let Some(server) = weak.upgrade() {
