@@ -684,11 +684,6 @@
     {
       "listener": "peer",
       "method": "POST",
-      "route": "/v1/federation/roster-start"
-    },
-    {
-      "listener": "peer",
-      "method": "POST",
       "route": "/v1/federation/exact-start"
     },
     {

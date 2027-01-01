@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 /// Labels for metrics and the capability test only. The `match` in
 /// `route_request` decides what a peer is served. What a peer may do to a seat
 /// is the `seat_ops` table, and a test there holds the two together.
-pub const ROUTE_KEYS: [&str; 44] = [
+pub const ROUTE_KEYS: [&str; 43] = [
     "GET /v1/federation/health",
     "POST /v1/runtimes/read",
     "GET /v1/sessions/work",
@@ -47,7 +47,6 @@ pub const ROUTE_KEYS: [&str; 44] = [
     "GET /v1/transcript-turns",
     "POST /v1/federation/locate",
     "POST /v1/federation/observed-runtimes",
-    "POST /v1/federation/roster-start",
     "POST /v1/federation/exact-start",
     "POST /v1/federation/establish",
     "POST /v1/federation/server-lifecycle",
@@ -547,33 +546,19 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
         ("POST", super::seat_image::PATH) => Ok(super::seat_image::receive(server, body)
             .await
             .unwrap_or_else(IntoResponse::into_response)),
-        ("POST", "/v1/federation/roster-start" | "/v1/federation/exact-start") => {
+        ("POST", "/v1/federation/exact-start") => {
             let body = record(&body)?;
-            let fields: &[&str] = if path.ends_with("roster-start") {
-                &[
-                    "baseSessionRef",
-                    "runtimeIntent",
-                    "conflictPolicy",
-                    "idempotencyKey",
-                    "restartStyle",
-                    "summonIntent",
-                ]
-            } else {
-                &[
-                    "sessionRef",
-                    "runtimeIntent",
-                    "conflictPolicy",
-                    "idempotencyKey",
-                    "restartStyle",
-                    "summonIntent",
-                    "coldBirth",
-                ]
-            };
+            let fields = [
+                "sessionRef",
+                "runtimeIntent",
+                "conflictPolicy",
+                "idempotencyKey",
+                "restartStyle",
+                "summonIntent",
+                "coldBirth",
+            ];
             if body.keys().any(|k| !fields.contains(&k.as_str())) {
                 return Err(Invalid);
-            }
-            if path.ends_with("roster-start") {
-                return Ok(upgrade());
             }
             Ok(
                 crate::server::start::exact_for_peer(server, Value::Object(body))
@@ -714,7 +699,7 @@ mod tests {
 
     #[test]
     fn allowlist_names_the_session_writes_once() {
-        assert_eq!(ROUTE_KEYS.len(), 44);
+        assert_eq!(ROUTE_KEYS.len(), 43);
         assert_eq!(
             ROUTE_KEYS.iter().collect::<HashSet<_>>().len(),
             ROUTE_KEYS.len()

@@ -101,21 +101,6 @@ pub static EXACT_START: Op = Op {
         10,
     )
 };
-const fn roster_start(name: &'static str, needs: &'static [&'static str]) -> Op {
-    Op {
-        reads: Reads::JsonNo404,
-        ..op(
-            name,
-            "/v1/federation/roster-start",
-            "suffix-roster provisioning",
-            Needs::Capabilities(needs),
-            10,
-        )
-    }
-}
-pub static ROSTER_START: Op = roster_start("roster-start", &["rosterStart"]);
-pub static ROSTER_CONFIRM: Op =
-    roster_start("roster-confirm", &["rosterStart", "rosterConfirmation"]);
 pub static FENCED_STEER: Op = op(
     "fenced-steer",
     super::steer::PATH,
@@ -230,7 +215,7 @@ const RUNTIME_SEAT: &str = "/v1/runtimes/:runtimeId/seat";
 #[rustfmt::skip]
 pub static ROUTES: &[Route] = &[
     // Start, end and change a seat.
-    row("POST", "/v1/runtimes/start", Travels(&[&EXACT_START, &ROSTER_START, &ROSTER_CONFIRM])),
+    row("POST", "/v1/runtimes/start", Travels(&[&EXACT_START])),
     row("POST", hrc_domain::summon::ROUTE, Travels(&[&SEAT_SUMMON])),
     row("POST", "/v1/seats/restart", Travels(&[&SEAT_DOOR])),
     row("POST", "/v1/seats/force-new-session", Travels(&[&SEAT_DOOR])),

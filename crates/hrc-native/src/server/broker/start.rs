@@ -14,7 +14,7 @@ use super::{
     federation::{
         gate,
         policy::ROSTER_SLOT_TOKENS,
-        seat_ops::{EXACT_START, Op, ROSTER_CONFIRM, ROSTER_START},
+        seat_ops::EXACT_START,
         sender::{self, Failure, Unknown},
         summon,
     },
@@ -146,19 +146,10 @@ async fn claim_start(
     claim.start_routed(server, route, None).await
 }
 
-/// One claim-and-start on the scope's home. This node sends only the canonical
-/// request; the home derives placement again and owns the claim.
-async fn start_on_home(
-    server: &Shared,
-    home: &str,
-    policy: &str,
-    request: &Value,
-) -> Result<Response, ApiError> {
-    let (op, kind): (&Op, _) = match policy {
-        "reject" => (&EXACT_START, "exact-scope"),
-        "confirm" => (&ROSTER_CONFIRM, "suffix-roster"),
-        _ => (&ROSTER_START, "suffix-roster"),
-    };
+/// One exact claim-and-start on the scope's home. This node sends only the
+/// canonical request; the home derives placement again and owns the claim.
+async fn start_on_home(server: &Shared, home: &str, request: &Value) -> Result<Response, ApiError> {
+    let op = &EXACT_START;
     let label = op.label;
     let unavailable = |cause: String| {
         sender::unavailable(home, format!("remote {label} is unavailable"), Some(cause))
@@ -167,9 +158,11 @@ async fn start_on_home(
         .await
         .map(sender::Answer::relay)
         .map_err(|failure| match failure {
-            Failure::NoPeer => {
-                sender::unavailable(home, format!("{kind} home is not a configured peer"), None)
-            }
+            Failure::NoPeer => sender::unavailable(
+                home,
+                "exact-scope home is not a configured peer".to_owned(),
+                None,
+            ),
             Failure::Unhealthy { cause, status } => sender::unhealthy(home, op, cause, status),
             Failure::Upgrade { .. } => sender::upgrade_required(home, op),
             Failure::Unknown(Unknown::Malformed(status)) => unavailable(format!(
@@ -574,9 +567,6 @@ impl Claim {
         if let Some(s) = summon_intent {
             forwarded["summonIntent"] = s.into();
         }
-        if let Some(task) = &confirmed_task_id {
-            forwarded["confirmedTaskId"] = task.clone().into();
-        }
         if !suffix && let Some(cold) = body.get("coldBirth") {
             forwarded["coldBirth"] = cold.clone();
         }
@@ -633,12 +623,15 @@ impl Claim {
             if self.local_only {
                 return Err(local_only_refusal(&self.scope.scope_ref, &home, &local));
             }
-            if matches!(route, Route::Home) || successor.is_some() {
+            // A roster start claims only at home: summon carries one there first.
+            if self.policy != "reject" || matches!(route, Route::Home) || successor.is_some() {
                 return Err(ApiError::domain(
                     StatusCode::CONFLICT,
                     "stale_context",
                     if successor.is_some() {
                         "the exact Force scope is owned by another node"
+                    } else if self.policy != "reject" {
+                        "the roster scope is owned by another node"
                     } else {
                         "the exact scope is owned by another node"
                     },
@@ -647,7 +640,7 @@ impl Claim {
                     ),
                 ));
             }
-            return start_on_home(server, &home, self.policy, &self.canonical).await;
+            return start_on_home(server, &home, &self.canonical).await;
         }
         // preflightExactScope / preflightSuffixRosterFamily: every member the
         // claim could land on must be authoritative here before anything mutates.
