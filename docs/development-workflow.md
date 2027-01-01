@@ -151,7 +151,7 @@ deployed tuple. Never "fix" an ACP lag from this repo.
 ## Cross-Repo Publishing
 
 HRC publishes `agent-action-render`, `hrc-core`, `hrc-sdk`, `hrc-frame-render`
-(plus dev/E2E packages) to Verdaccio for ACP. `just publish [dry-run=1]` is
+and `hrc-events` to Verdaccio for ACP. `just publish [dry-run=1]` is
 the canonical writer for the selected local release; `just install` itself
 does not change the registry. Do not hand-edit package manifests or publish
 individual packages.

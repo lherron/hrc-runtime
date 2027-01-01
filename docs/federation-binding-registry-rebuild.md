@@ -22,8 +22,9 @@ investigate it; selecting a winner would conceal split authority.
 ## Rebuild
 
 1. Stop all registry writers and federation establishment on every node.
-2. Take WAL-aware SQLite backups of every node store. Never copy a live
-   `state.sqlite` without its WAL.
+2. Take WAL-aware SQLite backups of every node store, including a node that is
+   switched off: a scope homed on a store you leave out is missing from the
+   rebuilt registry. Never copy a live `state.sqlite` without its WAL.
 3. Build a new registry at a fresh path:
 
    ```bash
@@ -31,7 +32,8 @@ investigate it; selecting a winner would conceal split authority.
      /tmp/binding-registry.rebuilt.sqlite \
      /tmp/svc-state.sqlite \
      /tmp/hrcdev-state.sqlite \
-     /tmp/max3-state.sqlite
+     /tmp/max3-state.sqlite \
+     /tmp/alphawin-state.sqlite
    ```
 
 4. Compare the emitted counts with the source inventory and inspect the staged
@@ -88,19 +90,26 @@ sessions, generation or conversation. The registry keeps the last home in
 
 ## Refresh stale binding caches after retirement
 
-Retirement fences the old home before deleting the shared row. Other nodes can
-temporarily retain a stale cache hint naming that old home. The hint grants no
-authority: the retired home refuses the request and the sender must surface the
-failed delivery or retry after fresh discovery.
+Retirement fences the old home before deleting the shared row. Another node can
+still hold the old home in one of two in-memory caches. Neither grants
+authority: the retired home refuses the request.
+
+- Seat operations and session `home` fields use a cache that expires after
+  5 seconds (`session_home.rs`).
+- Routed reads (sessions, runs, events, runtimes, handoffs) and fenced steers
+  remember a foreign home until the daemon restarts or that node becomes the
+  scope's home (`memo` in `federation/mod.rs`).
 
 After an ordered retirement:
 
 1. Confirm that the retirement `outcome` is `retired` or `idempotent`.
-2. Refresh each participating daemon's binding cache by restarting it through
-   that node's documented supervisor path. Do not edit SQLite cache rows.
+2. If a node still sends reads or fenced steers to the old home, have its daemon
+   restarted ([restart doctrine](operations-runbook.md#restart-doctrine)). That
+   is the only way to clear a remembered home. Neither cache is in SQLite.
 3. Re-run `hrc target locate <scope> --json` from each node. The old home must
    report its durable local retirement fence and no summon authority; the
    registry must report unbound until a fresh establishment occurs elsewhere.
+   This reads the registry directly, so it does not show what a node remembers.
 4. Replay only deliveries that visibly failed because of the stale hint, using
    their owning subsystem's retry surface. Never rewrite their destination or
    suppress a dead letter.

@@ -33,7 +33,7 @@ suites run only by hand, through `just verify-bun`.
 | A Rust crate depends only on the crates its layer allows (leaf, library, binary) | `scripts/check-rust-crate-edges.py` | verify |
 | The agent-scope conformance fixtures under `conformance/agent-scope/` are byte copies of agent-spaces' canonical files | `scripts/agent-scope-fixtures.py check` (passes with a notice when the sibling checkout is absent) | verify |
 | Rust crates are rustfmt- and clippy-clean (`-D warnings`), their tests pass, and the embedded kernel E2Es pass | `just verify` runs `just cargo-check` when a main push touches Rust or shared inputs or the range is ambiguous | post-push verify on mini |
-| `just install` refuses tracked modifications | `scripts/install-dirty-guard.ts` | install |
+| `just install` refuses tracked source modifications (documentation edits pass) | `scripts/install-dirty-guard.ts` | install |
 | Only a canonical, pushed release is published | `scripts/publish-local-verdaccio.ts` containment proof | publish |
 | A deploy target is contained by origin/main, ahead of the checkout, and reported back by the running process | `_deploy-node` (justfile) | deploy |
 | Only authorized seats restart HRC | daemon refusal (T-09861) | runtime |
@@ -50,4 +50,4 @@ suites run only by hand, through `just verify-bun`.
 | Fleet promotion only through `just deploy-*` | nothing refuses a hand promotion |
 | Catalog every maintained page in `docs/README.md` | Fitkit reports uncatalogued pages through `doc-set` |
 | Run package tests with `bun run test`, not bare `bun test` | bare `bun test` skips the hermetic runner, but refusing it would break ad-hoc runs (ruling R4, T-10226); revisit if a test writes the live ledger again |
-| Run `just doctor` after any `bun install` | no recipe resolves dependencies, so nothing calls the sweep automatically |
+| Run `just doctor` after any `bun install` | no recipe calls the sweep, although `just env-up` and `just verify-bun` run `bun install` |

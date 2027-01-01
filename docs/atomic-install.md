@@ -15,7 +15,9 @@ policy is computed or anything is built, `just install` runs
 `git status --porcelain=v1 --untracked-files=no` reports tracked modifications
 to SOURCE, listing every refused path. Untracked files are ignored: the install
 never packs them and scratch files in a checkout are normal. Pass
-`allow-dirty=1` to install uncommitted work deliberately:
+`allow-dirty=1` to install the committed `HEAD` while source edits are present;
+it does not put those edits in the release (`just install-dev` builds the
+working tree):
 
 ```bash
 just install                 # refuses if tracked source files are modified
@@ -61,7 +63,8 @@ Install options are `name=value` tokens (`no-sync=1`, `force-sync=1`,
 `force-link=1`, `allow-dirty=1`) accepted in any order. `just` recipe arguments
 are positional, so the recipe forwards them opaquely and
 `scripts/install-options.ts` parses them by name; an unrecognized token is an
-error rather than a silently mis-assigned option.
+error rather than a silently mis-assigned option. The two sync options change
+only the policy line the recipe prints: an HRC install never pulls dependencies.
 
 ## Installed layout
 
@@ -78,15 +81,18 @@ build outputs, `node_modules`, and `praesidium-release.json`. A prepared release
 is selected only when it holds `bin/rusthrc`, `bin/hrc-pty` and `node_modules`
 (`RELEASE_SHAPE` in `scripts/atomic-install.ts`) plus a valid manifest; no
 TypeScript package directory is required. That manifest
-records the release ID, the exact local HRC package build candidate, the exact
-ASP package build selected by the lock/install, and the installation
-time. Cutover is refused unless both coherent build tuples validate. The
+records the release ID, the HRC build tuple (`hrcBuild`), the name and installed
+version of each ASP contract package (`aspContracts`), and the installation
+time. Cutover is refused unless the HRC tuple validates and `aspContracts` lists
+exactly the packages in `ASP_CONTRACT_PACKAGE_NAMES`. The
 checkout's dependency graph is not removed or rewritten by a main-checkout
 install. The final rename of `hrc-runtime-current` changes both CLI names
 together. There is no Bun CLI in the release: install no longer links a global
 `hrc-cli` package, and removes the one earlier installs created
-(`global/node_modules/hrc-cli -> hrc-runtime-current/packages/hrc-cli`). `hrcchat`,
-`hrcmail`, `hrc-desktop-hook` and `hrc-viewer` remain ACP-owned.
+(`global/node_modules/hrc-cli -> hrc-runtime-current/packages/hrc-cli`). No
+install creates or removes `hrcchat`, `hrcmail`, `hrc-desktop-hook` or
+`hrc-viewer`; their packages are deleted, so any such link left in `~/.bun/bin`
+is dead.
 
 Main-checkout atomic installs are local release selection. They archive the
 committed `HEAD`, mint a seven-field `praesidiumBuild` tuple, and atomically

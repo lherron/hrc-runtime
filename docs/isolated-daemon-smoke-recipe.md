@@ -51,8 +51,9 @@ Keep the runtime IDs created by the probe. Run probe commands with the same expo
 - `hrc attach <rt-id>` prints the attach descriptor JSON instead of attaching. Its
   `transport` says which host the seat uses.
 
-`claude-hrcpty` and `codex-hrcpty` seats run under an `hrc-pty serve` supervisor
-and have no tmux server:
+Seats with `terminalHost: hrcpty` (the `claude-hrcpty`, `codex-hrcpty`,
+`antigravity-hrcpty` and `muse-hrcpty` harnesses) run under an `hrc-pty serve`
+supervisor and have no tmux server:
 
 - The socket is `run/bipc/<hash>/hrcpty.sock`; the log is `run/logs/hrcpty/<rt-id>.log`.
 - There is no detach key: the client passes every byte to the seat. Detach by
