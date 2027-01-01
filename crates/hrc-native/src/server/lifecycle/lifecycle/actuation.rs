@@ -1,13 +1,14 @@
 //! Foreground lifecycle executor: only this execution owner's job or successor.
-use crate::server::{Server, Shared};
-use serde_json::Value;
+use crate::server::{Server, Shared, stderr_json};
+use serde_json::{Value, json};
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
 use std::{
     env,
     fs::OpenOptions,
     process::{Command, Stdio},
+    time::Duration,
 };
-#[cfg(unix)]
-use {crate::server::stderr_json, serde_json::json, std::sync::atomic::Ordering};
 
 /// The systemd unit treats this completed shutdown as a successful restart.
 pub const SYSTEMD_RESTART_STATUS: i32 = 75;
@@ -23,6 +24,38 @@ pub fn job_label() -> Option<String> {
         env::var("HRC_LAUNCHD_LABEL").unwrap_or_else(|_| "com.praesidium.hrc-server".into());
     (env::var("XPC_SERVICE_NAME").ok().as_deref() == Some(label.as_str())).then_some(label)
 }
+/// Show the person at this machine "HRC restarts in 5 seconds", while HRC still
+/// serves (Lance, 2027-01-01). Only the supervised daemon does, so scratch
+/// instances stay quiet, and nothing that goes wrong here holds up the restart.
+pub async fn warn_person() {
+    if job_label().is_none() && !crate::keeper::managed() {
+        return;
+    }
+    let Ok(home) = hrc_common::home() else {
+        return;
+    };
+    let bin = std::path::Path::new(&home).join(if cfg!(windows) {
+        "praesidium/bin/praesidium-kernel.exe"
+    } else {
+        ".local/bin/praesidium-kernel"
+    });
+    let mut command = tokio::process::Command::new(bin);
+    command
+        .args(["notice", "--what", "HRC"])
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let shown = tokio::time::timeout(Duration::from_secs(10), command.output()).await;
+    let outcome = match shown {
+        Ok(Ok(out)) if out.status.success() => {
+            serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
+        }
+        Ok(Ok(out)) => json!({"shown":false,"reason":format!("exit {:?}", out.status.code())}),
+        Ok(Err(error)) => json!({"shown":false,"reason":error.to_string()}),
+        Err(_) => json!({"shown":false,"reason":"no answer in 10 s"}),
+    };
+    stderr_json("info", "server", "server.lifecycle.notice", outcome);
+}
+
 pub fn execute(server: &Shared, grant: Value) {
     #[cfg(unix)]
     if grant["action"] == "stop"

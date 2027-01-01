@@ -135,6 +135,9 @@ async fn execute(
     let actuation = grant.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(150)).await;
+        if actuation["action"] == "restart" {
+            super::actuation::warn_person().await;
+        }
         if let Some(server) = weak.upgrade() {
             super::actuation::execute(&server, actuation);
         }
