@@ -733,7 +733,7 @@ pub(in crate::server) async fn submission_here(
 }
 
 /// The successor that carries an archived seat's conversation on, or starts
-/// afresh when it was dropped; the session as it is when it never had one.
+/// afresh when it was dropped or never had one.
 async fn reopened(server: &Shared, session: Value) -> Result<Value, ApiError> {
     let seat = format!(
         "{}/lane:{}",

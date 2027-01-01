@@ -53,9 +53,15 @@ pub async fn ensure(server: &Shared, body: Value) -> Result<Response, ApiError> 
         body["birthCause"].as_str(),
     )
     .await?;
-    let Some(session) = session else {
+    let Some(mut session) = session else {
         return Ok((StatusCode::NOT_FOUND, "Not Found").into_response());
     };
+    // The answer names a conversation only when the next start continues it.
+    if super::revival::effective_seed(&server.read()?.sqlite, &session)?.is_null()
+        && let Some(fields) = session.as_object_mut()
+    {
+        fields.shift_remove("continuation");
+    }
     Ok(Json(runtime_views::target_session_view(server, &session, false).await?).into_response())
 }
 
@@ -74,11 +80,7 @@ pub async fn ensure_target_session(
         .await?;
     let existing = runtime_views::find_target_session(server, raw)?;
     let session = if let Some(mut session) = existing {
-        if session["status"] == "archived"
-            && session["continuation"]["key"]
-                .as_str()
-                .is_some_and(|s| !s.is_empty())
-        {
+        if session["status"] == "archived" {
             let summon = SummonRequest {
                 scope_ref: scope,
                 lane_ref: Some(lane),
@@ -98,10 +100,14 @@ pub async fn ensure_target_session(
                     return Ok(raced);
                 }
                 server.write(|db| {
-                    // A dropped conversation stays dropped: only an explicit
-                    // resume brings it back.
+                    // No start is allowed on an archived session, so one with
+                    // no conversation gets a successor too. A dropped one stays
+                    // dropped: only an explicit resume brings it back.
                     let host_session = session["hostSessionId"].as_str().unwrap_or("");
-                    let kept = !super::revival::reuse_disabled(&db.sqlite, host_session)?;
+                    let kept = session["continuation"]["key"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty())
+                        && !super::revival::reuse_disabled(&db.sqlite, host_session)?;
                     let host = super::resume::mint(
                         &db.sqlite,
                         &session,
@@ -112,7 +118,7 @@ pub async fn ensure_target_session(
                             "created": true,
                             "summon": true,
                             "priorHostSessionId": session["hostSessionId"],
-                            "reason": if kept { "successor-from-continuation" } else { "successor-after-dropped-continuation" },
+                            "reason": if kept { "successor-from-continuation" } else { "successor-without-continuation" },
                         }),
                     )?;
                     let mut successor = db
