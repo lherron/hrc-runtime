@@ -298,6 +298,22 @@ turn has that id, and `invocation_present` means HRC still has the events and it
 own index is the authority. Neither is written. Don't load during the nightly
 prune (04:00 to 04:25 node-local).
 
+## A seat's replies stop arriving
+
+Prompts are recorded but no replies or tool events follow, and the seat itself
+keeps working: HRC isn't receiving that broker's events. Compare the last `seq`
+in the seat's `bipc/<id>/events.ndjson` with `last_projected_seq` in
+`broker_invocations`.
+
+HRC checks this every 5 seconds and attaches again when the broker has an event
+it was not sent. It logs `broker.stream.lost`, then `broker.stream.reclaimed`.
+An HRC restart does the same for every seat. Recovered events carry the time of
+recovery. A participant that runs its own broker, such as a desktop app session,
+is logged once and not repaired.
+
+Never connect to a seat's `b.sock` to look around: brokers from before
+agent-spaces 3c1d1253 send their events to the newest connection.
+
 ## Viewer and mail delivery ownership
 
 `hrc-viewer` ships and is supervised from **agent-control-plane**, not HRC.
