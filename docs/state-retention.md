@@ -59,7 +59,10 @@ The prune has SQL-level safety invariants independent of cutoff arithmetic:
 
 - Resume barriers are permanent: `session.continuation_dropped`,
   `context.cleared`, `runtime.terminated`, and
-  `broker.continuation.cleared`.
+  `broker.continuation.cleared`. They bar automatic reuse only (a start, an
+  ensure, or text sent to the seat). An explicit resume
+  (`POST /v1/sessions/resume-continuation`) still brings back the latest
+  recorded conversation, dropped or cleared.
 - Rows belonging to nonterminal runs or invocations are never eligible.
 - A row for a runtime's current active run is never eligible.
 - Runtime buffers remain while their runtime is live, even if the individual

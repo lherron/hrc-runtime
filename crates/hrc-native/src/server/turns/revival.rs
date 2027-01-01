@@ -140,7 +140,7 @@ fn current_identity(db: &hrc_store::Store, session: &Value, node: &str) -> Resul
     ))
 }
 
-fn reuse_disabled(db: &Connection, host: &str) -> Result<bool, ApiError> {
+pub(in crate::server) fn reuse_disabled(db: &Connection, host: &str) -> Result<bool, ApiError> {
     sql(db.query_row(
         "SELECT continuation_reuse_disabled FROM sessions WHERE host_session_id=?",
         [host],

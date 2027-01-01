@@ -98,17 +98,21 @@ pub async fn ensure_target_session(
                     return Ok(raced);
                 }
                 server.write(|db| {
+                    // A dropped conversation stays dropped: only an explicit
+                    // resume brings it back.
+                    let host_session = session["hostSessionId"].as_str().unwrap_or("");
+                    let kept = !super::revival::reuse_disabled(&db.sqlite, host_session)?;
                     let host = super::resume::mint(
                         &db.sqlite,
                         &session,
                         session["generation"].as_i64().unwrap_or(0) + 1,
                         if persist { Some(intent) } else { None },
-                        Some(&session["continuation"]),
+                        kept.then_some(&session["continuation"]),
                         json!({
                             "created": true,
                             "summon": true,
                             "priorHostSessionId": session["hostSessionId"],
-                            "reason": "successor-from-continuation",
+                            "reason": if kept { "successor-from-continuation" } else { "successor-after-dropped-continuation" },
                         }),
                     )?;
                     let mut successor = db
