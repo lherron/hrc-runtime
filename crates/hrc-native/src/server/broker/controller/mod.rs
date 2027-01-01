@@ -824,7 +824,7 @@ pub fn consume(
         }
         // A superseded client's close never speaks for the runtime.
         let current = server.brokers.lock().unwrap().get(&runtime_id).cloned();
-        if current.is_some_and(|c| !c.same(&client)) {
+        if client.superseded() || current.is_some_and(|c| !c.same(&client)) {
             return;
         }
         let error = "broker transport closed".to_owned();

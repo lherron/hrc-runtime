@@ -5,6 +5,7 @@ use super::{active, log, shutting};
 use crate::server::{
     Shared,
     projection::{db, events, turns},
+    rpc::JsonRpc,
 };
 use anyhow::Result;
 use rusqlite::Connection;
@@ -313,12 +314,7 @@ pub fn probe_in_background(server: &Shared, runtime_id: &str, cause: &str) {
 }
 
 /// startSeatMonitor: a binding-established probe, then one every 5 s while bound.
-pub fn monitor(
-    server: &Shared,
-    runtime_id: &str,
-    client: crate::server::rpc::JsonRpc,
-    initial_probe: bool,
-) {
+pub fn monitor(server: &Shared, runtime_id: &str, client: JsonRpc, initial_probe: bool) {
     if initial_probe {
         probe_in_background(server, runtime_id, "binding-established");
     }
@@ -327,6 +323,8 @@ pub fn monitor(
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(MONITOR_INTERVAL);
         tick.tick().await;
+        let mut unsent = None;
+        let mut repairable = true;
         loop {
             tick.tick().await;
             let bound = server
@@ -339,6 +337,74 @@ pub fn monitor(
                 return;
             }
             probe_in_background(&server, &runtime_id, "periodic-monitor");
+            if !repairable {
+                continue;
+            }
+            // Still missing one tick later: the stream goes to someone else.
+            let missed = unsent.is_some_and(|seq| client.received() < seq);
+            unsent = unsent_event(&server, &runtime_id, &client).await;
+            if missed && let Some(current) = unsent {
+                repairable = reclaim(&server, &runtime_id, &client, current).await;
+            }
         }
     });
+}
+
+/// The broker's newest event seq, when this connection was not sent it. A
+/// broker can hand its stream to another connection and keep answering this
+/// one, so a healthy probe says nothing about events (T-18552).
+async fn unsent_event(server: &Shared, runtime_id: &str, client: &JsonRpc) -> Option<i64> {
+    let (invocation, _) = active(server, runtime_id)?;
+    let status = client
+        .request_within(
+            "invocation.status",
+            json!({"invocationId":invocation}),
+            super::PROBE_TIMEOUT,
+        )
+        .await
+        .ok()?;
+    status["currentSeq"]
+        .as_i64()
+        .filter(|current| *current > client.received())
+}
+
+/// Take the event stream back: attach on a new connection, as a restart does,
+/// and replay what was missed. A bound old client is closed only once replaced.
+/// False when HRC cannot attach to this broker itself, so asking again is useless.
+async fn reclaim(server: &Shared, runtime_id: &str, client: &JsonRpc, current: i64) -> bool {
+    if shutting(server)
+        || super::is_terminating(server, runtime_id)
+        || super::intentional_close_reason(server, runtime_id).is_some()
+    {
+        return true;
+    }
+    log(
+        "error",
+        "broker.stream.lost",
+        json!({"runtimeId":runtime_id,"receivedSeq":client.received(),"currentSeq":current}),
+    );
+    client.supersede(true);
+    let result = crate::server::startup::reattach(server, runtime_id).await;
+    if active(server, runtime_id).is_some_and(|(_, bound)| bound.same(client)) {
+        // Nothing replaced it: it still carries requests, and the next tick retries.
+        client.supersede(false);
+    } else {
+        client.close();
+    }
+    match result {
+        Ok(Some(state)) => {
+            log(
+                "warn",
+                "broker.stream.reclaimed",
+                json!({"runtimeId":runtime_id,"fromSeq":client.received(),"outcome":state}),
+            );
+        }
+        Ok(None) => return false,
+        Err(error) => log(
+            "error",
+            "broker.stream.reclaim_failed",
+            json!({"runtimeId":runtime_id,"error":format!("{error:#}")}),
+        ),
+    }
+    true
 }

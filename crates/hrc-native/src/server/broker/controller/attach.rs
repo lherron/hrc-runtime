@@ -70,6 +70,7 @@ pub async fn attach_and_replay(
         }
         let replay = client.request("invocation.eventsSince", json!({"invocationId":invocation,"afterSeq":last})).await?;
         let mut replayed = last;
+        client.replayed(replay["currentSeq"].as_i64().unwrap_or(last));
         // Publish under the same store lock as eviction: a candidate whose
         // proof was in flight when detach committed cannot regain observation.
         server.write(|db| -> Result<()> {

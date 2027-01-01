@@ -6,7 +6,15 @@
 use anyhow::{Context, Result, anyhow, bail};
 use cardo_local_tokio::LocalStream as UnixStream;
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicI64, Ordering},
+    },
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     sync::{Notify, mpsc, oneshot},
@@ -37,6 +45,8 @@ pub struct JsonRpc {
     calls: mpsc::Sender<Call>,
     timeout: Duration,
     closer: Arc<Notify>,
+    received: Arc<AtomicI64>,
+    superseded: Arc<AtomicBool>,
 }
 
 struct Peer {
@@ -100,8 +110,10 @@ impl JsonRpc {
         let (calls, incoming) = mpsc::channel(64);
         let closer = Arc::new(Notify::new());
         let closed = closer.clone();
+        let received = Arc::new(AtomicI64::new(0));
+        let seen = received.clone();
         tokio::spawn(async move {
-            if let Err(error) = drive(stream, incoming, peer, closed).await {
+            if let Err(error) = drive(stream, incoming, peer, closed, seen).await {
                 super::stderr_json(
                     "warn",
                     "rpc",
@@ -114,11 +126,32 @@ impl JsonRpc {
             calls,
             timeout,
             closer,
+            received,
+            superseded: Arc::new(AtomicBool::new(false)),
         })
     }
     /// Close the transport for every clone (client.close()); pending calls fail.
     pub fn close(&self) {
         self.closer.notify_one();
+    }
+
+    /// The newest broker event seq this connection has delivered, or that a
+    /// replay over it covered. Frames arrive in order, so once a reply names a
+    /// newer seq, that event was not sent here.
+    pub fn received(&self) -> i64 {
+        self.received.load(Ordering::SeqCst)
+    }
+    pub fn replayed(&self, through: i64) {
+        self.received.fetch_max(through, Ordering::SeqCst);
+    }
+
+    /// HRC is replacing this connection. The broker closes it when the new one
+    /// attaches, before HRC binds the new one; that close is not a broker death.
+    pub fn supersede(&self, by_a_new_connection: bool) {
+        self.superseded.store(by_a_new_connection, Ordering::SeqCst);
+    }
+    pub fn superseded(&self) -> bool {
+        self.superseded.load(Ordering::SeqCst)
     }
 
     pub fn is_closed(&self) -> bool {
@@ -166,6 +199,7 @@ async fn drive(
     mut calls: mpsc::Receiver<Call>,
     peer: Peer,
     closer: Arc<Notify>,
+    received: Arc<AtomicI64>,
 ) -> Result<()> {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
@@ -232,6 +266,7 @@ async fn drive(
                             continue;
                         }
                         surfaced.insert(invocation, seq);
+                        received.fetch_max(seq, Ordering::SeqCst);
                         let _ = events.send(event);
                     }
                     continue;

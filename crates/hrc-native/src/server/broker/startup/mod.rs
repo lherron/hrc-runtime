@@ -619,6 +619,23 @@ async fn attach(server: &Shared, rt: &db::Rt, h: &Hosting, token_path: &Path) ->
     Ok(outcome("broker-attached", None))
 }
 
+/// Attach again to a broker that is alive but no longer sends HRC its events.
+/// None when HRC does not own the connection or the runtime has no lease.
+pub async fn reattach(server: &Shared, runtime_id: &str) -> Result<Option<&'static str>> {
+    let rt = {
+        let db = server.read()?;
+        db::runtime(&db.sqlite, runtime_id)?
+    };
+    let Some(rt) = rt.filter(|rt| !controller::participant_served(rt)) else {
+        return Ok(None);
+    };
+    let Some(h) = hosting(&rt.state_object(), rt.generation) else {
+        return Ok(None);
+    };
+    let token = PathBuf::from(h.endpoint["attachTokenRef"]["path"].as_str().unwrap_or(""));
+    Ok(Some(attach(server, &rt, &h, &token).await?.state))
+}
+
 /// brokerWarmupCategoryForOutcome
 fn category(o: &Outcome) -> &'static str {
     let reason = o.reason.as_deref().unwrap_or("");
