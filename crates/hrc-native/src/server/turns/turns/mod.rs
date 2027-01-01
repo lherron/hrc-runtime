@@ -732,6 +732,22 @@ pub(in crate::server) async fn submission_here(
     Box::pin(run_submission(server, door, req, None)).await
 }
 
+/// The successor that carries an archived seat's conversation on, or the
+/// session as it is when it kept none.
+async fn reopened(server: &Shared, session: Value) -> Result<Value, ApiError> {
+    let seat = format!(
+        "{}/lane:{}",
+        session["scopeRef"].as_str().unwrap_or(""),
+        session["laneRef"].as_str().unwrap_or("main")
+    );
+    let intent = session["lastAppliedIntentJson"].clone();
+    Ok(
+        crate::server::targets::ensure_target_session(server, &seat, &intent, false, None)
+            .await?
+            .unwrap_or(session),
+    )
+}
+
 async fn run_submission(
     server: &Shared,
     door: &str,
@@ -755,6 +771,13 @@ async fn run_submission(
                 error
             }
         })?;
+    // An idle seat is archived with its conversation kept. Text for the seat
+    // reopens it, as ensure does; a fence names the ended session and is refused.
+    let session = if !fenced && session["status"] == "archived" {
+        reopened(server, session).await?
+    } else {
+        session
+    };
     // A fenced steer's key lives under the host session it was sent to.
     let host = req
         .fences
