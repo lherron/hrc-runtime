@@ -24,6 +24,13 @@ its ASPD to agent-spaces `2d5e8118` or later before anyone pulls `var/agents`
 there. An older ASPD ignores `placement-defaults.toml`, and the profiles no
 longer repeat what that file sets.
 
+While it is off it is also not a peer (2027-01-01), so no node reports it as
+failing. A seat whose home is hrcdev is refused, never started elsewhere. To
+bring it back, copy the `peers.hrcdev` entry from
+`var/state/hrc/federation.json.bak-20270101-pre-hrcdev-removal` into
+`federation.json` on max3, svc and alphawin (each node's token differs), then
+restart HRC there. Drop `delta` from hrcdev's own `federation.json`.
+
 **delta was removed from the fleet** (Lance, 2026-12-30). It was an x86_64 Linux
 laptop with a power controller fault that kept dropping its CPU to 400 MHz. Its
 seats are retired for good, and no Linux node is live now.
