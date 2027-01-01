@@ -458,13 +458,30 @@ async fn peer_page(
     peer: &FederationPeer,
     request: &OwnerRequest,
 ) -> Result<OwnerPage, Value> {
+    let reachability = &server.federation.peer_reachability;
+    let client = server.federation.http_client();
+    if let Some(status) = reachability.failure(peer, client) {
+        return Err(status);
+    }
+    let page = tokio::select! {
+        page = fetch_page(client, peer, request, reachability) => page?,
+        status = reachability.confirmed_down(peer, client) => return Err(status),
+    };
+    reachability.mark_reachable(peer);
+    Ok(page)
+}
+
+async fn fetch_page(
+    client: &reqwest::Client,
+    peer: &FederationPeer,
+    request: &OwnerRequest,
+    reachability: &federation::PeerReachability,
+) -> Result<OwnerPage, Value> {
     let unreachable = |detail: String| peer_status("unreachable", detail);
     let url = reqwest::Url::parse(&peer.endpoint)
         .and_then(|url| url.join(ROUTE))
         .map_err(|error| unreachable(error.to_string()))?;
-    let response = server
-        .federation
-        .http_client()
+    let response = client
         .post(url)
         .bearer_auth(&peer.token)
         .headers(federation::request_headers())
@@ -472,7 +489,15 @@ async fn peer_page(
         .timeout(PEER_TIMEOUT)
         .send()
         .await
-        .map_err(|error| unreachable(federation::transport_text(&error)))?;
+        .map_err(|error| {
+            let status = unreachable(federation::transport_text(&error));
+            // A refused connection is a down peer. A timeout here is a slow one:
+            // its health route answered, or `confirmed_down` would have won.
+            if error.is_connect() {
+                reachability.mark_unreachable(peer, status.clone());
+            }
+            status
+        })?;
     match response.status() {
         StatusCode::NOT_FOUND => {
             return Err(peer_status(

@@ -29,6 +29,7 @@ pub mod steer;
 pub mod summon;
 
 pub use locate::{bindings, designations, locate};
+pub(in crate::server) use projection::PeerReachability;
 pub use projection::{peer_health, runtimes};
 pub(super) use routing::{exact_annotation_presence, foreign_read_home, foreign_read_home_from};
 pub use routing::{route_request, scope_of};
@@ -170,7 +171,7 @@ pub struct Node {
     /// home-authority.ts `foreignHomeMemo`: one consult per scope per process.
     memo: Mutex<HashMap<String, Binding>>,
     session_home: Mutex<session_home::Cache>,
-    pub(in crate::server) index_reachability: projection::IndexReachability,
+    pub(in crate::server) peer_reachability: PeerReachability,
     /// The peer and registry listeners: (name, graceful-shutdown signal, task).
     listeners: Mutex<Vec<Listener>>,
     /// The collective-history coordinator. Bun always resolves a federation
@@ -539,7 +540,7 @@ impl Node {
             http,
             memo: Mutex::new(HashMap::new()),
             session_home: Mutex::default(),
-            index_reachability: projection::IndexReachability::default(),
+            peer_reachability: PeerReachability::default(),
             listeners: Mutex::new(Vec::new()),
             history: history::Coordinator::default(),
         })

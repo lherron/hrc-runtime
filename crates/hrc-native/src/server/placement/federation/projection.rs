@@ -19,25 +19,28 @@ use std::{
 };
 
 const PEER_OBSERVE_TIMEOUT: Duration = Duration::from_millis(1_500);
-const INDEX_PEER_RETRY: Duration = Duration::from_secs(30);
+const PEER_RETRY: Duration = Duration::from_secs(30);
+const SLOW_READ: Duration = Duration::from_secs(1);
 
-struct IndexFailure {
+struct PeerFailure {
     status: Value,
     retry_at: Instant,
     checking: bool,
 }
 
-/// The session index remembers transport failures without retaining peer data.
+/// The session index and member reads share which peers are down, without
+/// retaining peer data. A known-down peer is answered at once and rechecked by
+/// one background probe per retry interval.
 #[derive(Default)]
-pub(in crate::server) struct IndexReachability(Arc<Mutex<HashMap<String, IndexFailure>>>);
+pub(in crate::server) struct PeerReachability(Arc<Mutex<HashMap<String, PeerFailure>>>);
 
-impl IndexReachability {
+impl PeerReachability {
     pub(in crate::server) fn mark_unreachable(&self, peer: &FederationPeer, status: Value) {
         self.0.lock().unwrap().insert(
             peer.node_id.clone(),
-            IndexFailure {
+            PeerFailure {
                 status,
-                retry_at: Instant::now() + INDEX_PEER_RETRY,
+                retry_at: Instant::now() + PEER_RETRY,
                 checking: false,
             },
         );
@@ -80,11 +83,31 @@ impl IndexReachability {
                     failure.status["checkedAt"] = health["checkedAt"].clone();
                     failure.status["detail"] = health["detail"].clone();
                 }
-                failure.retry_at = Instant::now() + INDEX_PEER_RETRY;
+                failure.retry_at = Instant::now() + PEER_RETRY;
                 failure.checking = false;
             });
         }
         Some(status)
+    }
+
+    /// Resolves only when the peer is down: its request has gone unanswered for
+    /// `SLOW_READ` and its health route does not answer either. A peer that is
+    /// merely slow keeps its caller's own deadline.
+    pub(in crate::server) async fn confirmed_down(
+        &self,
+        peer: &FederationPeer,
+        client: &reqwest::Client,
+    ) -> Value {
+        tokio::time::sleep(SLOW_READ).await;
+        let (health, _) = probe(client, peer, &[], false).await;
+        if health["state"] != "unreachable" {
+            return std::future::pending().await;
+        }
+        let status = json!({
+            "state":"unreachable","checkedAt":health["checkedAt"],"detail":health["detail"]
+        });
+        self.mark_unreachable(peer, status.clone());
+        status
     }
 }
 

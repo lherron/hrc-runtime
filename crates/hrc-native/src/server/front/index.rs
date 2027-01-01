@@ -234,7 +234,7 @@ async fn fetch_peer(
     path: &str,
     params: &[(String, String)],
 ) -> Result<Value, Value> {
-    let reachability = &server.federation.index_reachability;
+    let reachability = &server.federation.peer_reachability;
     let client = server.federation.http_client();
     if let Some(status) = reachability.failure(peer, client) {
         return Err(status);
@@ -354,7 +354,7 @@ async fn peer_page(
                 && item["hostSessionId"].is_string()
         })
     {
-        server.federation.index_reachability.mark_reachable(peer);
+        server.federation.peer_reachability.mark_reachable(peer);
         return Ok(Page {
             items,
             more: body.get("nextCursor").is_some(),
@@ -448,7 +448,7 @@ async fn peer_facets(
                 .is_some_and(|counts| counts.values().all(Value::is_u64))
         })
     {
-        server.federation.index_reachability.mark_reachable(peer);
+        server.federation.peer_reachability.mark_reachable(peer);
         body["nodeFacetCount"] = body["byNodeId"][&peer.node_id]
             .as_u64()
             .map_or_else(|| body["total"].clone(), Value::from);
