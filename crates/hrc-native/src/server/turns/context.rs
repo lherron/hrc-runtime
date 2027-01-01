@@ -332,12 +332,17 @@ pub(super) async fn rotate_checked(
                 .insert(&tx, &scope, &next, &now)
                 .map_err(anyhow::Error::from)?;
         }
+        // A later key change must not hide whose conversation this one is.
+        let mut created = json!({"created":true,"priorHostSessionId":host});
+        if continuation.is_some() {
+            created["continuationCarried"] = true.into();
+        }
         events::append(&tx, "context.cleared", &base(&host, generation), &cleared)?;
         events::append(
             &tx,
             "session.created",
             &base(&next, generation + 1),
-            &json!({"created":true,"priorHostSessionId":host}),
+            &created,
         )?;
         tx.commit().map_err(anyhow::Error::from)?;
         Ok(())

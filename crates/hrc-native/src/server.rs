@@ -85,6 +85,8 @@ mod events;
 mod evidence;
 #[path = "server/projection/forensics.rs"]
 mod forensics;
+#[path = "server/projection/generations.rs"]
+mod generations;
 #[path = "server/projection/input_presentation.rs"]
 mod input_presentation;
 #[path = "server/projection/kept_turns.rs"]
@@ -736,6 +738,8 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
             Ok(value) => sweeps::handle_sweep_zombies(server, value).await,
             Err(e) => Err(e),
         }
+    } else if method == Method::GET && uri.path() == generations::ROUTE {
+        generations::get(server, &query)
     } else if method == Method::GET && uri.path() == revival::ROUTE {
         revival::get(server, &query)
     } else if method == Method::POST && uri.path() == revival::ROUTE {

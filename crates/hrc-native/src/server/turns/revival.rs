@@ -161,6 +161,21 @@ pub(super) fn effective_seed(db: &Connection, session: &Value) -> Result<Value, 
     Ok(json!({"provider":c["provider"],"kind":c["kind"],"key":c["key"]}))
 }
 
+/// The interactive harness that continues what `driver` ran.
+pub(in crate::server) fn interactive_harness(driver: &str) -> Option<&'static str> {
+    match driver {
+        "codex-app-server" | "codex-hrcpty" | "codex" => Some("codex-hrcpty"),
+        "claude-code-hrcpty" | "claude-code-tmux" | "claude-hrcpty" | "claude-code" => {
+            Some("claude-hrcpty")
+        }
+        "antigravity-hrcpty" | "antigravity-cli-hrcpty" | "antigravity-acp" | "antigravity" => {
+            Some("antigravity-hrcpty")
+        }
+        "muse-hrcpty" | "muse-cli-hrcpty" => Some("muse-hrcpty"),
+        _ => None,
+    }
+}
+
 struct Eligibility {
     wire: Value,
     prior: Option<Value>,
@@ -214,20 +229,10 @@ fn eligibility(
         out.wire["reason"] = "runtime_live".into();
         return Ok(out);
     }
-    out.harness = match runtime["runtimeStateJson"]["invocation"]["driver"]
+    out.harness = runtime["runtimeStateJson"]["invocation"]["driver"]
         .as_str()
         .or_else(|| runtime["runtimeStateJson"]["selection"]["harness"].as_str())
-    {
-        Some("codex-app-server" | "codex-hrcpty" | "codex") => Some("codex-hrcpty"),
-        Some("claude-code-hrcpty" | "claude-code-tmux" | "claude-hrcpty" | "claude-code") => {
-            Some("claude-hrcpty")
-        }
-        Some(
-            "antigravity-hrcpty" | "antigravity-cli-hrcpty" | "antigravity-acp" | "antigravity",
-        ) => Some("antigravity-hrcpty"),
-        Some("muse-hrcpty" | "muse-cli-hrcpty") => Some("muse-hrcpty"),
-        _ => None,
-    };
+        .and_then(interactive_harness);
     if out.harness.is_none()
         || runtime["controllerKind"] != "harness-broker"
         || hrc_store::participant_served(&runtime["runtimeStateJson"])

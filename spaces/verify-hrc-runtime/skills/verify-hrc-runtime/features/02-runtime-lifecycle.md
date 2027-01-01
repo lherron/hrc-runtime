@@ -79,6 +79,14 @@ restart, capture, send) and `server/broker/{broker,start,hrcpty}.rs` (births, hr
   `resume_runtime_live`, rc 1. **An explicit model lasts one start** (57c32cd4, bac2045a): `start '<scope>+model=sonnet'`
   ran `sonnet`, and after an idle terminate a plain `resume` ran the profile's `opus[1m]` and still recalled the
   earlier word; only the harness and provider stay pinned (2026-12-07, `drive-model-revival.txt`).
+- `GET /v1/sessions/generations?scopeRef=S&laneRef=main&limit=20&before=G` (T-18565; no CLI verb) lists a seat's
+  generations, newest first, and travels to the seat's home. `canResume` is true for at most one generation per
+  conversation (provider, kind and key): the newest that took a turn. Otherwise `reason` says why not. `continues` names
+  the session whose conversation a generation was started with; `priorHostSessionId` doesn't, because fresh restarts set it
+  too. `context` is the last reading, kept after the runtime ended. "Took a turn" is a started run or a kept transcript
+  turn, because runs are pruned and kept turns are not. A page is a fixed number of indexed statements (32 ms for the
+  slowest of 10,360 generations from max3's store, debug build, 2027-01-01). A home without an answer is 503
+  `seat_home_unreachable`, and one that is too old is 409 `peer_upgrade_required`.
 - `GET|POST /v1/sessions/revival` (febf81fc; no CLI verb) revives one exact reaped generation. GET
   `?hostSessionId=H&expectedGeneration=G`: a live seat is `state: unavailable, reason: runtime_live`; after an idle
   terminate `state: reaped, canContinue: true, canRecap: true`. POST `{hostSessionId, expectedGeneration, requestId,

@@ -3,7 +3,7 @@
 //! any local continuity read; a foreign scope is forwarded to its home's peer
 //! listener, which answers localOnly so a forwarded read never takes a second hop.
 use super::{Authority, LedgerRow, ledger_row, log, request_headers, resolve_home, transport_text};
-use crate::server::{ApiError, Server};
+use crate::server::{ApiError, Server, generations};
 use axum::{
     body::{Body, Bytes},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri},
@@ -19,8 +19,13 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const NEXT_CURSOR_HEADER: &str = "x-hrc-next-cursor";
-/// Reads that homes from before T-17513 do not serve to peers.
-const NEWER_READS: [&str; 3] = ["/v1/runtimes", "/v1/seat-handoffs", "/v1/seat-handoffs/get"];
+/// Reads that older homes do not serve to peers.
+const NEWER_READS: [&str; 4] = [
+    "/v1/runtimes",
+    "/v1/seat-handoffs",
+    "/v1/seat-handoffs/get",
+    generations::ROUTE,
+];
 
 /// What a scoped read forwards when its scope is homed elsewhere.
 pub struct Scoped {
@@ -70,6 +75,9 @@ pub fn scope_of(
                 stream: path == "/v1/events/bounded-stream",
                 ..scoped(scope, Method::GET)
             })
+        }
+        (Method::GET, generations::ROUTE) if generations::valid(query) => {
+            Some(scoped(query.get("scopeRef")?, Method::GET))
         }
         (Method::GET, "/v1/sessions/get" | "/v1/sessions/metadata" | "/v1/sessions/work") => {
             Some(scoped(query.get("scopeRef")?, Method::GET))
@@ -276,7 +284,7 @@ pub async fn route_request(
     let (home, peer) = match route(server, &scoped.scope).await {
         Ok(None) => return None,
         Ok(Some(target)) => target,
-        Err(error) => return Some(error.into_response()),
+        Err(error) => return Some(named(uri, error).into_response()),
     };
     let scope = scoped.scope.trim().to_owned();
     let result = if scoped.stream {
@@ -284,7 +292,16 @@ pub async fn route_request(
     } else {
         forward_json(server, &scoped, &scope, &home, &peer, uri, headers).await
     };
-    Some(result.unwrap_or_else(IntoResponse::into_response))
+    Some(result.unwrap_or_else(|error| named(uri, error).into_response()))
+}
+
+/// The generations read has one code for every home that gives no answer.
+fn named(uri: &Uri, mut error: ApiError) -> ApiError {
+    if uri.path() == generations::ROUTE && error.status.is_server_error() {
+        error.status = StatusCode::SERVICE_UNAVAILABLE;
+        error.code = "seat_home_unreachable";
+    }
+    error
 }
 
 /// `openPeer`: connect and receive headers within the bound.

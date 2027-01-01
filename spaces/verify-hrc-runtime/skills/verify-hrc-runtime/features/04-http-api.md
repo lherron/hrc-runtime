@@ -7,6 +7,7 @@ in-process. 114 method+path routes at 90fd93c2 (source count, 2026-12-28: the 11
 `/v1/broker-releases` and POST `/v1/seats/summon`). Since 4a0f567b the list is the seat operations table
 (`server/placement/federation/seat_ops.rs#ROUTES`): the daemon serves a route only if it has a row there, and the row says
 whether a request for a seat travels to its home (14), is relayed (18), stays local (47) or is not about one seat (35).
+T-18565 added GET `/v1/sessions/generations` (relayed).
 History: 112 at d6b2297e was the 108 at 2c2a4223 plus GET and POST
 `/v1/transcript-turns`, POST `/v1/recovered-prompts` and POST `/v1/sessions/images`; the 108 were 103 at 66bcf5e0 plus POST
 `/v1/participants/release`, GET and POST `/v1/sessions/revival`, POST `/v1/sessions/member-continuities/read` and

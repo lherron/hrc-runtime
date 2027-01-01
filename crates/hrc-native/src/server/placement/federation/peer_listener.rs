@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 /// Labels for metrics and the capability test only. The `match` in
 /// `route_request` decides what a peer is served. What a peer may do to a seat
 /// is the `seat_ops` table, and a test there holds the two together.
-pub const ROUTE_KEYS: [&str; 43] = [
+pub const ROUTE_KEYS: [&str; 44] = [
     "GET /v1/federation/health",
     "POST /v1/runtimes/read",
     "GET /v1/sessions/work",
@@ -35,6 +35,7 @@ pub const ROUTE_KEYS: [&str; 43] = [
     "POST /v1/sessions/annotations/act",
     "GET /v1/sessions",
     "GET /v1/sessions/get",
+    "GET /v1/sessions/generations",
     "GET /v1/sessions/page",
     "POST /v1/sessions/member-continuities/read",
     "POST /v1/sessions/annotation-presence/read",
@@ -342,7 +343,7 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
         }
         ("GET" | "PUT", "/v1/sessions/work")
         | ("GET" | "PATCH", "/v1/sessions/metadata")
-        | ("GET", "/v1/sessions" | "/v1/sessions/get") => {
+        | ("GET", "/v1/sessions" | "/v1/sessions/get" | crate::server::generations::ROUTE) => {
             Ok(local(server, method, uri, &headers, Body::from(body)).await)
         }
         (m, p) if crate::server::sessions::is_annotation_route(m, p) => {
@@ -699,7 +700,7 @@ mod tests {
 
     #[test]
     fn allowlist_names_the_session_writes_once() {
-        assert_eq!(ROUTE_KEYS.len(), 43);
+        assert_eq!(ROUTE_KEYS.len(), 44);
         assert_eq!(
             ROUTE_KEYS.iter().collect::<HashSet<_>>().len(),
             ROUTE_KEYS.len()

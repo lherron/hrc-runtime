@@ -39,6 +39,11 @@
     {
       "listener": "main",
       "method": "GET",
+      "route": "/v1/sessions/generations"
+    },
+    {
+      "listener": "main",
+      "method": "GET",
       "route": "/v1/sessions/metadata"
     },
     {
@@ -640,6 +645,11 @@
       "listener": "peer",
       "method": "GET",
       "route": "/v1/sessions/get"
+    },
+    {
+      "listener": "peer",
+      "method": "GET",
+      "route": "/v1/sessions/generations"
     },
     {
       "listener": "peer",

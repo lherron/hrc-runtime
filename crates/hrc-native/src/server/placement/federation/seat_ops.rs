@@ -248,6 +248,7 @@ pub static ROUTES: &[Route] = &[
     row("GET", "/v1/streams/open", Relayed),
     row("GET", "/v1/sessions", Relayed),
     row("GET", "/v1/sessions/get", Relayed),
+    row("GET", crate::server::generations::ROUTE, Relayed),
     row("POST", "/v1/sessions/resolve", Relayed),
     row("GET", "/v1/sessions/metadata", Relayed),
     row("PATCH", "/v1/sessions/metadata", Relayed),
