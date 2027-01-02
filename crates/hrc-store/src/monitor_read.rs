@@ -95,8 +95,8 @@ fn decorate(store: &Store, mut record: Value) -> Result<Value> {
     Ok(record)
 }
 
-fn parse_json(raw: Option<String>) -> Value {
-    raw.and_then(|s| serde_json::from_str(&s).ok())
+fn parse_json(raw: Option<&str>) -> Value {
+    raw.and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or(Value::Null)
 }
 
@@ -477,12 +477,19 @@ pub fn event_row(r: &Row<'_>) -> rusqlite::Result<Value> {
             ("replayed", "replayed"),
         ],
     )?;
-    if let Some(origin) = opt(r, "evidence_origin")? {
-        v["evidenceOrigin"] = origin.into();
+    let origin = opt(r, "evidence_origin")?;
+    if let Some(origin) = &origin {
+        v["evidenceOrigin"] = origin.clone().into();
     }
     // Corrupt JSON reads as an absent payload, like parseJson.
-    let payload = parse_json(opt(r, "payload_json")?);
-    if !payload.is_null() || opt(r, "payload_json")?.as_deref() == Some("null") {
+    let payload_raw = opt(r, "payload_json")?;
+    let payload = parse_json(payload_raw.as_deref());
+    let kind = v["eventKind"].as_str().unwrap_or_default();
+    let activity = super::counts_as_activity(kind, origin.as_deref(), &payload);
+    let turn = super::counts_as_turn(kind, origin.as_deref());
+    v["countsAsActivity"] = activity.into();
+    v["countsAsTurn"] = turn.into();
+    if !payload.is_null() || payload_raw.as_deref() == Some("null") {
         v["payload"] = payload;
     }
     Ok(v)

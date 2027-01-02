@@ -165,6 +165,16 @@ export type HrcLifecycleEvent = {
    * live and ordinary rows. Distinct from `replayed` (transport replay state).
    */
   evidenceOrigin?: 'retained' | undefined
+  /**
+   * Whether this event counts as seat activity (T-18579). Always present from
+   * current HRC servers; absent from older releases.
+   */
+  countsAsActivity?: boolean | undefined
+  /**
+   * Whether this event counts as a turn event (T-18579). Always present from
+   * current HRC servers; absent from older releases.
+   */
+  countsAsTurn?: boolean | undefined
   payload: unknown
   inputPresentation?: HrcInputPresentation | undefined
 }

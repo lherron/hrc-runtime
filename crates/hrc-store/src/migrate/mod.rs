@@ -127,6 +127,11 @@ pub const FORWARD: &[Forward] = &[
         rebuild: false,
         apply: forward::m0150_continuities_has_run,
     },
+    Forward {
+        id: "0151_drop_session_index_event_trigger",
+        rebuild: false,
+        apply: forward::m0151_drop_session_index_event_trigger,
+    },
 ];
 
 /// Who moved the store, recorded in the `store.migrated` row of an upgrade.

@@ -550,3 +550,11 @@ pub(super) fn m0150_continuities_has_run(db: &Connection) -> anyhow::Result<()> 
     )?;
     Ok(())
 }
+
+/// Activity classification now lives once in Rust (`counts_as_activity`), and
+/// `append_event` updates `session_index.last_activity_at` in the same
+/// transaction. Existing `last_activity_at` values stay as they are (T-18579).
+pub(super) fn m0151_drop_session_index_event_trigger(db: &Connection) -> anyhow::Result<()> {
+    db.execute_batch("DROP TRIGGER session_index_hrc_event_insert;")?;
+    Ok(())
+}

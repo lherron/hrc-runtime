@@ -506,15 +506,109 @@ pub struct EventWrite<'a> {
     pub payload_json: &'a str,
 }
 
+/// Payload input for [`counts_as_activity`], so `append_event` avoids JSON
+/// parsing for event kinds whose activity depends only on the kind.
+pub enum EventPayload<'a> {
+    Value(&'a Value),
+    Raw(&'a str),
+}
+
+impl<'a> From<&'a Value> for EventPayload<'a> {
+    fn from(value: &'a Value) -> Self {
+        Self::Value(value)
+    }
+}
+
+impl<'a> From<&'a str> for EventPayload<'a> {
+    fn from(raw: &'a str) -> Self {
+        Self::Raw(raw)
+    }
+}
+
+impl<'a> EventPayload<'a> {
+    fn parse(self) -> Option<std::borrow::Cow<'a, Value>> {
+        match self {
+            Self::Value(v) => Some(std::borrow::Cow::Borrowed(v)),
+            Self::Raw(s) => serde_json::from_str(s).ok().map(std::borrow::Cow::Owned),
+        }
+    }
+}
+
+/// Does a lifecycle event count as seat activity?
+///
+/// Recovered history (`evidence_origin.is_some()`) never counts. Otherwise
+/// every event counts except `session.continuation_changed`, attach/detach,
+/// address release, seat-monitor events, annotation deletes, refused
+/// admissions, and repeated milestones.
+pub fn counts_as_activity<'a>(
+    event_kind: &str,
+    evidence_origin: Option<&str>,
+    payload: impl Into<EventPayload<'a>>,
+) -> bool {
+    if evidence_origin.is_some() {
+        return false;
+    }
+    match event_kind {
+        "session.continuation_changed"
+        | "runtime.detached"
+        | "runtime.attached"
+        | "participant.address_released"
+        | "broker.seat.transition"
+        | "broker.seat.stalled" => false,
+        "session.annotation.changed" => {
+            payload
+                .into()
+                .parse()
+                .as_deref()
+                .and_then(|v| v.get("op"))
+                .and_then(Value::as_str)
+                != Some("delete")
+        }
+        "submission.admission" => {
+            payload
+                .into()
+                .parse()
+                .as_deref()
+                .and_then(|v| v.get("outcome"))
+                .and_then(Value::as_str)
+                != Some("refused")
+        }
+        "broker.submission.milestone" => payload
+            .into()
+            .parse()
+            .as_deref()
+            .and_then(|v| v.get("repeated"))
+            .is_none_or(Value::is_null),
+        _ => true,
+    }
+}
+
+/// Does a lifecycle event count as a turn event?
+///
+/// Recovered history never counts. Otherwise every `turn.*` event except
+/// `turn.zombied` counts.
+pub fn counts_as_turn(event_kind: &str, evidence_origin: Option<&str>) -> bool {
+    evidence_origin.is_none() && event_kind.starts_with("turn.") && event_kind != "turn.zombied"
+}
+
 pub fn append_event(db: &Connection, e: &EventWrite<'_>) -> Result<i64> {
-    let seq: i64 = db.query_row(
-        "UPDATE event_stream_cursor SET next_seq=next_seq+1 WHERE id=1 RETURNING next_seq-1",
-        [],
-        |r| r.get(0),
-    )?;
-    db.execute("INSERT INTO hrc_events(stream_seq,ts,host_session_id,scope_ref,lane_ref,generation,runtime_id,run_id,launch_id,app_id,app_session_key,category,event_kind,transport,error_code,replayed,evidence_origin,source_ref,origin_seq,payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        params![seq,e.ts,e.host_session_id,e.scope_ref,e.lane_ref,e.generation,e.runtime_id,e.run_id,e.launch_id,e.app_id,e.app_session_key,e.category,e.event_kind,e.transport,e.error_code,e.replayed,e.evidence_origin,e.source_ref,e.origin_seq,e.payload_json])?;
-    Ok(db.last_insert_rowid())
+    let seq: i64 = db
+        .prepare_cached(
+            "UPDATE event_stream_cursor SET next_seq=next_seq+1 WHERE id=1 RETURNING next_seq-1",
+        )?
+        .query_row([], |r| r.get(0))?;
+    db.prepare_cached("INSERT INTO hrc_events(stream_seq,ts,host_session_id,scope_ref,lane_ref,generation,runtime_id,run_id,launch_id,app_id,app_session_key,category,event_kind,transport,error_code,replayed,evidence_origin,source_ref,origin_seq,payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?
+        .execute(params![seq,e.ts,e.host_session_id,e.scope_ref,e.lane_ref,e.generation,e.runtime_id,e.run_id,e.launch_id,e.app_id,e.app_session_key,e.category,e.event_kind,e.transport,e.error_code,e.replayed,e.evidence_origin,e.source_ref,e.origin_seq,e.payload_json])?;
+    let rowid = db.last_insert_rowid();
+    if let (Some(host), Some(generation)) = (e.host_session_id, e.generation)
+        && counts_as_activity(e.event_kind, e.evidence_origin, e.payload_json)
+    {
+        db.prepare_cached(
+            "UPDATE session_index SET last_activity_at = ?1 WHERE host_session_id = ?2 AND generation = ?3 AND last_activity_at < ?1",
+        )?
+        .execute(params![e.ts, host, generation])?;
+    }
+    Ok(rowid)
 }
 
 pub fn identity_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
@@ -682,6 +776,253 @@ mod scope_compatibility {
         assert_eq!(
             super::derive_identity("agent:a:extra"),
             serde_json::json!({"kind":"unparsed","agentId":"agent:a:extra"})
+        );
+    }
+}
+
+#[cfg(test)]
+mod event_classification_tests {
+    use super::*;
+
+    mod fixture {
+        use crate as hrc_store;
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/test_support.rs"));
+    }
+
+    #[test]
+    fn activity_and_turn_rules_match_contract() {
+        for kind in [
+            "session.continuation_changed",
+            "runtime.detached",
+            "runtime.attached",
+            "participant.address_released",
+            "broker.seat.transition",
+            "broker.seat.stalled",
+        ] {
+            assert!(!counts_as_activity(kind, None, "{}"), "{kind}");
+            assert!(!counts_as_turn(kind, None), "{kind}");
+        }
+        assert!(!counts_as_activity(
+            "session.annotation.changed",
+            None,
+            r#"{"op":"delete"}"#
+        ));
+        assert!(counts_as_activity(
+            "session.annotation.changed",
+            None,
+            r#"{"op":"put"}"#
+        ));
+        assert!(!counts_as_activity(
+            "submission.admission",
+            None,
+            r#"{"outcome":"refused"}"#
+        ));
+        assert!(counts_as_activity(
+            "submission.admission",
+            None,
+            r#"{"outcome":"routed"}"#
+        ));
+        assert!(!counts_as_activity(
+            "broker.submission.milestone",
+            None,
+            r#"{"repeated":true}"#
+        ));
+        assert!(!counts_as_activity(
+            "broker.submission.milestone",
+            None,
+            r#"{"repeated":false}"#
+        ));
+        assert!(counts_as_activity(
+            "broker.submission.milestone",
+            None,
+            r#"{"repeated":null}"#
+        ));
+        assert!(counts_as_activity(
+            "broker.submission.milestone",
+            None,
+            "{}"
+        ));
+
+        assert!(counts_as_activity("turn.completed", None, "{}"));
+        assert!(counts_as_turn("turn.completed", None));
+        assert!(counts_as_activity("turn.zombied", None, "{}"));
+        assert!(!counts_as_turn("turn.zombied", None));
+
+        // Recovered history counts as neither activity nor turn.
+        assert!(!counts_as_activity(
+            "turn.completed",
+            Some("retained"),
+            "{}"
+        ));
+        assert!(!counts_as_turn("turn.completed", Some("retained")));
+        assert!(!counts_as_activity(
+            "session.created",
+            Some("retained"),
+            "{}"
+        ));
+    }
+
+    #[test]
+    fn trigger_is_dropped_and_append_event_updates_last_activity_and_event_row_carries_flags() {
+        let (_scratch, mut db) = fixture::ScratchStore::new().unwrap();
+        let trigger_count: i64 = db
+            .sqlite
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name='session_index_hrc_event_insert'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(trigger_count, 0, "migration 0151 must drop the trigger");
+
+        let (session, created) = db
+            .create_session("agent:neon:project:hrc-runtime:task:T-18579", "main")
+            .unwrap();
+        assert!(created);
+        let host = session["hostSessionId"].as_str().unwrap().to_owned();
+        let read_activity = |store: &Store| -> String {
+            store
+                .sqlite
+                .query_row(
+                    "SELECT last_activity_at FROM session_index WHERE host_session_id=?",
+                    [&host],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+
+        let push =
+            |store: &mut Store, ts: &str, kind: &str, payload: &str, origin: Option<&str>| {
+                let tx = store.sqlite.transaction().unwrap();
+                let seq = append_event(
+                    &tx,
+                    &EventWrite {
+                        ts,
+                        host_session_id: Some(&host),
+                        scope_ref: Some("agent:neon:project:hrc-runtime:task:T-18579"),
+                        lane_ref: Some("main"),
+                        generation: Some(1),
+                        category: "turn",
+                        event_kind: kind,
+                        evidence_origin: origin,
+                        payload_json: payload,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                tx.commit().unwrap();
+                seq
+            };
+
+        let s1 = push(
+            &mut db,
+            "2099-01-01T00:00:01.000Z",
+            "turn.completed",
+            "{}",
+            None,
+        );
+        assert_eq!(read_activity(&db), "2099-01-01T00:00:01.000Z");
+
+        // Non-activity and recovered events must not advance last_activity_at.
+        let s2 = push(
+            &mut db,
+            "2099-01-01T00:00:02.000Z",
+            "runtime.detached",
+            "{}",
+            None,
+        );
+        let s3 = push(
+            &mut db,
+            "2099-01-01T00:00:03.000Z",
+            "session.annotation.changed",
+            r#"{"op":"delete"}"#,
+            None,
+        );
+        let s4 = push(
+            &mut db,
+            "2099-01-01T00:00:04.000Z",
+            "submission.admission",
+            r#"{"outcome":"refused"}"#,
+            None,
+        );
+        let s5 = push(
+            &mut db,
+            "2099-01-01T00:00:05.000Z",
+            "broker.submission.milestone",
+            r#"{"repeated":true}"#,
+            None,
+        );
+        let s6 = push(
+            &mut db,
+            "2099-01-01T00:00:06.000Z",
+            "turn.completed",
+            "{}",
+            Some("retained"),
+        );
+        let s_cont = push(
+            &mut db,
+            "2099-01-01T00:00:06.500Z",
+            "session.continuation_changed",
+            r#"{"hasResumableContinuation":false}"#,
+            None,
+        );
+        assert_eq!(read_activity(&db), "2099-01-01T00:00:01.000Z");
+
+        // Older activity event must not move last_activity_at backward.
+        let _ = push(
+            &mut db,
+            "2098-01-01T00:00:00.000Z",
+            "turn.started",
+            "{}",
+            None,
+        );
+        assert_eq!(read_activity(&db), "2099-01-01T00:00:01.000Z");
+
+        // Newer activity event advances it.
+        let s7 = push(
+            &mut db,
+            "2099-01-01T00:00:07.000Z",
+            "turn.zombied",
+            "{}",
+            None,
+        );
+        assert_eq!(read_activity(&db), "2099-01-01T00:00:07.000Z");
+
+        let rows = db
+            .event_history(
+                &std::collections::HashMap::new(),
+                s1,
+                None,
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+        let by_seq = |seq: i64| rows.iter().find(|r| r["hrcSeq"] == seq).unwrap();
+        assert_eq!(
+            (
+                by_seq(s1)["countsAsActivity"].as_bool(),
+                by_seq(s1)["countsAsTurn"].as_bool()
+            ),
+            (Some(true), Some(true))
+        );
+        for seq in [s2, s3, s4, s5, s6, s_cont] {
+            assert_eq!(
+                (
+                    by_seq(seq)["countsAsActivity"].as_bool(),
+                    by_seq(seq)["countsAsTurn"].as_bool()
+                ),
+                (Some(false), Some(false)),
+                "seq {seq}: {}",
+                by_seq(seq)
+            );
+        }
+        assert_eq!(
+            (
+                by_seq(s7)["countsAsActivity"].as_bool(),
+                by_seq(s7)["countsAsTurn"].as_bool()
+            ),
+            (Some(true), Some(false))
         );
     }
 }

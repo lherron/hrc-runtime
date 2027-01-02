@@ -8,12 +8,12 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-/// An event of the seat's own turns. turn.zombied is not one: the sweep writes
-/// it for a run that went silent long ago, often after newer turns.
+/// An event of the seat's own turns. Delegates to [`crate::counts_as_turn`],
+/// so `turn.zombied` and recovered history (`evidenceOrigin`) are skipped.
 fn is_turn(e: &Value) -> bool {
     e["eventKind"]
         .as_str()
-        .is_some_and(|k| k.starts_with("turn.") && k != "turn.zombied")
+        .is_some_and(|k| crate::counts_as_turn(k, e["evidenceOrigin"].as_str()))
 }
 fn seq(e: &Value) -> Option<i64> {
     e["hrcSeq"].as_i64()
@@ -149,5 +149,71 @@ impl Store {
         };
         let present = self.generation_runtime_live(host_session_id, generation)?;
         Ok(fold_attention(display, present))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EventWrite, append_event};
+
+    mod fixture {
+        use crate as hrc_store;
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/test_support.rs"));
+    }
+
+    #[test]
+    fn recovered_turn_events_do_not_override_live_attention() {
+        let (_scratch, mut db) = fixture::ScratchStore::new().unwrap();
+        let scope = "agent:neon:project:hrc-runtime:task:T-18579";
+        let (session, _) = db.create_session(scope, "main").unwrap();
+        let host = session["hostSessionId"].as_str().unwrap().to_owned();
+        db.sqlite
+            .execute(
+                "INSERT INTO runtimes(runtime_id,host_session_id,scope_ref,lane_ref,generation,transport,status,supports_inflight_input,created_at,updated_at) VALUES('rt-1',?,?, 'main', 1, 'hrcpty', 'ready', 0, '2027-01-02T00:00:00Z', '2027-01-02T00:00:00Z')",
+                params![host, scope],
+            )
+            .unwrap();
+        let tx = db.sqlite.transaction().unwrap();
+        append_event(
+            &tx,
+            &EventWrite {
+                ts: "2027-01-02T00:00:01Z",
+                host_session_id: Some(&host),
+                scope_ref: Some(scope),
+                lane_ref: Some("main"),
+                generation: Some(1),
+                category: "turn",
+                event_kind: "turn.attention",
+                payload_json: r#"{"lit":true,"state":"blocking","kind":"approval","excerpt":"go?"}"#,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // A recovered turn.completed appended after live attention must be ignored.
+        append_event(
+            &tx,
+            &EventWrite {
+                ts: "2027-01-02T00:00:02Z",
+                host_session_id: Some(&host),
+                scope_ref: Some(scope),
+                lane_ref: Some("main"),
+                generation: Some(1),
+                category: "turn",
+                event_kind: "turn.completed",
+                evidence_origin: Some("retained"),
+                payload_json: r#"{"success":true}"#,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let att = db
+            .live_attention(&host, 1)
+            .unwrap()
+            .expect("live attention must survive recovered turn event");
+        assert_eq!(att["state"], "blocking");
+        assert_eq!(att["excerpt"], "go?");
     }
 }
