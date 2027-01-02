@@ -14,6 +14,7 @@ pub fn category(kind: &str) -> Option<&'static str> {
         // Kept so those ledger rows stay a known kind.
         | "session.archived"
         | "session.generation_auto_rotated"
+        | "session.continuation_changed"
         | "session.continuation_dropped"
         | "session.retired"
         | "session.restart_armed"

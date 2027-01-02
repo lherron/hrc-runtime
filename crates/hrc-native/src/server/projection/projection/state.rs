@@ -517,7 +517,13 @@ pub fn project(
                 invocation,
                 &[("broker_continuation_json", db::opt_text(None))],
             )?;
-            db.execute("UPDATE sessions SET continuation_reuse_disabled = ?, updated_at = ? WHERE host_session_id = ?", params![1, now, ctx.host_session_id])?;
+            crate::server::sessions::write_continuation(
+                db,
+                &ctx.host_session_id,
+                crate::server::sessions::ContinuationWrite::DisableReuse,
+                now,
+                true,
+            )?;
             if let Some(inv) = db::invocation(db, invocation)?
                 && ![
                     "starting",
@@ -558,10 +564,12 @@ pub fn project(
 }
 
 fn publish_continuation(db: &Connection, ctx: &Ctx, continuation: &str, now: &str) -> Result<()> {
-    db.execute(
-        "UPDATE sessions SET continuation_json=?, continuation_reuse_disabled=0, updated_at=?
-         WHERE host_session_id=?",
-        params![continuation, now, ctx.host_session_id],
+    crate::server::sessions::write_continuation(
+        db,
+        &ctx.host_session_id,
+        crate::server::sessions::ContinuationWrite::Set(continuation),
+        now,
+        true,
     )?;
     Ok(())
 }

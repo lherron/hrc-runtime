@@ -122,6 +122,11 @@ pub const FORWARD: &[Forward] = &[
         rebuild: false,
         apply: forward::m0149_session_index_ignores_refusals_and_repeats,
     },
+    Forward {
+        id: "0150_continuities_has_run",
+        rebuild: false,
+        apply: forward::m0150_continuities_has_run,
+    },
 ];
 
 /// Who moved the store, recorded in the `store.migrated` row of an upgrade.

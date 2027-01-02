@@ -104,10 +104,9 @@ pub async fn ensure_target_session(
                     // no conversation gets a successor too. A dropped one stays
                     // dropped: only an explicit resume brings it back.
                     let host_session = session["hostSessionId"].as_str().unwrap_or("");
-                    let kept = session["continuation"]["key"]
-                        .as_str()
-                        .is_some_and(|s| !s.is_empty())
-                        && !super::revival::reuse_disabled(&db.sqlite, host_session)?;
+                    let kept =
+                        super::compile::usable_conversation(&session["continuation"]).is_some()
+                            && !super::revival::reuse_disabled(&db.sqlite, host_session)?;
                     let host = super::resume::mint(
                         &db.sqlite,
                         &session,

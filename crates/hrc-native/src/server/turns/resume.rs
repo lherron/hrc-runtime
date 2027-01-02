@@ -359,13 +359,16 @@ fn bind(db: &Connection, successor: &Value, selected: &Value) -> Result<String, 
         ));
     }
     let now = hrc_store::timestamp();
-    if current.is_none() {
-        db.execute("UPDATE sessions SET continuation_json = ?, continuation_reuse_disabled = 0, updated_at = ? WHERE host_session_id = ?", params![selected.to_string(), now, host])
-            .map_err(anyhow::Error::from)?;
+    let tx = db.unchecked_transaction().map_err(anyhow::Error::from)?;
+    let selected_json;
+    let write = if current.is_none() {
+        selected_json = selected.to_string();
+        crate::server::sessions::ContinuationWrite::Set(&selected_json)
     } else {
-        db.execute("UPDATE sessions SET continuation_reuse_disabled = 0, updated_at = ? WHERE host_session_id = ?", params![now, host])
-            .map_err(anyhow::Error::from)?;
-    }
+        crate::server::sessions::ContinuationWrite::EnableReuse
+    };
+    crate::server::sessions::write_continuation(&tx, &host, write, &now, true)?;
+    tx.commit().map_err(anyhow::Error::from)?;
     Ok(host)
 }
 

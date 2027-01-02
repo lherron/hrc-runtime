@@ -91,51 +91,8 @@ pub async fn retire(server: &Shared, body: Value) -> Result<Response, ApiError> 
     server.ledger_committed();
     // Retirement is already durable if continuity fencing fails. Never release
     // registry authority after such a failure; retry repeats this separate step.
-    server.write(|db| -> anyhow::Result<()> {
-        let tx = db
-            .sqlite
-            .unchecked_transaction()
-            .map_err(anyhow::Error::from)?;
-        // Disable continuation reuse before deleting exact continuity selectors.
-        tx.execute("UPDATE sessions SET continuation_reuse_disabled=1,updated_at=? WHERE host_session_id IN (SELECT active_host_session_id FROM continuities WHERE scope_ref=?)",params![hrc_store::timestamp(),scope]).map_err(anyhow::Error::from)?;
-        // The old home no longer holds the scope: archive its sessions and say
-        // so on this node's stream, once, so event-driven readers (the kernel's
-        // seat document) re-read it. A retry finds nothing active and appends
-        // nothing. The event counts as activity in session_index, by design.
-        let active: Vec<(String, String, i64)> = tx
-            .prepare("SELECT host_session_id,lane_ref,generation FROM sessions WHERE scope_ref=? AND status='active' ORDER BY host_session_id")
-            .and_then(|mut s| {
-                s.query_map([&scope], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                    .collect()
-            })
-            .map_err(anyhow::Error::from)?;
-        let now = hrc_store::timestamp();
-        tx.execute(
-            "UPDATE sessions SET status='archived',updated_at=? WHERE scope_ref=? AND status='active'",
-            params![now, scope],
-        )
-        .map_err(anyhow::Error::from)?;
-        for (host, lane, generation) in active {
-            let ev = crate::server::projection::events::Ev {
-                ts: now.clone(),
-                host_session_id: host,
-                scope_ref: scope.clone(),
-                lane_ref: lane,
-                generation,
-                ..Default::default()
-            };
-            crate::server::projection::events::append(
-                &tx,
-                "session.retired",
-                &ev,
-                &json!({"reason":reason,"retiredAt":retired_at,"homeNodeId":node.node_id()}),
-            )?;
-        }
-        tx.execute("DELETE FROM continuities WHERE scope_ref=?", [&scope])
-            .map_err(anyhow::Error::from)?;
-        tx.commit().map_err(anyhow::Error::from)?;
-        Ok(())
-    })?;
+    server
+        .write(|db| fence_retired_continuities(db, &scope, reason, &retired_at, node.node_id()))?;
     server.ledger_committed();
     let deleted = match &node.client {
         Client::Local(db) => {
@@ -223,4 +180,63 @@ fn live_runtime_ids(db: &Connection, scope: &str) -> anyhow::Result<Vec<String>>
     Ok(stmt
         .query_map([scope], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+fn fence_retired_continuities(
+    db: &hrc_store::Store,
+    scope: &str,
+    reason: &str,
+    retired_at: &str,
+    home_node_id: &str,
+) -> anyhow::Result<()> {
+    let tx = db.sqlite.unchecked_transaction()?;
+    // Disable continuation reuse before deleting exact continuity selectors.
+    // Active sessions receive `session.retired` below in this same transaction.
+    let continuity_heads: Vec<String> = tx
+        .prepare("SELECT active_host_session_id FROM continuities WHERE scope_ref=? ORDER BY active_host_session_id")
+        .and_then(|mut s| s.query_map([scope], |r| r.get(0))?.collect())?;
+    let fence_now = hrc_store::timestamp();
+    for host in continuity_heads {
+        crate::server::sessions::write_continuation(
+            &tx,
+            &host,
+            crate::server::sessions::ContinuationWrite::DisableReuse,
+            &fence_now,
+            false,
+        )?;
+    }
+    // The old home no longer holds the scope: archive its sessions and say
+    // so on this node's stream, once, so event-driven readers (the kernel's
+    // seat document) re-read it. A retry finds nothing active and appends
+    // nothing. The event counts as activity in session_index, by design.
+    let active: Vec<(String, String, i64)> = tx
+        .prepare("SELECT host_session_id,lane_ref,generation FROM sessions WHERE scope_ref=? AND status='active' ORDER BY host_session_id")
+        .and_then(|mut s| {
+            s.query_map([scope], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect()
+        })?;
+    let now = hrc_store::timestamp();
+    tx.execute(
+        "UPDATE sessions SET status='archived',updated_at=? WHERE scope_ref=? AND status='active'",
+        params![now, scope],
+    )?;
+    for (host, lane, generation) in active {
+        let ev = crate::server::projection::events::Ev {
+            ts: now.clone(),
+            host_session_id: host,
+            scope_ref: scope.to_owned(),
+            lane_ref: lane,
+            generation,
+            ..Default::default()
+        };
+        crate::server::projection::events::append(
+            &tx,
+            "session.retired",
+            &ev,
+            &json!({"reason":reason,"retiredAt":retired_at,"homeNodeId":home_node_id}),
+        )?;
+    }
+    tx.execute("DELETE FROM continuities WHERE scope_ref=?", [scope])?;
+    tx.commit()?;
+    Ok(())
 }

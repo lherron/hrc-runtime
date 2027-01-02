@@ -66,6 +66,26 @@ pub fn canonical_lane(lane: &str) -> String {
 pub fn storage_lane(lane: &str) -> &str {
     lane.strip_prefix("lane:").unwrap_or(lane)
 }
+
+/// Whether HRC has started `(scope, lane)` at least once, evaluated on an open
+/// connection or transaction (T-18575 §2.1–2.2).
+pub fn seat_has_run_in(db: &Connection, scope: &str, lane: &str) -> Result<bool> {
+    let lane = storage_lane(lane);
+    Ok(db.query_row(
+        "SELECT
+           COALESCE((SELECT has_run != 0 FROM continuities WHERE scope_ref=?1 AND lane_ref=?2), 0)
+           OR EXISTS(SELECT 1 FROM runtimes INDEXED BY idx_runtimes_scope_ref WHERE scope_ref=?1 AND lane_ref=?2)
+           OR EXISTS(SELECT 1 FROM transcript_turns INDEXED BY idx_transcript_turns_seat_time WHERE scope_ref=?1 AND lane_ref=?2)
+           OR EXISTS(SELECT 1 FROM sessions INDEXED BY idx_sessions_scope_lane_generation
+                     WHERE scope_ref=?1 AND lane_ref=?2
+                       AND continuation_json IS NOT NULL
+                       AND json_valid(continuation_json)
+                       AND json_type(continuation_json, '$.key') = 'text'
+                       AND length(json_extract(continuation_json, '$.key')) > 0)",
+        params![scope, lane],
+        |r| r.get::<_, bool>(0),
+    )?)
+}
 /// Bun's key order first; keys it does not name keep their relative order after.
 pub fn ordered(value: Value, order: &[&str]) -> Value {
     let Value::Object(mut fields) = value else {
@@ -251,6 +271,14 @@ impl Store {
             s["identity"] = identity;
         }
         Ok(session)
+    }
+
+    /// Whether HRC has started this seat at least once (T-18575 §2.1–2.2).
+    /// True if any of these exists for the seat: `continuities.has_run`, a
+    /// runtime row, a kept turn, or a saved conversation in any generation.
+    /// Recovered history counts as proof.
+    pub fn seat_has_run(&self, scope: &str, lane: &str) -> Result<bool> {
+        seat_has_run_in(&self.sqlite, scope, lane)
     }
 
     pub fn identity(&self, scope: &str, lane: &str) -> Result<Value> {

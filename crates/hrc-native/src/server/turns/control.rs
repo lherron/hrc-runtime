@@ -615,7 +615,7 @@ async fn terminate_runtime(
                 |r| r.get(0),
             )?;
             if !superseded {
-                disable_continuation_reuse(db, &rt.host_session_id, &now)?;
+                disable_continuation_reuse(db, &rt.host_session_id, &now, true)?;
             }
             Ok(())
         })?;
@@ -712,10 +712,14 @@ pub(super) fn disable_continuation_reuse(
     db: &rusqlite::Transaction<'_>,
     host: &str,
     now: &str,
+    announce: bool,
 ) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE sessions SET continuation_reuse_disabled=1, updated_at=? WHERE host_session_id=?",
-        params![now, host],
+    crate::server::sessions::write_continuation(
+        db,
+        host,
+        crate::server::sessions::ContinuationWrite::DisableReuse,
+        now,
+        announce,
     )?;
     db.execute(
         "UPDATE broker_invocations SET broker_continuation_json=NULL

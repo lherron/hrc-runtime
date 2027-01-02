@@ -476,6 +476,16 @@ impl Store {
         for id in ids {
             settle_absorbed(&tx, id, true, &now)?;
         }
+        // Record that each pruned runtime's seat has run before its runtime
+        // rows disappear, in the same transaction (T-18575 §2.2).
+        tx.execute(
+            "UPDATE continuities SET has_run = 1
+             WHERE (scope_ref, lane_ref) IN (
+               SELECT DISTINCT scope_ref, lane_ref FROM runtimes
+               WHERE runtime_id IN (SELECT CAST(value AS TEXT) FROM json_each(?))
+             ) AND has_run = 0",
+            [&selected],
+        )?;
         let rows = delete_cascade(&tx, &selected, false)?;
         tx.commit()?;
         Ok((count as usize, rows))

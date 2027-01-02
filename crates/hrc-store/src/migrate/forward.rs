@@ -539,3 +539,14 @@ CREATE TRIGGER session_index_hrc_event_insert
     )?;
     Ok(())
 }
+
+/// Durable mark that a seat has run at least once (T-18575 §2.2). The nightly
+/// runtime prune sets this in the transaction that deletes a seat's runtime
+/// rows, so `hasRun` never reverts to false after pruning.
+pub(super) fn m0150_continuities_has_run(db: &Connection) -> anyhow::Result<()> {
+    db.execute_batch(
+        "ALTER TABLE continuities ADD COLUMN has_run INTEGER NOT NULL DEFAULT 0
+           CHECK (has_run IN (0, 1));",
+    )?;
+    Ok(())
+}

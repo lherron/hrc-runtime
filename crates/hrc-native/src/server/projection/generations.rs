@@ -89,13 +89,8 @@ pub struct Generation {
 }
 
 impl Generation {
-    fn conversation(&self) -> Option<(&str, &str, &str)> {
-        let c = &self.continuation;
-        Some((
-            c["provider"].as_str()?,
-            c["kind"].as_str().unwrap_or_default(),
-            c["key"].as_str().filter(|key| !key.is_empty())?,
-        ))
+    fn conversation(&self) -> Option<super::compile::UsableConversation<'_>> {
+        super::compile::usable_conversation(&self.continuation)
     }
     /// What runs in this generation: its newest live runtime.
     pub fn running(&self) -> Option<&Runtime> {
@@ -111,13 +106,7 @@ impl Generation {
     pub fn harness(&self) -> Option<&'static str> {
         let Some(runtime) = self.runtimes.last() else {
             // Its runtimes are pruned; each provider has one interactive harness.
-            return match self.conversation()? {
-                ("anthropic", "session", _) => Some("claude-hrcpty"),
-                ("codex", "thread", _) => Some("codex-hrcpty"),
-                ("google", "conversation", _) => Some("antigravity-hrcpty"),
-                ("meta" | "muse", "session", _) => Some("muse-hrcpty"),
-                _ => None,
-            };
+            return super::compile::provider_harness(self.conversation()?);
         };
         let state = &runtime.state;
         if runtime.controller.as_deref() != Some("harness-broker")

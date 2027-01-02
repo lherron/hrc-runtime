@@ -122,3 +122,243 @@ async fn owner_broker_stats_preserves_selection_and_counts() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn seat_record_has_run_survives_prune_and_revival_avoids_never_started() -> Result<()> {
+    let (_scratch, server) = server("off", false)?;
+    let scope = "agent:test:project:fixture:task:T-18578";
+    let host = server.write(|db| -> Result<String> {
+        let session = db.create_session(scope, "main")?.0;
+        let host = session["hostSessionId"].as_str().unwrap().to_owned();
+        db.sqlite.execute(
+            "UPDATE sessions SET last_applied_intent_json=? WHERE host_session_id=?",
+            [
+                r#"{"placement":{"cwd":"/tmp"},"harness":{"interactive":true}}"#,
+                &host,
+            ],
+        )?;
+        Ok(host)
+    })?;
+
+    // Never started: hasRun=false, hasResumableContinuation=false, revival=never_started.
+    let (_, seat) = get(
+        &server,
+        &format!("/v1/sessions/get?scopeRef={scope}&laneRef=main"),
+    )
+    .await?;
+    assert_eq!(seat["hasRun"], false);
+    assert_eq!(seat["hasResumableContinuation"], false);
+    let (_, rev) = get(
+        &server,
+        &format!("/v1/sessions/revival?hostSessionId={host}&expectedGeneration=1"),
+    )
+    .await?;
+    assert_eq!(rev["reason"], "never_started");
+
+    // Runtime pruned with no conversation: continuities.has_run preserves hasRun=true,
+    // and revival does not revert to never_started.
+    server.write(|db| -> Result<()> {
+        db.sqlite.execute(
+            "INSERT INTO runtimes(runtime_id,host_session_id,scope_ref,lane_ref,generation,transport,status,supports_inflight_input,controller_kind,created_at,updated_at) VALUES('rt-pruned',?,?,'main',1,'hrcpty','terminated',0,'harness-broker','now','now')",
+            [&host, scope],
+        )?;
+        let (removed, _) = db.prune_runtime_batch(&["rt-pruned".into()])?;
+        assert_eq!(removed, 1);
+        Ok(())
+    })?;
+    let (_, seat) = get(
+        &server,
+        &format!("/v1/sessions/get?scopeRef={scope}&laneRef=main"),
+    )
+    .await?;
+    assert_eq!(seat["hasRun"], true);
+    assert_eq!(seat["hasResumableContinuation"], false);
+    let (_, rev) = get(
+        &server,
+        &format!("/v1/sessions/revival?hostSessionId={host}&expectedGeneration=1"),
+    )
+    .await?;
+    assert_eq!(rev["state"], "reaped");
+    assert_eq!(rev["canContinue"], false);
+    assert_eq!(rev["continueReason"], "no_resumable_continuation");
+    assert_eq!(rev["canRecap"], false);
+    assert_eq!(rev["recapReason"], "transcript_unavailable");
+    assert!(rev.get("reason").is_none(), "{rev}");
+
+    // Pruned seat with usable conversation: resumable and revival canContinue=true.
+    server.write(|db| -> Result<()> {
+        db.sqlite.execute(
+            "UPDATE sessions SET continuation_json=? WHERE host_session_id=?",
+            [
+                r#"{"provider":"codex","kind":"thread","key":"thr-1"}"#,
+                &host,
+            ],
+        )?;
+        Ok(())
+    })?;
+    let (_, seat) = get(
+        &server,
+        &format!("/v1/sessions/get?scopeRef={scope}&laneRef=main"),
+    )
+    .await?;
+    assert_eq!(seat["hasRun"], true);
+    assert_eq!(seat["hasResumableContinuation"], true);
+    let (_, rev) = get(
+        &server,
+        &format!("/v1/sessions/revival?hostSessionId={host}&expectedGeneration=1"),
+    )
+    .await?;
+    assert_eq!(rev["state"], "reaped");
+    assert_eq!(rev["canContinue"], true);
+    assert_eq!(rev["canRecap"], false);
+    assert_eq!(rev["recapReason"], "transcript_unavailable");
+
+    // Dropped conversation: hasRun stays true, hasResumableContinuation=false, revival=continuation_dropped.
+    server.write(|db| -> Result<()> {
+        db.sqlite.execute(
+            "UPDATE sessions SET continuation_reuse_disabled=1 WHERE host_session_id=?",
+            [&host],
+        )?;
+        Ok(())
+    })?;
+    let (_, seat) = get(
+        &server,
+        &format!("/v1/sessions/get?scopeRef={scope}&laneRef=main"),
+    )
+    .await?;
+    assert_eq!(seat["hasRun"], true);
+    assert_eq!(seat["hasResumableContinuation"], false);
+    let (_, rev) = get(
+        &server,
+        &format!("/v1/sessions/revival?hostSessionId={host}&expectedGeneration=1"),
+    )
+    .await?;
+    assert_eq!(rev["canContinue"], false);
+    assert_eq!(rev["continueReason"], "continuation_dropped");
+
+    // Unknown provider is rejected by the shared usable-conversation check.
+    server.write(|db| -> Result<()> {
+        db.sqlite.execute(
+            "UPDATE sessions SET continuation_reuse_disabled=0, continuation_json=? WHERE host_session_id=?",
+            [r#"{"provider":"arris","kind":"host-incarnation","key":"inc-1"}"#, &host],
+        )?;
+        Ok(())
+    })?;
+    let (_, seat) = get(
+        &server,
+        &format!("/v1/sessions/get?scopeRef={scope}&laneRef=main"),
+    )
+    .await?;
+    assert_eq!(seat["hasRun"], true);
+    assert_eq!(seat["hasResumableContinuation"], false);
+    let (_, rev) = get(
+        &server,
+        &format!("/v1/sessions/revival?hostSessionId={host}&expectedGeneration=1"),
+    )
+    .await?;
+    assert_eq!(rev["canContinue"], false);
+    assert_eq!(rev["continueReason"], "no_resumable_continuation");
+    Ok(())
+}
+
+#[tokio::test]
+async fn continuation_writes_announce_only_real_changes() -> Result<()> {
+    let (_scratch, server) = server("off", false)?;
+    let scope = "agent:test:project:fixture:task:T-18578-events";
+    let host = server.write(|db| -> Result<String> {
+        let session = db.create_session(scope, "main")?.0;
+        let host = session["hostSessionId"].as_str().unwrap().to_owned();
+        db.sqlite.execute(
+            "INSERT INTO runtimes(runtime_id,host_session_id,scope_ref,lane_ref,generation,transport,status,supports_inflight_input,controller_kind,created_at,updated_at) VALUES('rt-ev',?,?,'main',1,'hrcpty','ready',0,'harness-broker','now','now')",
+            [&host, scope],
+        )?;
+        Ok(host)
+    })?;
+    let count_changed = || -> Result<i64> {
+        Ok(server.read()?.sqlite.query_row(
+            "SELECT COUNT(*) FROM hrc_events WHERE scope_ref=? AND event_kind='session.continuation_changed'",
+            [scope],
+            |r| r.get(0),
+        )?)
+    };
+    assert_eq!(count_changed()?, 0);
+
+    // First usable conversation flips hasResumableContinuation false -> true: announces once.
+    let emitted = server.write(|db| {
+        sessions::write_continuation(
+            &db.sqlite,
+            &host,
+            sessions::ContinuationWrite::Set(r#"{"provider":"codex","kind":"thread","key":"k1"}"#),
+            "2027-01-02T00:00:01.000Z",
+            true,
+        )
+    })?;
+    assert!(emitted);
+    assert_eq!(count_changed()?, 1);
+
+    // Repeating a usable conversation keeps hasResumableContinuation true: silent.
+    let emitted = server.write(|db| {
+        sessions::write_continuation(
+            &db.sqlite,
+            &host,
+            sessions::ContinuationWrite::Set(r#"{"provider":"codex","kind":"thread","key":"k2"}"#),
+            "2027-01-02T00:00:02.000Z",
+            true,
+        )
+    })?;
+    assert!(!emitted);
+    assert_eq!(count_changed()?, 1);
+
+    // Disabling reuse flips true -> false: announces once.
+    let emitted = server.write(|db| {
+        sessions::write_continuation(
+            &db.sqlite,
+            &host,
+            sessions::ContinuationWrite::DisableReuse,
+            "2027-01-02T00:00:03.000Z",
+            true,
+        )
+    })?;
+    assert!(emitted);
+    assert_eq!(count_changed()?, 2);
+
+    // Repeating disable keeps false: silent.
+    let emitted = server.write(|db| {
+        sessions::write_continuation(
+            &db.sqlite,
+            &host,
+            sessions::ContinuationWrite::DisableReuse,
+            "2027-01-02T00:00:04.000Z",
+            true,
+        )
+    })?;
+    assert!(!emitted);
+    assert_eq!(count_changed()?, 2);
+
+    // Re-enabling reuse (resume::bind) flips false -> true: announces once.
+    let emitted = server.write(|db| {
+        sessions::write_continuation(
+            &db.sqlite,
+            &host,
+            sessions::ContinuationWrite::EnableReuse,
+            "2027-01-02T00:00:05.000Z",
+            true,
+        )
+    })?;
+    assert!(emitted);
+    assert_eq!(count_changed()?, 3);
+
+    // Caller that writes its own session.* event passes announce=false: no duplicate.
+    let emitted = server.write(|db| {
+        sessions::write_continuation(
+            &db.sqlite,
+            &host,
+            sessions::ContinuationWrite::DisableReuse,
+            "2027-01-02T00:00:06.000Z",
+            false,
+        )
+    })?;
+    assert!(!emitted);
+    assert_eq!(count_changed()?, 3);
+    Ok(())
+}

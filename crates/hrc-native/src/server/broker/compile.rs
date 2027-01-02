@@ -20,6 +20,42 @@ pub fn allocate(session: &Value, run_id: Option<&str>) -> Value {
     identity
 }
 
+/// A saved conversation a harness can continue: a known provider and a non-empty key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsableConversation<'a> {
+    pub provider: &'a str,
+    pub family: &'static str,
+    pub kind: &'a str,
+    pub key: &'a str,
+}
+
+/// The one check for whether a session's stored continuation JSON holds a
+/// usable saved conversation (T-18575 §2.1–2.2).
+pub fn usable_conversation(continuation: &Value) -> Option<UsableConversation<'_>> {
+    let provider = continuation["provider"].as_str()?;
+    let family = provider_family(provider)?;
+    let key = continuation["key"].as_str().filter(|key| !key.is_empty())?;
+    let kind = continuation["kind"].as_str().unwrap_or_default();
+    Some(UsableConversation {
+        provider,
+        family,
+        kind,
+        key,
+    })
+}
+
+/// The interactive harness that continues a pruned session's saved conversation,
+/// chosen from its provider when no runtime row remains.
+pub fn provider_harness(conversation: UsableConversation<'_>) -> Option<&'static str> {
+    match conversation.family {
+        "anthropic" => Some("claude-hrcpty"),
+        "openai" => Some("codex-hrcpty"),
+        "google" => Some("antigravity-hrcpty"),
+        "meta" => Some("muse-hrcpty"),
+        _ => None,
+    }
+}
+
 /// The session's automatic continuation as a runtime-continuation/v1 ref
 /// (session-continuation-reuse.ts + broker-decisions-harness.ts).
 pub fn continuation_ref(session: &Value, reuse_disabled: bool) -> Option<Value> {
@@ -27,16 +63,15 @@ pub fn continuation_ref(session: &Value, reuse_disabled: bool) -> Option<Value> 
         return None;
     }
     let c = &session["continuation"];
-    let key = c["key"].as_str()?;
-    let provider = provider_family(c["provider"].as_str()?)?;
-    let mut broker = json!({"provider":c["provider"]});
+    let usable = usable_conversation(c)?;
+    let mut broker = json!({"provider": usable.provider});
     if let Some(kind) = c.get("kind") {
         broker["kind"] = kind.clone();
     }
-    broker["continuationId"] = key.into();
-    broker["key"] = key.into();
+    broker["continuationId"] = usable.key.into();
+    broker["key"] = usable.key.into();
     Some(
-        json!({"schemaVersion":"runtime-continuation/v1","hrc":{"provider":provider,"continuationId":key,"key":key},"broker":broker,"source":"harness-broker","observedAt":hrc_store::timestamp()}),
+        json!({"schemaVersion":"runtime-continuation/v1","hrc":{"provider":usable.family,"continuationId":usable.key,"key":usable.key},"broker":broker,"source":"harness-broker","observedAt":hrc_store::timestamp()}),
     )
 }
 

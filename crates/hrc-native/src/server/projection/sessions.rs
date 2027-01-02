@@ -6,7 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -14,6 +14,156 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+
+/// What a write to a session's conversation or `continuation_reuse_disabled` changes.
+pub(in crate::server) enum ContinuationWrite<'a> {
+    /// Save a conversation JSON string and re-enable automatic reuse (`continuation_reuse_disabled = 0`).
+    Set(&'a str),
+    /// Re-enable automatic reuse without replacing the stored conversation (`continuation_reuse_disabled = 0`).
+    EnableReuse,
+    /// Disable automatic reuse (`continuation_reuse_disabled = 1`).
+    DisableReuse,
+}
+
+fn has_nonempty_key(raw: &str) -> bool {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .is_some_and(|v| v["key"].as_str().is_some_and(|k| !k.is_empty()))
+}
+
+fn is_usable_json(raw: Option<&str>) -> bool {
+    raw.and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .is_some_and(|v| super::compile::usable_conversation(&v).is_some())
+}
+
+fn local_may_start(db: &Connection, scope: &str, lane: &str) -> anyhow::Result<bool> {
+    let held: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM participant_address_reservations WHERE scope_ref=? AND lane_ref=? AND state='held')",
+        [scope, lane],
+        |r| r.get(0),
+    )?;
+    if held {
+        return Ok(false);
+    }
+    let registered: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM participant_registrations p WHERE p.scope_ref=? AND NOT EXISTS (
+            SELECT 1 FROM participant_address_reservations a
+            WHERE a.scope_ref=p.scope_ref AND a.lane_ref=p.lane_ref AND a.state='released'
+        ))",
+        [scope],
+        |r| r.get(0),
+    )?;
+    if registered {
+        return Ok(false);
+    }
+    if super::federation::ledger_row(db, scope).is_some_and(|place| place.state == "retired") {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// The single writer for `sessions.continuation_json` and
+/// `sessions.continuation_reuse_disabled` (T-18575 §2.1–2.2).
+///
+/// When `announce` is true (the caller's transaction writes no other
+/// `session.*` or `runtime.*` event), appends `session.continuation_changed`
+/// in the same transaction iff the write changed the seat's `hasRun` or
+/// `hasResumableContinuation` answer. Repeating the same state writes nothing.
+pub(in crate::server) fn write_continuation(
+    db: &Connection,
+    host: &str,
+    write: ContinuationWrite<'_>,
+    now: &str,
+    announce: bool,
+) -> anyhow::Result<bool> {
+    let row: Option<(String, String, i64, Option<String>, i64, bool)> = db
+        .query_row(
+            "SELECT s.scope_ref, s.lane_ref, s.generation, s.continuation_json, s.continuation_reuse_disabled,
+                    EXISTS(SELECT 1 FROM continuities c
+                           WHERE c.scope_ref = s.scope_ref AND c.lane_ref = s.lane_ref
+                             AND c.active_host_session_id = s.host_session_id)
+             FROM sessions s WHERE s.host_session_id = ?",
+            [host],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((scope, lane, generation, old_json, old_disabled, is_current)) = row else {
+        return Ok(false);
+    };
+    let lane = hrc_store::storage_lane(&lane).to_owned();
+    let (old_has_run, new_has_run, old_resumable, new_resumable) = if announce {
+        let old_has_run = hrc_store::seat_has_run_in(db, &scope, &lane)?;
+        let new_has_run =
+            old_has_run || matches!(write, ContinuationWrite::Set(raw) if has_nonempty_key(raw));
+        let (old_resumable, new_resumable) = if is_current {
+            let old_usable = is_usable_json(old_json.as_deref());
+            let old_effective = old_disabled == 0 && old_usable;
+            let new_disabled = matches!(write, ContinuationWrite::DisableReuse);
+            let new_usable = match write {
+                ContinuationWrite::Set(raw) => is_usable_json(Some(raw)),
+                ContinuationWrite::EnableReuse | ContinuationWrite::DisableReuse => old_usable,
+            };
+            let new_effective = !new_disabled && new_usable;
+            if old_effective != new_effective && local_may_start(db, &scope, &lane)? {
+                (old_effective, new_effective)
+            } else {
+                (false, false)
+            }
+        } else {
+            (false, false)
+        };
+        (old_has_run, new_has_run, old_resumable, new_resumable)
+    } else {
+        (false, false, false, false)
+    };
+    match write {
+        ContinuationWrite::Set(json) => {
+            db.execute(
+                "UPDATE sessions SET continuation_json = ?, continuation_reuse_disabled = 0, updated_at = ? WHERE host_session_id = ?",
+                params![json, now, host],
+            )?;
+        }
+        ContinuationWrite::EnableReuse => {
+            db.execute(
+                "UPDATE sessions SET continuation_reuse_disabled = 0, updated_at = ? WHERE host_session_id = ?",
+                params![now, host],
+            )?;
+        }
+        ContinuationWrite::DisableReuse => {
+            db.execute(
+                "UPDATE sessions SET continuation_reuse_disabled = 1, updated_at = ? WHERE host_session_id = ?",
+                params![now, host],
+            )?;
+        }
+    }
+    if announce && (old_has_run != new_has_run || old_resumable != new_resumable) {
+        let ev = super::projection::events::Ev {
+            ts: now.to_owned(),
+            host_session_id: host.to_owned(),
+            scope_ref: scope,
+            lane_ref: lane,
+            generation,
+            ..Default::default()
+        };
+        let payload = json!({
+            "hostSessionId": host,
+            "hasRun": new_has_run,
+            "hasResumableContinuation": new_resumable,
+        });
+        super::projection::events::append(db, "session.continuation_changed", &ev, &payload)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
 
 pub async fn handle(
     server: &Server,
@@ -130,10 +280,25 @@ pub async fn handle(
             [scope,lane],
             |r| Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,bool>(2)?)),
         ).optional().map_err(anyhow::Error::from)?.unwrap_or((None,None,false));
+        let home = home.unwrap();
+        let host = session["hostSessionId"].as_str().unwrap_or_default();
+        let reuse_disabled = super::revival::reuse_disabled(&db.sqlite, host)?;
+        let home_blocked = home["state"] == "foreign"
+            || home["state"] == "unknown"
+            || super::federation::ledger_row(&db.sqlite, scope).is_some_and(|place| {
+                place.state == "retired" || place.binding.home != server.federation.node_id()
+            });
+        let may_start =
+            !held && !home_blocked && db.participant_registration_by_scope(scope)?.is_none();
+        let has_resumable_continuation = may_start
+            && !reuse_disabled
+            && super::compile::usable_conversation(&session["continuation"]).is_some();
         result["disposition"] = disposition.into();
         result["dispositionAt"] = disposition_at.into();
         result["participantHeld"] = held.into();
-        result["home"] = home.unwrap();
+        result["hasRun"] = db.seat_has_run(scope, lane)?.into();
+        result["hasResumableContinuation"] = has_resumable_continuation.into();
+        result["home"] = home;
         result["continuity"] = json!({"scopeRef":scope,"laneRef":hrc_store::canonical_lane(lane)});
         let seat = db.seat_state(scope, lane)?;
         for key in ["kind", "work", "workEtag"] {

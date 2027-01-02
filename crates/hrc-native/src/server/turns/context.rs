@@ -633,7 +633,7 @@ pub async fn drop_continuation(
                 .sqlite
                 .unchecked_transaction()
                 .map_err(anyhow::Error::from)?;
-            control::disable_continuation_reuse(&tx, &host, &now)?;
+            control::disable_continuation_reuse(&tx, &host, &now, false)?;
             let mut payload = json!({"hostSessionId":host,"previousContinuationKey":previous});
             if let Some(r) = &reason {
                 payload["reason"] = r.as_str().into();

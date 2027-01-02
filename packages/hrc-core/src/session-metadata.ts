@@ -224,6 +224,10 @@ export type SessionGetResponse = SessionMetadataResponse & {
   dispositionAt?: string | null | undefined
   /** A participant address that has not been released, parked or not. Absent on older nodes. */
   participantHeld?: boolean | undefined
+  /** Whether HRC has started this seat at least once. Absent on older nodes (unknown, not false). */
+  hasRun?: boolean | undefined
+  /** Whether the seat's current session holds a usable conversation that the next ordinary start would continue. Absent on older nodes (unknown, not false). */
+  hasResumableContinuation?: boolean | undefined
   continuity: { scopeRef: string; laneRef: string }
   identity: SessionIdentity
   generation: {

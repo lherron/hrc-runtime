@@ -154,11 +154,11 @@ pub(in crate::server) fn reuse_disabled(db: &Connection, host: &str) -> Result<b
 /// Compare the native tuple without its observation timestamp or any other metadata.
 pub(super) fn effective_seed(db: &Connection, session: &Value) -> Result<Value, ApiError> {
     let host = session["hostSessionId"].as_str().unwrap_or_default();
-    let disabled = reuse_disabled(db, host)?;
+    if reuse_disabled(db, host)? {
+        return Ok(Value::Null);
+    }
     let c = &session["continuation"];
-    if c["key"].as_str().is_none_or(str::is_empty)
-        || compile::continuation_ref(session, disabled).is_none()
-    {
+    if compile::usable_conversation(c).is_none() {
         return Ok(Value::Null);
     }
     Ok(accepted_seed(c))
@@ -230,7 +230,37 @@ fn eligibility(
     }
     let rows = latest_runtimes(db, prior)?;
     let Some(runtime) = rows.first() else {
-        out.wire["reason"] = "never_started".into();
+        if !db.seat_has_run(scope, lane)? {
+            out.wire["reason"] = "never_started".into();
+            return Ok(out);
+        }
+        if db.target_birth_refusal(scope, lane)?.is_some()
+            || db.participant_registration_by_scope(scope)?.is_some()
+            || !prior["lastAppliedIntentJson"].is_object()
+        {
+            out.wire["reason"] = "unsupported_launch_target".into();
+            return Ok(out);
+        }
+        out.seed = effective_seed(&db.sqlite, prior)?;
+        if out.seed.is_null() {
+            out.wire["state"] = "reaped".into();
+            out.wire["continueReason"] = if reuse_disabled(&db.sqlite, fence.host)? {
+                "continuation_dropped"
+            } else {
+                "no_resumable_continuation"
+            }
+            .into();
+        } else {
+            out.harness =
+                compile::usable_conversation(&out.seed).and_then(compile::provider_harness);
+            if out.harness.is_none() {
+                out.wire["reason"] = "unsupported_launch_target".into();
+                return Ok(out);
+            }
+            out.wire["state"] = "reaped".into();
+            out.wire["canContinue"] = true.into();
+        }
+        out.wire["recapReason"] = "transcript_unavailable".into();
         return Ok(out);
     };
     if runtime_live(runtime) {
