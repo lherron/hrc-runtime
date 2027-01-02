@@ -13,16 +13,24 @@ use std::time::Duration;
 pub(super) const ROUTE: &str = "/v1/node/load";
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// This machine's reading. `load` is null when the system would not give one.
+/// This machine's reading. When the system would not give one, `load` is null
+/// and `diskFreeBytes`, for the volume that holds HRC's state, is absent.
 pub(super) async fn local(server: &Server) -> Result<Response, ApiError> {
-    let load = tokio::task::spawn_blocking(hrc_platform::load)
-        .await
-        .map_err(anyhow::Error::from)?
-        .map(|load| json!({"measure":load.measure,"value":load.value,"cores":load.cores}));
-    Ok(Json(json!({
+    let state = server.state.clone();
+    let (load, disk) = tokio::task::spawn_blocking(move || {
+        (hrc_platform::load(), hrc_platform::disk_free_bytes(&state))
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    let load =
+        load.map(|load| json!({"measure":load.measure,"value":load.value,"cores":load.cores}));
+    let mut reading = json!({
         "nodeId":server.federation.node_id(),"reachable":true,"checkedAt":timestamp(),"load":load
-    }))
-    .into_response())
+    });
+    if let Some(free) = disk {
+        reading["diskFreeBytes"] = free.into();
+    }
+    Ok(Json(reading).into_response())
 }
 
 async fn fetch(client: &reqwest::Client, peer: &FederationPeer) -> Result<Value, String> {

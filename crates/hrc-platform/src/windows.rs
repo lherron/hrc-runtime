@@ -60,6 +60,22 @@ pub(crate) fn load_reading() -> Option<(&'static str, f64)> {
     read.then_some(("processorQueueLength", length))
 }
 
+/// Bytes this user can still write on `path`'s volume.
+pub fn disk_free_bytes(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    let read = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut free,
+            null_mut(),
+            null_mut(),
+        )
+    };
+    (read != 0).then_some(free)
+}
+
 // Only for fresh handles returned by Win32 functions that transfer ownership.
 fn owned(raw: HANDLE) -> io::Result<OwnedHandle> {
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {

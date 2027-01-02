@@ -189,6 +189,16 @@ pub(crate) fn load_reading() -> Option<(&'static str, f64)> {
     (unsafe { libc::getloadavg(&mut average, 1) } == 1).then_some(("loadAverage1m", average))
 }
 
+/// Bytes an ordinary process can still write on `path`'s volume, as `df` counts them.
+pub fn disk_free_bytes(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statvfs is plain data and is read only after the call filled it.
+    let mut volume: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(path.as_ptr(), &mut volume) } == 0)
+        .then(|| volume.f_bavail as u64 * volume.f_frsize)
+}
+
 /// Double-fork and setsid (§4.1). The original process waits on a pipe until
 /// the grandchild has bound the socket, so a caller that sees exit 0 can dial.
 pub fn daemonize(log_path: &Path) -> Result<File> {
