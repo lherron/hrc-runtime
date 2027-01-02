@@ -355,11 +355,25 @@ fn turn_brackets(db: &Connection, envelope: &Value) -> Result<Vec<Stored>> {
         },
     )
 }
-fn closed(events: &[Stored], started: &Stored) -> bool {
+type CoordKey = (String, Option<i64>, Option<i64>);
+
+fn max_terminal_by_key(events: &[Stored]) -> std::collections::HashMap<CoordKey, i64> {
+    let mut max_seq = std::collections::HashMap::new();
+    for ev in events {
+        if ev.kind == "turn.started" {
+            continue;
+        }
+        let key = coord_key(&stored_coord(ev));
+        max_seq
+            .entry(key)
+            .and_modify(|s: &mut i64| *s = (*s).max(ev.seq))
+            .or_insert(ev.seq);
+    }
+    max_seq
+}
+fn closed(max_terminal: &std::collections::HashMap<CoordKey, i64>, started: &Stored) -> bool {
     let key = coord_key(&stored_coord(started));
-    events.iter().any(|t| {
-        t.seq > started.seq && t.kind != "turn.started" && coord_key(&stored_coord(t)) == key
-    })
+    max_terminal.get(&key).is_some_and(|&seq| seq > started.seq)
 }
 /// hasOtherOpenTurn
 pub fn other_open_turn(db: &Connection, envelope: &Value) -> Result<bool> {
@@ -367,6 +381,7 @@ pub fn other_open_turn(db: &Connection, envelope: &Value) -> Result<bool> {
         return Ok(false);
     };
     let events = turn_brackets(db, envelope)?;
+    let max_terminal = max_terminal_by_key(&events);
     let key = coord_key(&target);
     let target_started = events
         .iter()
@@ -376,7 +391,7 @@ pub fn other_open_turn(db: &Connection, envelope: &Value) -> Result<bool> {
         s.kind == "turn.started"
             && coord_key(&stored_coord(s)) != key
             && !target_started.is_some_and(|t| s.seq < t)
-            && !closed(&events, s)
+            && !closed(&max_terminal, s)
     }))
 }
 /// Earlier started turns in this invocation that never received their own
@@ -391,6 +406,7 @@ pub fn superseded_turns(
     };
     let invocation = envelope["invocationId"].as_str().unwrap_or("");
     let events = turn_brackets(db, envelope)?;
+    let max_terminal = max_terminal_by_key(&events);
     let key = coord_key(&target);
     let Some(target_started) = events
         .iter()
@@ -400,11 +416,12 @@ pub fn superseded_turns(
         return Ok(vec![]);
     };
     let mut out: Vec<(String, Option<String>)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for s in &events {
-        if s.kind != "turn.started" || s.seq >= target_started || closed(&events, s) {
+        if s.kind != "turn.started" || s.seq >= target_started || closed(&max_terminal, s) {
             continue;
         }
-        if out.iter().any(|(tid, _)| tid == &s.turn_id) {
+        if !seen.insert(s.turn_id.clone()) {
             continue;
         }
         // A launch turn names no input; its row still names the run it opened.

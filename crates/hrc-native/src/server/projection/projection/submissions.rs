@@ -155,7 +155,7 @@ fn mirrored_admission(
              WHERE invocation_id = ?1 AND type = 'admission.requested'
                AND json_valid(broker_event_json)
                AND json_extract(broker_event_json, '$.submissionId') = ?2
-             ORDER BY seq ASC LIMIT 1",
+             ORDER BY seq DESC LIMIT 1",
             params![invocation_id, submission_id],
             |r| r.get(0),
         )
