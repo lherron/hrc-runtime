@@ -23,6 +23,8 @@ pub mod attention;
 mod broker;
 pub use broker::{HOST_SESSION_RETIRED, SteerAdmission};
 mod broker_reads;
+mod conversation;
+pub use conversation::{UsableConversation, provider_family, usable_conversation};
 mod events;
 mod index;
 mod invocation_payloads;

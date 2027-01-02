@@ -2,6 +2,7 @@
 use super::{ApiError, aspc::AspSession};
 use anyhow::{Context, Result, ensure};
 use axum::http::StatusCode;
+pub use hrc_store::{UsableConversation, provider_family, usable_conversation};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,30 +19,6 @@ pub fn allocate(session: &Value, run_id: Option<&str>) -> Value {
         identity["runId"] = run.into();
     }
     identity
-}
-
-/// A saved conversation a harness can continue: a known provider and a non-empty key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UsableConversation<'a> {
-    pub provider: &'a str,
-    pub family: &'static str,
-    pub kind: &'a str,
-    pub key: &'a str,
-}
-
-/// The one check for whether a session's stored continuation JSON holds a
-/// usable saved conversation (T-18575 §2.1–2.2).
-pub fn usable_conversation(continuation: &Value) -> Option<UsableConversation<'_>> {
-    let provider = continuation["provider"].as_str()?;
-    let family = provider_family(provider)?;
-    let key = continuation["key"].as_str().filter(|key| !key.is_empty())?;
-    let kind = continuation["kind"].as_str().unwrap_or_default();
-    Some(UsableConversation {
-        provider,
-        family,
-        kind,
-        key,
-    })
 }
 
 /// The interactive harness that continues a pruned session's saved conversation,
@@ -73,17 +50,6 @@ pub fn continuation_ref(session: &Value, reuse_disabled: bool) -> Option<Value> 
     Some(
         json!({"schemaVersion":"runtime-continuation/v1","hrc":{"provider":usable.family,"continuationId":usable.key,"key":usable.key},"broker":broker,"source":"harness-broker","observedAt":hrc_store::timestamp()}),
     )
-}
-
-/// The continuation provider family, in continuation_ref's vocabulary.
-pub(super) fn provider_family(provider: &str) -> Option<&'static str> {
-    match provider {
-        "anthropic" => Some("anthropic"),
-        "openai" | "codex" | "openai-codex" => Some("openai"),
-        "meta" | "muse" => Some("meta"),
-        "google" => Some("google"),
-        _ => None,
-    }
 }
 
 /// The selection keys a carried conversation pins (T-12419): the harness and

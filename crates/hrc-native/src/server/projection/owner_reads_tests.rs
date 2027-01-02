@@ -362,3 +362,42 @@ async fn continuation_writes_announce_only_real_changes() -> Result<()> {
     assert_eq!(count_changed()?, 3);
     Ok(())
 }
+
+#[tokio::test]
+async fn releasing_an_address_announces_a_conversation_hrc_may_continue_again() -> Result<()> {
+    let (_scratch, server) = server("off", false)?;
+    for (task, continuation, disabled, announced) in [
+        ("kept", r#"{"provider":"codex","key":"k1"}"#, 0, 1),
+        ("dropped", r#"{"provider":"codex","key":"k1"}"#, 1, 0),
+        ("unknown", r#"{"provider":"arris","key":"k1"}"#, 0, 0),
+    ] {
+        let scope = format!("agent:test:project:fixture:task:release-{task}");
+        let count = server.write(|db| -> Result<i64> {
+            let host = db.create_session(&scope, "main")?.0["hostSessionId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            db.sqlite.execute(
+                "UPDATE sessions SET continuation_json=?,continuation_reuse_disabled=? WHERE host_session_id=?",
+                rusqlite::params![continuation, disabled, host],
+            )?;
+            db.sqlite.execute(
+                "INSERT INTO participant_address_reservations(reservation_id,class_id,scope_ref,lane_ref,home_node_id,state,created_at,updated_at) VALUES (?,'cls',?,'main','home','held','now','now')",
+                [task, &scope],
+            )?;
+            let released =
+                db.release_participant_address(&scope, "main", "home", "agent:mable", "test")?;
+            assert!(matches!(
+                released,
+                hrc_store::ParticipantRelease::Released(_)
+            ));
+            Ok(db.sqlite.query_row(
+                "SELECT COUNT(*) FROM hrc_events WHERE scope_ref=? AND event_kind='session.continuation_changed'",
+                [&scope],
+                |r| r.get(0),
+            )?)
+        })?;
+        assert_eq!(count, announced, "{task}");
+    }
+    Ok(())
+}

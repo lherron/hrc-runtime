@@ -1,5 +1,8 @@
 use super::{abandon_attempt, raw_row, reservation_at};
-use crate::{EventWrite, Store, append_event, status, storage_lane, timestamp};
+use crate::{
+    EventWrite, Store, append_event, append_event_at, status, storage_lane, timestamp,
+    usable_conversation,
+};
 use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -110,13 +113,14 @@ impl Store {
                 detail,
             );
         }
-        let (host, generation): (String, i64) = tx
+        let (host, generation, conversation): (String, i64, Option<String>) = tx
             .query_row(
-                "SELECT s.host_session_id,s.generation FROM continuities c
+                "SELECT s.host_session_id,s.generation,
+                        CASE WHEN s.continuation_reuse_disabled=0 THEN s.continuation_json END FROM continuities c
              JOIN sessions s ON s.host_session_id=c.active_host_session_id
              WHERE c.scope_ref=? AND c.lane_ref=?",
                 [scope, lane],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .context("participant address has no current session")?;
         let attempts = {
@@ -158,6 +162,20 @@ impl Store {
                 ..Default::default()
             },
         )?;
+        // HRC may start the seat again, so its saved conversation counts again.
+        // Other nodes reread a seat record on `session.*` only (T-18575 §2.1).
+        let usable = conversation
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .is_some_and(|saved| usable_conversation(&saved).is_some());
+        if usable {
+            append_event_at(
+                &tx,
+                &json!({"hostSessionId":host,"scopeRef":scope,"laneRef":lane,"generation":generation}),
+                "session.continuation_changed",
+                &json!({"hostSessionId":host,"hasRun":true,"hasResumableContinuation":true}),
+                &now,
+            )?;
+        }
         tx.commit()?;
         detail["state"] = "released".into();
         detail["releasedAt"] = now.into();
