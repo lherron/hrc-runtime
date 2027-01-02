@@ -598,11 +598,10 @@ pub fn start(server: &Shared) -> Result<()> {
             // Subscribe before the startup drain, so racing commits stay pending.
             let mut retry = false;
             loop {
+                // New events don't shorten the wait: while wrkq is missing, each
+                // one would retry and log the same failure again.
                 if retry {
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_secs(5)) => {},
-                        r = wake.changed() => { if r.is_err() { return; } }
-                    }
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                 }
                 wake.borrow_and_update();
                 if server
