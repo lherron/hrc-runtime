@@ -176,6 +176,69 @@ fn available(runtime: &Value) -> bool {
         .as_str()
         .is_some_and(|s| UNAVAILABLE.contains(&s))
 }
+/// Extract the normalized `tmux` attach target for a runtime row, if its
+/// hosting presentation is `tmux-tui` or `observer`.
+pub fn tmux_info(r: &Value) -> Option<Value> {
+    let h = hosting(r)?;
+    if !matches!(
+        h["presentation"]["kind"].as_str(),
+        Some("tmux-tui" | "observer")
+    ) {
+        return None;
+    }
+    let t = &r["tmuxJson"];
+    let socket = t["socketPath"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            h["substrate"]["tmuxSocketPath"]
+                .as_str()
+                .filter(|_| h["substrate"]["kind"] == "leased-tmux")
+        })
+        .or_else(|| {
+            r["runtimeStateJson"]["tmux"]["socketPath"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+        })?;
+    let fallback = format!(
+        "hrc-{}",
+        r["hostSessionId"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(12)
+            .collect::<String>()
+    );
+    let session = t["sessionName"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            h["substrate"]["sessionName"].as_str().filter(|_| {
+                h["presentation"]["kind"] == "tmux-tui" && h["substrate"]["kind"] == "leased-tmux"
+            })
+        })
+        .unwrap_or(&fallback);
+    let target = if let Some(window) = t["windowName"].as_str().filter(|s| !s.is_empty()) {
+        format!("{session}:{window}")
+    } else if h["presentation"]["kind"] == "tmux-tui" && h["substrate"]["kind"] == "leased-tmux" {
+        format!("{}:tui", h["substrate"]["sessionName"].as_str().unwrap())
+    } else {
+        session.into()
+    };
+    Some(json!({"socketPath":socket,"attachTarget":target}))
+}
+
+/// Extract the normalized `hrcpty` attach target for a runtime row, if its
+/// hosting presentation is `hrcpty`.
+pub fn hrcpty_info(r: &Value) -> Option<Value> {
+    let h = hosting(r).filter(|h| h["presentation"]["kind"] == "hrcpty")?;
+    Some(json!({
+        "socketPath": h["substrate"]["socketPath"],
+        "supervisorPid": h["substrate"]["pid"],
+        "attachCommand": h["presentation"]["attachCommand"]
+    }))
+}
+
 fn project(db: &Store, r: &Value) -> Result<Value, anyhow::Error> {
     let scope = r["scopeRef"].as_str().unwrap();
     let lane = r["laneRef"].as_str().unwrap();
@@ -197,60 +260,11 @@ fn project(db: &Store, r: &Value) -> Result<Value, anyhow::Error> {
             row[key] = value.clone();
         }
     }
-    if let Some(h) = hosting(r)
-        && matches!(
-            h["presentation"]["kind"].as_str(),
-            Some("tmux-tui" | "observer")
-        )
-    {
-        let t = &r["tmuxJson"];
-        let socket = t["socketPath"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                h["substrate"]["tmuxSocketPath"]
-                    .as_str()
-                    .filter(|_| h["substrate"]["kind"] == "leased-tmux")
-            })
-            .or_else(|| {
-                r["runtimeStateJson"]["tmux"]["socketPath"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-            });
-        if let Some(socket) = socket {
-            let fallback = format!(
-                "hrc-{}",
-                r["hostSessionId"]
-                    .as_str()
-                    .unwrap()
-                    .chars()
-                    .take(12)
-                    .collect::<String>()
-            );
-            let session = t["sessionName"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    h["substrate"]["sessionName"].as_str().filter(|_| {
-                        h["presentation"]["kind"] == "tmux-tui"
-                            && h["substrate"]["kind"] == "leased-tmux"
-                    })
-                })
-                .unwrap_or(&fallback);
-            let target = if let Some(window) = t["windowName"].as_str().filter(|s| !s.is_empty()) {
-                format!("{session}:{window}")
-            } else if h["presentation"]["kind"] == "tmux-tui"
-                && h["substrate"]["kind"] == "leased-tmux"
-            {
-                format!("{}:tui", h["substrate"]["sessionName"].as_str().unwrap())
-            } else {
-                session.into()
-            };
-            row["tmux"] = json!({"socketPath":socket,"attachTarget":target});
-        }
+    if let Some(tmux) = tmux_info(r) {
+        row["tmux"] = tmux;
     }
-    if let Some(h) = hosting(r).filter(|h| h["presentation"]["kind"] == "hrcpty") {
-        row["hrcpty"] = json!({"socketPath":h["substrate"]["socketPath"],"supervisorPid":h["substrate"]["pid"],"attachCommand":h["presentation"]["attachCommand"]});
+    if let Some(hrcpty) = hrcpty_info(r) {
+        row["hrcpty"] = hrcpty;
     }
     if let Some(title) = metadata["metadata"].get("title").filter(|v| v.is_string()) {
         row["title"] = title.clone();

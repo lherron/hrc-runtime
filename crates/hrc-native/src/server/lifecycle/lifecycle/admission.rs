@@ -91,6 +91,9 @@ impl Gate {
             idle: Notify::new(),
         }
     }
+    pub fn is_closed(&self) -> bool {
+        self.memory.lock().unwrap().closed.is_some()
+    }
     pub fn snapshot(&self) -> Value {
         let memory = self.memory.lock().unwrap();
         match &memory.closed {

@@ -205,6 +205,29 @@ pub struct Revival<'a> {
     pub note: Option<&'a str>,
 }
 
+/// Validate that a session's stored or supplied runtime intent is complete
+/// enough to birth a broker runtime (shared by `prepare_dispatch` and seat
+/// `capabilities`).
+pub fn validate_birth_intent(intent: &Value) -> Result<(), ApiError> {
+    if !intent.is_object() {
+        return Err(ApiError::domain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "missing_runtime_intent",
+            "runtimeIntent is required when the session has no prior intent",
+            Some(json!({})),
+        ));
+    }
+    if !intent["placement"].is_object() {
+        return Err(ApiError::domain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "missing_runtime_intent",
+            "runtimeIntent must be complete before dispatch",
+            Some(json!({"reason":"directive_only_runtime_intent"})),
+        ));
+    }
+    Ok(())
+}
+
 /// normalizeDispatchIntent / compile: freeze and read back the committed preparation.
 async fn prepare_dispatch(
     server: &Shared,
@@ -223,22 +246,7 @@ async fn prepare_dispatch(
     // normalizeDispatchIntent: a session that never applied an intent (minted
     // with persistIntent:false, its first birth failed) has nothing to replay,
     // and a directive-only intent has no placement to birth into.
-    if !intent.is_object() {
-        return Err(ApiError::domain(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "missing_runtime_intent",
-            "runtimeIntent is required when the session has no prior intent",
-            Some(json!({})),
-        ));
-    }
-    if !intent["placement"].is_object() {
-        return Err(ApiError::domain(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "missing_runtime_intent",
-            "runtimeIntent must be complete before dispatch",
-            Some(json!({"reason":"directive_only_runtime_intent"})),
-        ));
-    }
+    validate_birth_intent(&intent)?;
     let reuse_disabled = server
         .read()?
         .sqlite

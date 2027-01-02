@@ -163,6 +163,36 @@ impl Store {
                     .is_some_and(|at| at.with_timezone(&Utc) + Duration::hours(24) > now)
         }))
     }
+    /// Projected seat-record handoff `{id, state, expiresAt}` (T-18593 Part 1).
+    /// `expiresAt` is null when pending, and `acknowledgedAt + 24h` when acknowledged.
+    pub fn seat_record_handoff(
+        &self,
+        scope: &str,
+        lane: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Value>> {
+        let Some(h) = self.projected_seat_handoff(scope, lane, now)? else {
+            return Ok(None);
+        };
+        let expires_at = if h["state"] == "pending" {
+            Value::Null
+        } else {
+            h["acknowledgedAt"]
+                .as_str()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|at| {
+                    (at.with_timezone(&Utc) + Duration::hours(24))
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                        .into()
+                })
+                .unwrap_or(Value::Null)
+        };
+        Ok(Some(json!({
+            "id": h["id"],
+            "state": h["state"],
+            "expiresAt": expires_at,
+        })))
+    }
     /// A seat's own pending handoff is replaced: no successor has read it. One
     /// from an earlier generation is refused until this one acknowledges it.
     pub fn create_seat_handoff(

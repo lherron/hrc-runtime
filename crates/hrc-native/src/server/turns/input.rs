@@ -19,11 +19,12 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 use uuid::Uuid;
 
-/// selectLatestInteractiveRuntime: the latest tmux runtime of the session.
-fn latest_interactive(server: &Shared, host: &str) -> Result<Option<db::Rt>, ApiError> {
-    let db = server.read()?;
-    let id: Option<String> = db
-        .sqlite
+/// selectLatestInteractiveRuntime: the latest tmux/hrcpty runtime of the session.
+fn latest_interactive_in(
+    conn: &rusqlite::Connection,
+    host: &str,
+) -> Result<Option<db::Rt>, ApiError> {
+    let id: Option<String> = conn
         .query_row(
             "SELECT runtime_id FROM runtimes WHERE host_session_id=? AND transport IN ('tmux','hrcpty') ORDER BY created_at DESC, runtime_id DESC LIMIT 1",
             [host],
@@ -31,9 +32,32 @@ fn latest_interactive(server: &Shared, host: &str) -> Result<Option<db::Rt>, Api
         )
         .ok();
     Ok(match id {
-        Some(id) => db::runtime(&db.sqlite, &id)?,
+        Some(id) => db::runtime(conn, &id)?,
         None => None,
     })
+}
+
+/// Shared admission check for `POST /v1/literal-input/by-selector`: resolves
+/// the live literal-capable runtime (if any) in the caller's read snapshot.
+pub fn literal_target_in(
+    server: &crate::server::Server,
+    store: &hrc_store::Store,
+    session: &Value,
+) -> Result<Option<db::Rt>, ApiError> {
+    let host = session["hostSessionId"].as_str().unwrap_or("");
+    let participant = crate::server::participants::delivery::resolve_in(server, store, session)?;
+    let rt = match participant.as_ref().and_then(|d| d.runtime()) {
+        Some(rt) => Some(rt.clone()),
+        None => latest_interactive_in(&store.sqlite, host)?,
+    };
+    Ok(rt.filter(|r| {
+        !lease::unavailable(&r.status) && (r.transport == "tmux" || r.transport == "hrcpty")
+    }))
+}
+
+fn latest_interactive(server: &Shared, host: &str) -> Result<Option<db::Rt>, ApiError> {
+    let db = server.read()?;
+    latest_interactive_in(&db.sqlite, host)
 }
 
 fn stale(message: &str, detail: Value) -> ApiError {

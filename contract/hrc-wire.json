@@ -1,0 +1,810 @@
+{
+  "version": 1,
+  "capabilities": [
+    "seatRecord"
+  ],
+  "statusTable": [
+    {
+      "raw": "starting",
+      "runtimeState": "starting",
+      "runtimeEndReason": null
+    },
+    {
+      "raw": "ready",
+      "runtimeState": "idle",
+      "runtimeEndReason": null
+    },
+    {
+      "raw": "idle",
+      "runtimeState": "idle",
+      "runtimeEndReason": null
+    },
+    {
+      "raw": "busy",
+      "runtimeState": "working",
+      "runtimeEndReason": null
+    },
+    {
+      "raw": "running",
+      "runtimeState": "working",
+      "runtimeEndReason": null
+    },
+    {
+      "raw": "awaiting_input",
+      "runtimeState": "awaiting_input",
+      "runtimeEndReason": null
+    },
+    {
+      "raw": "stopping",
+      "runtimeState": "stopping",
+      "runtimeEndReason": null
+    },
+    {
+      "raw": "detached",
+      "runtimeState": "detached",
+      "runtimeEndReason": null
+    },
+    {
+      "raw": "stale",
+      "runtimeState": "none",
+      "runtimeEndReason": "stale"
+    },
+    {
+      "raw": "dead",
+      "runtimeState": "none",
+      "runtimeEndReason": "dead"
+    },
+    {
+      "raw": "crashed",
+      "runtimeState": "none",
+      "runtimeEndReason": "crashed"
+    },
+    {
+      "raw": "failed",
+      "runtimeState": "none",
+      "runtimeEndReason": "crashed"
+    },
+    {
+      "raw": "terminated",
+      "runtimeState": "none",
+      "runtimeEndReason": "clean"
+    },
+    {
+      "raw": "stopped",
+      "runtimeState": "none",
+      "runtimeEndReason": "clean"
+    },
+    {
+      "raw": "exited",
+      "runtimeState": "none",
+      "runtimeEndReason": "clean"
+    },
+    {
+      "raw": "disposed",
+      "runtimeState": "none",
+      "runtimeEndReason": "clean"
+    },
+    {
+      "raw": "archived",
+      "runtimeState": "none",
+      "runtimeEndReason": "clean"
+    },
+    {
+      "raw": "terminal",
+      "runtimeState": "none",
+      "runtimeEndReason": "clean"
+    }
+  ],
+  "vocabularies": {
+    "sessionState": [
+      "active",
+      "archived"
+    ],
+    "runtimeState": [
+      "starting",
+      "idle",
+      "working",
+      "awaiting_input",
+      "stopping",
+      "detached",
+      "none"
+    ],
+    "runtimeEndReason": [
+      "stale",
+      "dead",
+      "crashed",
+      "clean"
+    ],
+    "unavailableRuntimeStatuses": [
+      "terminated",
+      "dead",
+      "stale",
+      "crashed",
+      "detached"
+    ],
+    "listedTerminalRuntimeStatuses": [
+      "archived",
+      "crashed",
+      "dead",
+      "disposed",
+      "exited",
+      "failed",
+      "stale",
+      "stopped",
+      "terminal",
+      "terminated"
+    ],
+    "turnOutcome": [
+      "completed",
+      "failed",
+      "interrupted",
+      "zombied",
+      "reaped"
+    ],
+    "submissionOutcome": [
+      "landed",
+      "not_written",
+      "lost"
+    ],
+    "activeTurnState": [
+      "accepted",
+      "started"
+    ]
+  },
+  "semanticKinds": [
+    {
+      "kind": "submission.admitted",
+      "payloadFields": [
+        "submissionId",
+        "inputId",
+        "door",
+        "class",
+        "origin"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "submission.settled",
+      "payloadFields": [
+        "submissionId",
+        "door",
+        "class",
+        "origin",
+        "outcome",
+        "reason",
+        "disposition"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "turn.started",
+      "payloadFields": [
+        "startedAt"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "turn.ended",
+      "payloadFields": [
+        "invocationId",
+        "outcome",
+        "code",
+        "message",
+        "reason",
+        "retryable",
+        "submissionIds",
+        "prompts",
+        "finalText",
+        "finalTextTruncated",
+        "contextReading"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "turn.awaiting_input",
+      "payloadFields": [],
+      "passthroughPayload": true
+    },
+    {
+      "kind": "turn.attention",
+      "payloadFields": [],
+      "passthroughPayload": true
+    },
+    {
+      "kind": "seat.created",
+      "payloadFields": [
+        "reason"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "seat.archived",
+      "payloadFields": [
+        "reason"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "seat.reopened",
+      "payloadFields": [
+        "reason"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "seat.generation_rotated",
+      "payloadFields": [
+        "from",
+        "to",
+        "reason"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "runtime.started",
+      "payloadFields": [
+        "runtimeState",
+        "endReason"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "runtime.ended",
+      "payloadFields": [
+        "runtimeState",
+        "endReason"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "runtime.detached",
+      "payloadFields": [
+        "runtimeState",
+        "endReason"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "runtime.attached",
+      "payloadFields": [
+        "runtimeState",
+        "endReason"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "conversation.cleared",
+      "payloadFields": [
+        "reason"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "conversation.compacted",
+      "payloadFields": [
+        "reason"
+      ],
+      "passthroughPayload": false
+    },
+    {
+      "kind": "seat.handoff.changed",
+      "payloadFields": [],
+      "passthroughPayload": true
+    },
+    {
+      "kind": "seat.work.changed",
+      "payloadFields": [],
+      "passthroughPayload": true
+    },
+    {
+      "kind": "seat.disposition.changed",
+      "payloadFields": [],
+      "passthroughPayload": true
+    },
+    {
+      "kind": "seat.metadata.changed",
+      "payloadFields": [],
+      "passthroughPayload": true
+    },
+    {
+      "kind": "seat.annotation.changed",
+      "payloadFields": [],
+      "passthroughPayload": true
+    },
+    {
+      "kind": "seat.changed",
+      "payloadFields": [
+        "cause"
+      ],
+      "passthroughPayload": false
+    }
+  ],
+  "rawToSemantic": [
+    {
+      "rawKind": "broker.submission.milestone",
+      "semanticKind": "submission.admitted",
+      "condition": "payload.milestone == \"accepted\" && payload.repeated == null"
+    },
+    {
+      "rawKind": "submission.settled",
+      "semanticKind": "submission.settled",
+      "condition": null
+    },
+    {
+      "rawKind": "turn.started",
+      "semanticKind": "turn.started",
+      "condition": null
+    },
+    {
+      "rawKind": "turn.completed",
+      "semanticKind": "turn.ended",
+      "condition": null
+    },
+    {
+      "rawKind": "turn.zombied",
+      "semanticKind": "turn.ended",
+      "condition": null
+    },
+    {
+      "rawKind": "turn.reaped",
+      "semanticKind": "turn.ended",
+      "condition": null
+    },
+    {
+      "rawKind": "turn.awaiting_input",
+      "semanticKind": "turn.awaiting_input",
+      "condition": null
+    },
+    {
+      "rawKind": "turn.attention",
+      "semanticKind": "turn.attention",
+      "condition": null
+    },
+    {
+      "rawKind": "session.created",
+      "semanticKind": "seat.created",
+      "condition": "generation <= 1 && payload.priorHostSessionId == null"
+    },
+    {
+      "rawKind": "session.created",
+      "semanticKind": "seat.generation_rotated",
+      "condition": "generation > 1 || payload.priorHostSessionId != null"
+    },
+    {
+      "rawKind": "session.archived",
+      "semanticKind": "seat.archived",
+      "condition": null
+    },
+    {
+      "rawKind": "session.reopened",
+      "semanticKind": "seat.reopened",
+      "condition": null
+    },
+    {
+      "rawKind": "runtime.created",
+      "semanticKind": "runtime.started",
+      "condition": null
+    },
+    {
+      "rawKind": "runtime.terminated",
+      "semanticKind": "runtime.ended",
+      "condition": null
+    },
+    {
+      "rawKind": "runtime.dead",
+      "semanticKind": "runtime.ended",
+      "condition": null
+    },
+    {
+      "rawKind": "runtime.crashed",
+      "semanticKind": "runtime.ended",
+      "condition": null
+    },
+    {
+      "rawKind": "runtime.stale",
+      "semanticKind": "runtime.ended",
+      "condition": null
+    },
+    {
+      "rawKind": "runtime.detached",
+      "semanticKind": "runtime.detached",
+      "condition": null
+    },
+    {
+      "rawKind": "runtime.attached",
+      "semanticKind": "runtime.attached",
+      "condition": null
+    },
+    {
+      "rawKind": "context.cleared",
+      "semanticKind": "conversation.cleared",
+      "condition": null
+    },
+    {
+      "rawKind": "context.compacted",
+      "semanticKind": "conversation.compacted",
+      "condition": null
+    },
+    {
+      "rawKind": "session.handoff.changed",
+      "semanticKind": "seat.handoff.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.work.changed",
+      "semanticKind": "seat.work.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "participant.disposition_changed",
+      "semanticKind": "seat.disposition.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.metadata.changed",
+      "semanticKind": "seat.metadata.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.annotation.changed",
+      "semanticKind": "seat.annotation.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.changed",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.continuation_changed",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.continuation_dropped",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.retired",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.restart_armed",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.restart_cancelled",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.restart_executed",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.restart_failed",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.force_new_session",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.generation_auto_rotated",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "session.retitled",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "runtime.presentation",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "runtime.ensured",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "runtime.restarted",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "runtime.reassociated",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "runtime.settled",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "runtime.interrupted",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "turn.input_resumed",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "turn.accepted",
+      "semanticKind": "seat.changed",
+      "condition": null
+    },
+    {
+      "rawKind": "participant.address_released",
+      "semanticKind": "seat.changed",
+      "condition": null
+    }
+  ],
+  "seatRecord": {
+    "fields": {
+      "scopeRef": "string",
+      "laneRef": "string",
+      "sessionRef": "string",
+      "nodeId": "string",
+      "agentRef": "string|null",
+      "projectRef": "string|null",
+      "taskId": "string|null",
+      "identity": "object|null",
+      "kind": "string|null",
+      "title": "string|null",
+      "metadata": "object",
+      "hostSessionId": "string",
+      "generation": "integer",
+      "priorHostSessionId": "string|null",
+      "createdAt": "string",
+      "hasRun": "boolean",
+      "hasResumableContinuation": "boolean",
+      "sessionState": "sessionState",
+      "runtimeState": "runtimeState",
+      "runtimeEndReason": "runtimeEndReason|null",
+      "capabilities": "capabilities",
+      "windowUntil": "string|null",
+      "activeRuntimeId": "string|null",
+      "runtimeId": "string|null",
+      "runtimeStatus": "string|null",
+      "activeInvocationId": "string|null",
+      "execution": "object|null",
+      "executionMode": "string|null",
+      "transport": "string|null",
+      "attach": "attach|null",
+      "hrcpty": "hrcpty|null",
+      "tmux": "tmux|null",
+      "activeTurn": "activeTurn|null",
+      "lastTurn": "lastTurn|null",
+      "lastMessage": "lastMessage|null",
+      "contextReading": "contextReading|null",
+      "lastTurnAt": "string|null",
+      "lastActivityAt": "string|null",
+      "work": "object|null",
+      "workEtag": "integer|null",
+      "disposition": "string|null",
+      "dispositionAt": "string|null",
+      "attention": "object|null",
+      "handoff": "handoff|null",
+      "armedRestart": "armedRestart|null",
+      "openAsks": "object|null",
+      "asOfHrcSeq": "integer",
+      "displayRef": "string",
+      "status": "string",
+      "summaryStatus": "string",
+      "sessionStatus": "string",
+      "effectiveStatus": "string",
+      "lastHrcSeq": "integer",
+      "latestEvent": "latestEvent|null",
+      "runtimes": "array<runtime>",
+      "generations": "array<generation>"
+    },
+    "nested": {
+      "capabilities": {
+        "steer": "boolean",
+        "literalInput": "boolean",
+        "queueInput": "boolean",
+        "imageInput": "boolean",
+        "interrupt": "boolean",
+        "canStartTurn": "boolean",
+        "reason": "string|null"
+      },
+      "activeTurn": {
+        "turnId": "string|null",
+        "runId": "string|null",
+        "state": "activeTurnState",
+        "startedAt": "string|null"
+      },
+      "lastTurn": {
+        "turnId": "string|null",
+        "runId": "string|null",
+        "outcome": "turnOutcome",
+        "endedAt": "string",
+        "hrcSeq": "integer",
+        "submissionIds": "array<string>"
+      },
+      "lastMessage": {
+        "role": "string",
+        "preview": "string|null",
+        "at": "string",
+        "hrcSeq": "integer"
+      },
+      "contextReading": {
+        "turnId": "string",
+        "usedTokens": "integer",
+        "observedAt": "string",
+        "windowTokens": "integer?",
+        "model": "object?"
+      },
+      "handoff": {
+        "id": "string",
+        "state": "string",
+        "expiresAt": "string|null"
+      },
+      "armedRestart": {
+        "state": "string",
+        "armedAt": "string",
+        "onBehalfOf": "string|null"
+      },
+      "latestEvent": {
+        "kind": "string",
+        "at": "string",
+        "preview": "string|null"
+      },
+      "attach": {
+        "transport": "string",
+        "node": "string",
+        "streams": "array<string>",
+        "modes": "array<string>"
+      },
+      "hrcpty": {
+        "socketPath": "string",
+        "supervisorPid": "integer",
+        "attachCommand": "string|null"
+      },
+      "tmux": {
+        "socketPath": "string",
+        "attachTarget": "string"
+      },
+      "runtime": {
+        "runtimeId": "string",
+        "hostSessionId": "string",
+        "scopeRef": "string",
+        "laneRef": "string",
+        "sessionRef": "string",
+        "nodeId": "string",
+        "agentRef": "string|null",
+        "projectRef": "string|null",
+        "generation": "integer",
+        "transport": "string|null",
+        "harness": "string|null",
+        "provider": "string|null",
+        "execution": "object|null",
+        "status": "string|null",
+        "runtimeState": "runtimeState",
+        "runtimeEndReason": "runtimeEndReason|null",
+        "statusChangedAt": "string|null",
+        "createdAt": "string|null",
+        "lastActivityAt": "string|null",
+        "supportsInflightInput": "boolean",
+        "controllerKind": "string|null",
+        "contextReading": "contextReading|null",
+        "attach": "attach|null",
+        "hrcpty": "hrcpty|null",
+        "tmux": "tmux|null",
+        "identity": "object|null",
+        "title": "string|null",
+        "operatorSurfaces": "array<object>",
+        "presentation": "object|null",
+        "metadata": "object"
+      },
+      "generation": {
+        "hostSessionId": "string",
+        "generation": "integer",
+        "createdAt": "string",
+        "runtimeIds": "array<string>"
+      },
+      "missingSeat": {
+        "scopeRef": "string",
+        "laneRef": "string"
+      }
+    },
+    "responses": {
+      "seatsGet": {
+        "nodeId": "string",
+        "ledgerIncarnationId": "string",
+        "headHrcSeq": "integer",
+        "seat": "seatRecord"
+      },
+      "seatsRead": {
+        "nodeId": "string",
+        "ledgerIncarnationId": "string",
+        "headHrcSeq": "integer",
+        "seats": "array<seatRecord>",
+        "missing": "array<missingSeat>"
+      },
+      "seatsPage": {
+        "nodeId": "string",
+        "ledgerIncarnationId": "string",
+        "headHrcSeq": "integer",
+        "seats": "array<seatRecord>",
+        "nextCursor": "string|null"
+      }
+    }
+  },
+  "activityFrame": {
+    "fields": {
+      "scopeRef": "string",
+      "laneRef": "string",
+      "hostSessionId": "string",
+      "generation": "integer",
+      "runtimeId": "string|null",
+      "turnId": "string|null",
+      "asOfHrcSeq": "integer",
+      "lastHrcSeq": "integer",
+      "latestEvent": "latestEvent|null",
+      "lastActivityAt": "string|null",
+      "contextReading": "contextReading|null"
+    }
+  },
+  "peerRoutes": [
+    "GET /v1/federation/health",
+    "GET /v1/seats/get",
+    "POST /v1/seats/read",
+    "GET /v1/seats/page",
+    "POST /v1/runtimes/read",
+    "GET /v1/sessions/work",
+    "PUT /v1/sessions/work",
+    "GET /v1/sessions/metadata",
+    "PATCH /v1/sessions/metadata",
+    "GET /v1/sessions/annotations",
+    "PUT /v1/sessions/annotations",
+    "POST /v1/sessions/annotations/delete",
+    "POST /v1/sessions/annotations/act",
+    "GET /v1/sessions",
+    "GET /v1/sessions/get",
+    "GET /v1/sessions/generations",
+    "GET /v1/sessions/page",
+    "POST /v1/sessions/member-continuities/read",
+    "POST /v1/sessions/annotation-presence/read",
+    "GET /v1/sessions/facets",
+    "POST /v1/sessions/resolve",
+    "GET /v1/events/tail",
+    "GET /v1/events/page",
+    "GET /v1/events/bounded-stream",
+    "GET /v1/runs",
+    "GET /v1/transcript-turns",
+    "POST /v1/federation/locate",
+    "POST /v1/federation/observed-runtimes",
+    "POST /v1/federation/exact-start",
+    "POST /v1/federation/establish",
+    "POST /v1/federation/server-lifecycle",
+    "POST /v1/federation/interrupt",
+    "POST /v1/federation/steer",
+    "POST /v1/federation/seat-image",
+    "POST /v1/federation/seat-summon",
+    "POST /v1/federation/seat-door",
+    "POST /v1/federation/seat-op",
+    "GET /v1/seat-handoffs",
+    "GET /v1/node/load",
+    "GET /v1/seat-handoffs/get",
+    "GET /v1/runtimes",
+    "GET /v1/sessions/revival",
+    "GET /v1/sessions/by-host/:hostSessionId",
+    "POST /v1/federation/history/replicate",
+    "POST /v1/federation/history/query",
+    "POST /v1/federation/history/checkpoint",
+    "GET /v1/federation/stream"
+  ]
+}

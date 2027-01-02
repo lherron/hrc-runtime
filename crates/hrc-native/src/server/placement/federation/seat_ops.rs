@@ -310,6 +310,9 @@ pub static ROUTES: &[Route] = &[
     row("POST", "/v1/internal/mail/stop-decision", Local(HOOK)),
     row("POST", "/v1/internal/mail/hint-decision", Local(HOOK)),
     // Many seats at once.
+    row("GET", "/v1/seats/get", Local("Answers for this node only; a client asks each node directly.")),
+    row("POST", "/v1/seats/read", NotSeat),
+    row("GET", "/v1/seats/page", NotSeat),
     row("POST", "/v1/runtimes/read", NotSeat),
     row("GET", "/v1/runtimes/live-refs", NotSeat),
     row("POST", "/v1/sessions/read", NotSeat),

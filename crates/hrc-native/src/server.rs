@@ -79,6 +79,8 @@ mod submission_loss;
 #[path = "server/broker/sweeps.rs"]
 mod sweeps;
 
+#[path = "server/projection/contract.rs"]
+mod contract;
 #[path = "server/projection/lifecycle_events.rs"]
 mod events;
 #[path = "server/projection/evidence.rs"]
@@ -109,6 +111,8 @@ mod seat_stream_carry;
 mod seat_streams;
 #[path = "server/projection/seat_work.rs"]
 mod seat_work;
+#[path = "server/projection/seats.rs"]
+mod seats;
 #[path = "server/projection/sessions.rs"]
 mod sessions;
 #[path = "server/projection/streams.rs"]
@@ -577,6 +581,12 @@ async fn dispatch_inner(server: &Shared, request: Request, local_only: bool) -> 
         federation::bindings(server).await
     } else if method == Method::GET && uri.path() == "/v1/federation/runtimes" {
         federation::runtimes(server, &query, uri.query()).await
+    } else if method == Method::GET && uri.path() == seats::ROUTE_GET {
+        seats::get(server, &query)
+    } else if method == Method::POST && uri.path() == seats::ROUTE_READ {
+        seats::read(server, &body)
+    } else if method == Method::GET && uri.path() == seats::ROUTE_PAGE {
+        seats::page(server, &query)
     } else if method == Method::GET
         && matches!(uri.path(), "/v1/sessions/page" | "/v1/sessions/facets")
     {
@@ -1044,7 +1054,7 @@ async fn status(
     let db = server.read()?;
     let binary = env::current_exe().map_err(anyhow::Error::from)?;
     let mut value = json!({"ok":true,"uptime":server.started.elapsed().as_secs(),"startedAt":server.started_at,"runtimeRoot":server.runtime,"stateRoot":server.state,"socketPath":server.runtime.join("hrc.sock"),"listenSocketPath":server.runtime.join("hrc.sock"),"dbPath":server.state.join("state.sqlite"),"cwd":env::current_dir().map_err(anyhow::Error::from)?,"binaryPath":binary,"packagePath":binary.parent(),"release":server.release.status(),"aspToolchain":{"toolchainRootActive":false,"binaries":[]},"aspd":aspd,"sessionCount":db.count("sessions")?,"runtimeCount":db.count("runtimes")?,"apiVersion":env!("HRC_API_VERSION"),"eventLoop":server.event_loop.lock().unwrap().snapshot(),"lastRestart":lifecycle::rows::last_restart(&db.sqlite)?,"node":server.federation.config.summary(),"mailKicker":"absent"});
-    value["capabilities"] = json!({"semanticCore":{"sessions":true,"ensureRuntime":false,"dispatchTurn":true,"inFlightInput":true,"capture":true,"attach":true,"clearContext":true},"platform":{"appOwnedSessions":false,"appHarnessSessions":false,"commandSessions":true,"literalInput":true,"surfaceBindings":true,"legacyLocalBridges":[]},"bridgeDelivery":{"actualPtyInjection":false,"enter":false,"oobSuffix":false,"freshnessFence":false},"backend":{"tmux":tmux},"serverLifecycle":!server.front,"selfRestart":true,"sessionRestart":true,"federatedSessionRead":true,"runtimeListOmitState":true});
+    value["capabilities"] = json!({"semanticCore":{"sessions":true,"ensureRuntime":false,"dispatchTurn":true,"inFlightInput":true,"capture":true,"attach":true,"clearContext":true},"platform":{"appOwnedSessions":false,"appHarnessSessions":false,"commandSessions":true,"literalInput":true,"surfaceBindings":true,"legacyLocalBridges":[]},"bridgeDelivery":{"actualPtyInjection":false,"enter":false,"oobSuffix":false,"freshnessFence":false},"backend":{"tmux":tmux},"serverLifecycle":!server.front,"selfRestart":true,"sessionRestart":true,"federatedSessionRead":true,"runtimeListOmitState":true,"seatRecord":true});
     if let Some(peer_health) = peer_health {
         value["peerHealth"] = peer_health.into();
     }

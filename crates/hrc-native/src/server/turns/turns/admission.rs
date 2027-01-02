@@ -320,7 +320,7 @@ pub fn active_broker_runtime(
     }
     Ok(found)
 }
-fn admission_classes(conn: &rusqlite::Connection, rt: &db::Rt) -> Option<Vec<String>> {
+pub(crate) fn admission_classes(conn: &rusqlite::Connection, rt: &db::Rt) -> Option<Vec<String>> {
     let inv = db::invocation(conn, rt.active_invocation_id.as_deref()?)
         .ok()
         .flatten()?;

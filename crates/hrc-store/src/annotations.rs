@@ -360,6 +360,22 @@ impl Store {
         append_session_event(db, &subject.session, kind, &payload)
     }
 
+    /// Read the whole `hrc/asks/open` seat annotation for `(scope, lane)` in the
+    /// exact shape `/v1/sessions/annotations` returns, or `None` if absent.
+    pub fn open_asks_annotation(&self, scope: &str, lane: &str) -> Result<Option<Value>> {
+        let lane = self.annotation_lane(scope, lane)?;
+        Ok(self
+            .sqlite
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM seat_annotations WHERE scope_ref=? AND lane_ref=? AND host_session_id='' AND ns='hrc' AND kind='asks' AND id='open'"
+                ),
+                params![scope, lane],
+                row_value,
+            )
+            .optional()?)
+    }
+
     /// Every annotation on the continuity matching `filter`, in key order
     /// (seat subjects first, then by generation session, ns, kind, id).
     pub fn list_annotations(

@@ -196,6 +196,35 @@ fn run_active(status: &str) -> bool {
 }
 
 /// The seat is mid-turn: its invocation or last seat probe reports a live
+/// turn, or an active run (other than `exclude_run_id`) owns the runtime.
+/// Shared by `turn_live` and seat `capabilities.canStartTurn`.
+pub(crate) fn runtime_turn_live(
+    conn: &rusqlite::Connection,
+    rt: &db::Rt,
+    invocation: Option<&str>,
+    exclude_run_id: Option<&str>,
+) -> anyhow::Result<bool> {
+    if let Some(invocation) = invocation {
+        if db::invocation(conn, invocation)?.is_some_and(|i| {
+            i.invocation_state == "turn_active" || i.invocation_state == "awaiting_input"
+        }) {
+            return Ok(true);
+        }
+        let probe = &rt.state_object()["brokerDispatchDiagnostics"]["liveSeatProbe"];
+        if probe["invocationId"] == invocation
+            && (probe["state"] == "turn-active" || probe["state"] == "turn-observed")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(match rt.active_run_id.as_deref() {
+        Some(active) if exclude_run_id != Some(active) => db::run(conn, active)?
+            .is_some_and(|r| r.completed_at.is_none() && run_active(&r.status)),
+        _ => false,
+    })
+}
+
+/// The seat is mid-turn: its invocation or last seat probe reports a live
 /// turn, or another active run owns the runtime. A steer then joins that turn.
 fn turn_live(
     conn: &rusqlite::Connection,
@@ -206,20 +235,7 @@ fn turn_live(
     let Some(current) = db::runtime(conn, &rt.runtime_id)? else {
         return Ok(false);
     };
-    if db::invocation(conn, invocation)?.is_some_and(|i| i.invocation_state == "turn_active") {
-        return Ok(true);
-    }
-    let probe = &current.state_object()["brokerDispatchDiagnostics"]["liveSeatProbe"];
-    if probe["invocationId"] == invocation
-        && (probe["state"] == "turn-active" || probe["state"] == "turn-observed")
-    {
-        return Ok(true);
-    }
-    Ok(match current.active_run_id.as_deref() {
-        Some(active) if active != run_id => db::run(conn, active)?
-            .is_some_and(|r| r.completed_at.is_none() && run_active(&r.status)),
-        _ => false,
-    })
+    runtime_turn_live(conn, &current, Some(invocation), Some(run_id))
 }
 
 /// Commit the run and its input identity before offering the input to the broker.

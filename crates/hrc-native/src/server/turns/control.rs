@@ -142,6 +142,24 @@ fn known(server: &Shared, runtime_id: &str) -> Result<db::Rt, ApiError> {
         )
     })
 }
+/// Shared admission check for `POST /v1/interrupt`: whether interrupting this
+/// runtime would dispatch an interrupt now (matching `interrupt` / `interrupt_headless`).
+pub fn can_interrupt_runtime(rt: &db::Rt) -> bool {
+    if lease::unavailable(&rt.status) {
+        return false;
+    }
+    if rt.controller_kind.as_deref() == Some("harness-broker") {
+        return rt.active_run_id.is_some();
+    }
+    if hrcpty::substrate(rt).is_some() {
+        return true;
+    }
+    if rt.transport == "tmux" {
+        return tmux_pane(rt).is_ok();
+    }
+    rt.active_run_id.is_some()
+}
+
 /// requireRuntime: a known runtime in an available status.
 fn available(rt: db::Rt) -> Result<db::Rt, ApiError> {
     if lease::unavailable(&rt.status) {

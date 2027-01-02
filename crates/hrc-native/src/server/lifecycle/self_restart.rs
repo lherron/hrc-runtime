@@ -421,6 +421,19 @@ fn dispatch(server: &Shared, intent: Intent, seq: i64) {
 }
 
 /// The seat row's view of a module intent (T-14486 `armedRestart`).
+pub fn armed_restart_for_host(server: &super::Server, host: &str) -> Option<Value> {
+    let intents = server.self_restart.intents.lock().unwrap();
+    match intents.get(host).map(|i| &i.source) {
+        Some(Source::Module(m)) => Some(json!({
+            "state": if m.executing { "executing" } else { "armed" },
+            "armedAt": m.armed_at,
+            "onBehalfOf": m.on_behalf_of
+        })),
+        _ => None,
+    }
+}
+
+/// The seat row's view of a module intent (T-14486 `armedRestart`).
 pub fn armed_restart(server: &super::Server, rows: &mut [Value]) {
     let intents = server.self_restart.intents.lock().unwrap();
     if intents.is_empty() {

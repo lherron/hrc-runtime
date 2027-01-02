@@ -22,8 +22,11 @@ use serde_json::{Map, Value, json};
 /// Labels for metrics and the capability test only. The `match` in
 /// `route_request` decides what a peer is served. What a peer may do to a seat
 /// is the `seat_ops` table, and a test there holds the two together.
-pub const ROUTE_KEYS: [&str; 44] = [
+pub const ROUTE_KEYS: [&str; 47] = [
     "GET /v1/federation/health",
+    "GET /v1/seats/get",
+    "POST /v1/seats/read",
+    "GET /v1/seats/page",
     "POST /v1/runtimes/read",
     "GET /v1/sessions/work",
     "PUT /v1/sessions/work",
@@ -214,6 +217,13 @@ fn local_nodes(uri: &Uri) -> Uri {
         .unwrap_or_else(|_| uri.clone())
 }
 
+#[cfg(test)]
+pub(crate) async fn route_for_test(server: &Shared, peer: &str, request: Request) -> Response {
+    route_request(server, peer, request)
+        .await
+        .unwrap_or_else(|_| refusal(StatusCode::BAD_REQUEST, "invalid_request", json!({})))
+}
+
 // Keep peer method/path validation and dispatch together as one protocol route table.
 #[allow(clippy::too_many_lines)]
 async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<Response, Invalid> {
@@ -286,7 +296,7 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
                 "startedAt": server.started_at,
                 "observedAt": timestamp(),
                 // Only what this daemon serves; the rest is absent, not false.
-                "capabilities": {"locate":true,"health":true,"runtimeProjection":true,"federatedSessionRead":true,"exactStart":true,"fencedSteer":true,"seatImage":true,"seatForward":true,"sessionReplace":true,"seatOps":seat_ops,"streams":["pty","screen"]},
+                "capabilities": {"locate":true,"health":true,"runtimeProjection":true,"federatedSessionRead":true,"exactStart":true,"fencedSteer":true,"seatImage":true,"seatForward":true,"sessionReplace":true,"seatRecord":true,"seatOps":seat_ops,"streams":["pty","screen"]},
             });
             let caps = health["capabilities"].as_object_mut().unwrap();
             // Bun's capability order: runtimeProjection, collectiveHistory, ...,
@@ -340,6 +350,10 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
                     }
                 }),
             )
+        }
+        ("GET", crate::server::seats::ROUTE_GET | crate::server::seats::ROUTE_PAGE)
+        | ("POST", crate::server::seats::ROUTE_READ) => {
+            Ok(local(server, method, uri, &headers, Body::from(body)).await)
         }
         ("GET" | "PUT", "/v1/sessions/work")
         | ("GET" | "PATCH", "/v1/sessions/metadata")
@@ -700,7 +714,7 @@ mod tests {
 
     #[test]
     fn allowlist_names_the_session_writes_once() {
-        assert_eq!(ROUTE_KEYS.len(), 44);
+        assert_eq!(ROUTE_KEYS.len(), 47);
         assert_eq!(
             ROUTE_KEYS.iter().collect::<HashSet<_>>().len(),
             ROUTE_KEYS.len()

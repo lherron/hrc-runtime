@@ -4,7 +4,7 @@
 pub mod admission;
 pub(in crate::server) mod early_steer;
 pub mod parse;
-pub(super) mod route;
+pub(crate) mod route;
 pub(super) mod startup_timing;
 pub use route::publish_presentation;
 
