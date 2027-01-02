@@ -48,12 +48,19 @@ fn filters(input: &HashMap<String, String>, excluded: &str) -> (String, Vec<SqlV
     let mut predicates = vec!["scope_ref NOT LIKE 'app:%'".to_owned()];
     let mut values = Vec::new();
     // Every word of `q` appears somewhere in the name, in any order and case.
+    // A word that starts a scopeRef is matched against the scopeRef: hrc-ios
+    // looks seats up that way.
     for word in input
         .get("q")
         .into_iter()
         .flat_map(|q| q.split_whitespace())
     {
-        predicates.push(format!("{SEAT_NAME} LIKE ? ESCAPE '\\'"));
+        let field = if word.starts_with("agent:") {
+            "scope_ref"
+        } else {
+            SEAT_NAME
+        };
+        predicates.push(format!("{field} LIKE ? ESCAPE '\\'"));
         values.push(SqlValue::Text(format!(
             "%{}%",
             word.replace('\\', "\\\\")
@@ -440,6 +447,10 @@ mod search_tests {
             ("T-02039/triage", "calchas"),
             ("~probe", "neon"),
             ("mable neon", ""),
+            // The phone looks a seat up by its whole scopeRef.
+            ("agent:neon:project:hrc-runtime:task:T-18597", "neon"),
+            ("agent:calchas:project:wrkq", "calchas"),
+            ("agent:neon:project:loggia:task:T-18597", ""),
             // The fixed words of a scopeRef and the main lane are not in the name.
             ("agent", ""),
             ("project", ""),

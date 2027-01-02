@@ -30,6 +30,7 @@ export type SessionPageFilters = {
   /**
    * Words that must all appear in the seat's name, `agent@project:task/role~lane`
    * (no lane when it is main), in any order and case.
+   * A word that starts with `agent:` is matched against the whole scopeRef.
    */
   q?: string | undefined
   agentId?: string | undefined
