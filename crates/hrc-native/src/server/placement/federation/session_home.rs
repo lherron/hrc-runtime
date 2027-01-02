@@ -13,7 +13,8 @@ use std::{
 };
 
 // Remote binding changes have no push notification. Expiry bounds that stale
-// window; local placement and registry commits invalidate immediately.
+// window; local placement, registry commits and a summon forwarded from here
+// invalidate immediately.
 const MAX_AGE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]

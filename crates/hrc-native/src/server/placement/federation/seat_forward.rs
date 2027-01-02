@@ -292,11 +292,14 @@ pub async fn forward_summon(
     if let Some(caller) = caller {
         envelope["caller"] = json!(caller);
     }
-    let (status, answer) =
-        sender::send(server, &SEAT_SUMMON, home, envelope.to_string(), |_, _| {
-            true
-        })
-        .await
+    let sent = sender::send(server, &SEAT_SUMMON, home, envelope.to_string(), |_, _| {
+        true
+    })
+    .await;
+    // The seat may have a home now. The "unbound" read before this summon must
+    // not answer for its first restart or archive.
+    server.federation.invalidate_session_home();
+    let (status, answer) = sent
         .map_err(|failure| not_run(server, &SEAT_SUMMON, scope, home, failure))?
         .into_json();
     if status.is_success() && answer["result"].is_object() {
