@@ -270,7 +270,7 @@ whether pending mail should hold the turn open.
 - **The `hrc` CLI** (`crates/hrc-cli`), the operator's way into the same
   daemon, including `hrc attach`, which attaches to a live runtime.
 - **Federation.** Placement on another node, and summoning a seat whose home
-  is svc or hrcdev.
+  is svc or alphawin.
 - **Codex drivers.** This view covers `claude-code-tmux` only. The broker
   also carries `codex-cli-tmux`, `codex-app-server`, `codex-desktop`,
   `pi-tui-tmux`, `muse-*` and `arris-resident`.

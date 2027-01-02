@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Deploys svc, max3, alphawin. Order "migration", for a release that
 # carries a store migration, also runs schema-compare.py against each node's
-# store before moving to the next. hrcdev is not in the chain while its VM is
-# off (Lance, 2026-12-23); when it is back it goes first for a migration and
-# after max3 for a code release.
+# store before moving to the next.
 # This runs under macOS /bin/bash 3.2: no ${x^^}, no associative arrays.
 set -euo pipefail
 

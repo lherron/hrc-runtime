@@ -1,35 +1,24 @@
 # Fleet deployment
 
 How HRC nodes are deployed and kept at parity: the three-process node, the
-`just deploy-*` recipes and their guards, supervisors, and the hrcdev Tart VM.
+`just deploy-*` recipes and their guards, and supervisors.
 Moved from the root `AGENTS.md`. The authoritative build/deploy digest is
 `~/praesidium/build_deploy_guide.md`; daemon operation is in
 [operations-runbook.md](operations-runbook.md).
 
-Three logical nodes build from their own checkouts. **svc** runs
-on `mini` (user `lherron`), **max3** is a separate workstation, and
-**hrcdev** is a Tart guest VM hosted on max3.
-Use `just deploy-svc`, `deploy-max3`, or `deploy-hrcdev` to
+Two logical nodes build from their own checkouts: **svc** runs
+on `mini` (user `lherron`) and **max3** is a separate workstation.
+Use `just deploy-svc` or `deploy-max3` to
 target one node. Alphawin consumes a Windows release built on max3 via
 `just deploy-alphawin`. Use `just fleet-status` for a read-only parity table and
 `just deploy-fleet` to bring svc to the builds max3 is running,
 and alphawin to max3's HRC build.
 
-**hrcdev is off and out of the multi-node recipes** (Lance, 2026-12-23). Its VM
-is stopped and its disk image is kept off max3. `deploy-fleet` and
-`deploy-chain` skip it, and `fleet-status` shows it as unreachable. When it is
-back, run `just deploy-hrcdev` to catch it up, then put it back in both recipes:
-first for a store migration, after max3 for a code release. Move
-its ASPD to agent-spaces `2d5e8118` or later before anyone pulls `var/agents`
-there. An older ASPD ignores `placement-defaults.toml`, and the profiles no
-longer repeat what that file sets.
-
-While it is off it is also not a peer (2027-01-01), so no node reports it as
-failing. A seat whose home is hrcdev is refused, never started elsewhere. To
-bring it back, copy the `peers.hrcdev` entry from
-`var/state/hrc/federation.json.bak-20270101-pre-hrcdev-removal` into
-`federation.json` on max3, svc and alphawin (each node's token differs), then
-restart HRC there. Drop `delta` from hrcdev's own `federation.json`.
+**hrcdev is retired** (Lance, 2027-01-02). It was a Tart macOS guest VM on max3.
+Its disk image stays on the NAS, and the restore steps are in
+`infra/truenas/AGENTS.md`. `fd6b9547` is the last commit with its deploy recipe
+and with the guard that kept its publishes on its own registry. A seat whose
+recorded home is hrcdev is refused, never started elsewhere.
 
 **delta was removed from the fleet** (Lance, 2026-12-30). It was an x86_64 Linux
 laptop with a power controller fault that kept dropping its CPU to 400 MHz. Its
@@ -65,7 +54,7 @@ live probe (`DOWN` when unreachable). The `INJECTOR` column is gone: ACP stopped
 the mail injector on every node on 2026-11-12 and read `absent` on each.
 
 **Targets are parameters, and `@max3` is the interesting default.**
-`deploy-svc` and `deploy-hrcdev` default every target to
+`deploy-svc` defaults every target to
 `@max3`, the builds max3 is *running right now*. HRC
 `.release.hrcBuild.sourceCommit` and aspd
 `.api.aspd.release.sourceCommit` — read on the driver and handed to the node as
@@ -88,7 +77,7 @@ each node's schema before advancing.
 
 **Only max3 publishes.** `deploy-max3`, and the max3 leg of `deploy-fleet`,
 publish the selected release to the fleet registry after the restart readback
-(`just _publish-selected-release`). The svc and hrcdev legs are `no-publish`.
+(`just _publish-selected-release`). The svc leg is `no-publish`.
 The recipe refuses canonical publication from any node other than max3.
 
 Deployment preflight status reads retry up to five times, three seconds apart,
@@ -114,7 +103,7 @@ Readback searches the plist's current owner log and, if needed, its rotated
 a deployment failure and reports the log paths searched, including for a deploy
 that reuses an already-current daemon.
 
-**Cold-start check after a deploy.** "Cold start a :minisvc / :hrcdev clod" means
+**Cold-start check after a deploy.** "Cold start a :minisvc clod" means
 prove a fresh birth on that node answers mail. First make the seat cold: `hrc
 target locate clod@hrc-runtime:<seat> --json` and read
 `.peerResolution.location.observed.runtimes`. A `ready` runtime would be reused,
@@ -288,6 +277,10 @@ restart. `fleet-status` prints `BUN-LAYOUT`, which reads `canonical` or names th
 stray copy or plist. Bump bun fleet-wide in one pass (same version and revision
 on every node, `bun --revision`), never with a node-local `bun upgrade`.
 
+**Hooks run on every node.** Shebangs in `var/agents/spaces/**/hooks` use
+`python3`, never a minor version such as `python3.12`: a node without that
+version fails every hook with exit 127.
+
 **Supervisors.** Darwin nodes run as console user `lherron` under
 **gui LaunchAgents** in `gui/<uid>`. `hrc server stop|restart` is a thin
 client of the daemon's lifecycle endpoint: the daemon decides authority from
@@ -296,18 +289,8 @@ daemon (T-09861). Changing plist env = edit `EnvironmentVariables`
 **and reload the job** (`launchctl bootout gui/<uid>/<label>`, then `bootstrap
 gui/<uid> <plist>`) — `restart`/`kickstart` do NOT re-read the plist.
 
-hrcdev's `com.praesidium.hrc-server` job is **not** unsupervised: the claim that it ran with no
-plist, orphaned to PID 1, was wrong and is what let T-07957 pass as a green deploy
-over a detached daemon carrying none of the plist's environment. Until T-07958 it
-also declared a second, root `/Library/LaunchDaemons` job for the same label; that
-is retired (`.retired-T07958`). Its gui LaunchAgent carries
-`VERDACCIO_REGISTRY=http://127.0.0.1:4873/`, but that value never reaches an
-agent shell. Publish containment is enforced at the publish boundary instead,
-keyed on node identity: `scripts/lib/publish-containment.ts` lists `hrcdev` in
-`CONTAINED_NODE_IDS` and refuses any non-loopback publish from it, with no
-override flag (T-07959). `deploy-hrcdev` names the loopback registry explicitly
-for its `just install`. If a node ever
-declares two jobs for one label again, pick one — `hrc server restart` refuses
+If a node ever
+declares two jobs for one label, pick one — `hrc server restart` refuses
 to self-daemonize past an unloaded LaunchAgent (T-07957), so the deploy lane
 stays red until it is resolved.
 
@@ -373,45 +356,9 @@ keep their executable until the seat restarts.
 - `launchd-install` manages only auxiliary jobs; the native owner plist is node-maintained
   by `hrc-owner.sh`, with no checkout template.
 
-## hrcdev — the Tart VM (max3)
+## Claude credentials
 
-**"hrcdev" in this repo always means the Tart macOS guest VM hosted on max3.** It
-is a full logical node: roster id `hrcdev`, its own checkout at
-`~/praesidium/hrc-runtime`, its own atomic releases, its own daemon, and its own
-deploy recipe (`just deploy-hrcdev`).
-
-The old **`hrc-dev` lane** (a `git archive` export at
-`~/praesidium/var/install/hrc-dev/tree` run by LaunchAgent `com.praesidium.hrc-dev`)
-was retired 2026-10-02 (T-10025 follow-up, Lance). Nothing should run HRC from it;
-"hrcdev" only ever means the VM.
-
-Tart macOS guest, `ssh hrcdev` (or `ssh lherron@192.168.50.45`). ssh timing out
-while `tart list` says **running** means the vmnet bridge lost its uplink —
-`ifconfig bridge100` shows `member: vmenet0` with no `member: en7`. It is not
-tailscale and not guest sleep. Fix without restarting the guest: `sudo ifconfig
-bridge100 addm en7` (macOS uses `addm`/`deletem`). LaunchAgent
-`com.praesidium.hrcdev-vm-watchdog` (300s) auto-repairs; log
-`var/logs/hrcdev-vm-watchdog.log`.
-
-**Guest provisioning is not a copy of max3** — the guest was built credential-native
-(T-07279/T-07281), so host-only conveniences are absent and host-only workarounds
-linger. Two traps that cost real time:
-
-- **Never deliver a Claude token through a shim, shell profile or node-wide variable.**
-  hrcdev once had a `~/.local/bin/claude` zsh shim that exported
-  `CLAUDE_CODE_OAUTH_TOKEN`. ASP launch artifacts put it in `argv[0]`, so every
-  harness session got an inference-only token and `claude auth login` could not
-  bring `/remote-control` back. Tokens now come only from the file described in
-  [Claude credentials](#claude-credentials).
-- **Do not pin interpreter minor versions in agent-home hooks.** max3 has
-  `~/.local/bin/python3.12`; the guest has only `python3` (3.14). A
-  `#!/usr/bin/env python3.12` shebang in the shared `defaults` hooks made every
-  PostToolUse hook exit 127 on the guest. Shebangs in `var/agents/spaces/**/hooks`
-  are fleet-wide — keep them at `python3`.
-
-### Claude credentials
-
-max3 uses a normal `claude auth login`. mini and hrcdev share one one-year
+max3 uses a normal `claude auth login`. mini uses a one-year
 `claude setup-token` (Lance rulings 2026-12-06 and 2026-12-09), because a login ends 30 days
 after its browser sign-in and refreshing it does not extend that.
 
@@ -420,21 +367,20 @@ broker reads it at each managed Claude launch and sets `CLAUDE_CODE_OAUTH_TOKEN`
 for that launch only. Without the file the launch uses the node's login. An empty
 or unreadable file fails the launch with an error naming the path. The directory
 is mode 0700 and the file 0600, one line. Any process running as that user can
-read it. Never put the value in mail, a task, argv, a plan or a log.
+read it. Never put the value in mail, a task, argv, a plan or a log, and never
+deliver it through a shim, shell profile or node-wide variable: every session
+then gets an inference-only token and `claude auth login` cannot fix it.
 
 Seats on a token have no Remote Control, Claude in Chrome or claude.ai connectors;
 they start normally and ignore `--remote-control`. `claude` run by hand or by a
 script outside HRC still uses the node's login.
 
 - **Add or rotate:** on max3, Lance runs `claude setup-token`, copies the token it
-  prints, and runs `just claude-token <mini|hrcdev>` in this checkout for each
-  node. That writes the file from the clipboard without showing it. Alternatively,
-  write one node and copy it node to node with
-  `ssh hrcdev 'cat ~/.config/praesidium/claude-oauth-token' | ssh <node> ...`,
-  keeping the file's modification time, which the check reads as the mint date.
-  Restart that node's Claude seats, since a running seat keeps the
-  credential it started with. Then revoke the old token from his Claude account. Revoking the shared token
-  cuts off both nodes at once.
+  prints, and runs `just claude-token mini` in this checkout. That writes the
+  file from the clipboard without showing it. The check reads the file's
+  modification time as the mint date. Restart that node's Claude seats, since a running seat keeps the
+  credential it started with. Then revoke the old token from his Claude account. The retired
+  hrcdev image probably still holds a copy of the token.
 - **Switch back to a login:** delete the file, run `claude auth login` in the
   node's own session if the stored login has lapsed, and restart its Claude seats.
 - **Check:** Lance watches expiry himself (2026-12-09). `scripts/claude-auth-expiry.py`

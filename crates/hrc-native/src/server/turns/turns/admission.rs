@@ -895,7 +895,7 @@ pub(crate) mod tests {
     ) -> anyhow::Result<(fixture::ScratchStore, Shared)> {
         build(mode, configured, ("test-node", "config"), lock)
     }
-    /// `server` as a node whose id is declared, as svc and hrcdev are.
+    /// `server` as a node whose id is declared, as svc is.
     pub(crate) fn server_on_node(node_id: &str) -> anyhow::Result<(fixture::ScratchStore, Shared)> {
         let lock = crate::server::store_lock::StoreLock::new;
         build("off", false, (node_id, "declared"), lock)

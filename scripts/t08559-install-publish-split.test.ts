@@ -24,7 +24,6 @@ describe('T-08559 install and canonical publication boundary', () => {
     expect(selectedReleasePublisher).toContain("1|'dry-run=1') args+=(--dry-run)")
     expect(recipeBody('deploy-max3')).toContain('"publish"')
     expect(recipeBody('deploy-svc')).toContain('"no-publish"')
-    expect(recipeBody('deploy-hrcdev')).toContain('"no-publish"')
     // T-11930: the deploy lane publishes from its shared readback, after the
     // restart and the release identity assertion, and only from max3.
     const deployNode = recipeBody('_deploy-node')

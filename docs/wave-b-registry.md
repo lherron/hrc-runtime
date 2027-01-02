@@ -1,7 +1,6 @@
 # Verdaccio single-authority contract
 
-Mini is the sole authority for shared releases. The hrcdev guest has a
-separate loopback registry for isolated work.
+Mini is the sole authority for shared releases.
 
 ## Authority and topology
 
@@ -62,38 +61,9 @@ just publish
 For HRC, `just install` selects a local atomic release and does not write the
 registry. Only max3's `just publish` may advance the canonical HRC `latest`
 tuple; its selected release must be pushed and contained by `origin/main`.
-Linked worktrees retain their isolated `worktree` channel. The svc, hrcdev
+Linked worktrees retain their isolated `worktree` channel. The svc
 and alphawin deployment lanes (`just _deploy-node … no-publish`) consume
 explicit HRC targets and do not publish the shared tuple.
-
-## Publish containment: hrcdev
-
-`hrcdev` — the Tart macOS guest hosted on max3 — is NOT an authorized publisher
-to mini. It is a disposable node that gets rebuilt and broken deliberately, so
-nothing it mints may become a version the rest of the fleet installs. Its
-publishes go to its own Verdaccio at `http://127.0.0.1:4873/`.
-
-Containment is enforced at the publish boundary, not by environment. The guest's
-supervisor plist declares `VERDACCIO_REGISTRY=http://127.0.0.1:4873/`, but that
-value stops at the harness broker and never reaches an agent shell, so every
-seat on the guest published straight to mini (T-07959; the T-07958 verification
-deploy minted 11 guest-built packages as `0.1.0-dev.20260903203541 --tag latest`
-on mini before this was found). `scripts/lib/publish-containment.ts` therefore
-resolves the local `nodeId` — running daemon, else the declared `nodeId` in the
-federation config, else the hostname — and refuses a non-loopback publish from a
-contained node before anything touches the registry.
-
-There is no override flag. `just deploy-hrcdev` names the loopback registry
-explicitly for the guest-side install. An agent or operator publishing a
-noncanonical worktree package set on the guest passes it the same way:
-
-```bash
-VERDACCIO_REGISTRY=http://127.0.0.1:4873/ just publish-worktree
-```
-
-Only an operator can change the guest’s role. A change to the declared
-`nodeId` in the federation config requires an authorized restart because
-the running daemon takes precedence over the file.
 
 ## Canonical service supervision
 

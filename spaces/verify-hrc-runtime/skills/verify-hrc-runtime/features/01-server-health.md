@@ -63,8 +63,8 @@ daemon `crates/hrc-native/src/main.rs` (`server serve` dispatch), `server.rs` (`
   (2026-12-14, `T-16515/01-server-health/drive-extra.txt`). With only one of `HRC_KEEPER_SOCKET`/`HRC_KEEPER_GRANT` set
   every `hrc` command prints `Error: keeper_invalid_configuration`, rc 1. The binary also carries offline verbs that run before CLI dispatch:
   `rusthrc store migrate|state|backup` (feature 6) and `rusthrc federation rebuild-registry` (feature 5).
-- `~/.bun/bin/hrc server restart|stop --reason`: operator only. Four Mable seats, in any project and on
-  any node, hold the authority: `:primary`, `:alphawin`, `:minisvc`, `:hrcdev` (`lifecycle/authority.rs`).
+- `~/.bun/bin/hrc server restart|stop --reason`: operator only. Three Mable seats, in any project and on
+  any node, hold the authority: `:primary`, `:alphawin`, `:minisvc` (`lifecycle/authority.rs`).
   Named here, never driven.
 - The daemon log: live `~/praesidium/var/logs/hrc-runtime/rusthrc-owner.log`, JSON lines `{ts, server:"rusthrc",
   level, component, event, data}`; a scratch logs to stdout, kept by `hv` as `/tmp/hv/<name>/serve.log`.
@@ -158,9 +158,9 @@ curl -s --unix-socket ~/praesidium/var/run/hrc/hrc.sock http://hrc/v1/status | j
 - **`federation-peer:` rows are back on native** (a46bdc4f): live doctor printed `+ federation-peer:svc` and
   `+ federation-peer:hrcdev (healthy, answered … in 1ms)` (2026-11-09, again 2026-11-16), and since T-14846 added the
   Linux node also `+ federation-peer:delta` (2026-11-30, T-14885), and since T-16419 the Windows node
-  `+ federation-peer:alphawin` (4 peers, 2026-12-14). hrcdev's VM has been off since 2026-12-23, so its row is
-  `~ federation-peer:hrcdev (unreachable … probe timed out)` and `doctor --strict` exits 1; plain `doctor` still exits 0
-  (2026-12-28). Each probe also logs
+  `+ federation-peer:alphawin` (4 peers, 2026-12-14). A node that is off reads
+  `~ federation-peer:<node> (unreachable … probe timed out)` and `doctor --strict` exits 1; plain `doctor` still exits 0
+  (2026-12-28). hrcdev and delta are retired, so svc and alphawin are the peers now. Each probe also logs
   `federation.peer.probe` in `rusthrc-owner.log`. The scratch (single-node) has none.
 - **A scratch logs one `kernel.start_failed` at boot, and that is normal.** Its error is "kernel runtime root must be
   <root>/run/hrc", because an `hv` root ends in `/run`: a scratch has no kernel socket, so `prae` can't be pointed at one.

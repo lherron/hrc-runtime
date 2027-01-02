@@ -10,8 +10,8 @@ provenance: authored
 
 # HRC runtime operations runbook
 
-Current operations for the native `rusthrc` daemon and `hrc` CLI. max3, svc
-(mini), and hrcdev use the native owner under the launchd label
+Current operations for the native `rusthrc` daemon and `hrc` CLI. max3 and svc
+(mini) use the native owner under the launchd label
 `com.praesidium.hrc-server`.
 
 ## Runtime locations and owner readback
@@ -40,7 +40,7 @@ hrc server status --json
 agree. These are nested fields; a missing field is not a successful check.
 
 The owner log currently differs by node: max3 uses
-`~/praesidium/var/logs/hrc-runtime/rusthrc-owner.log`; svc and hrcdev use
+`~/praesidium/var/logs/hrc-runtime/rusthrc-owner.log`; svc uses
 `~/praesidium/var/logs/rusthrc-owner.log`. `hrc-owner.sh log-path` reads the
 node's installed plist. On max3, launchd sends both stdout and stderr to
 `rusthrc-owner.log`. The structured log uses JSON lines with `ts`, `level`,
@@ -138,14 +138,14 @@ the daemon.
 
 For fleet changes follow [fleet-deployment.md](https://github.com/lherron/hrc-runtime/blob/main/docs/fleet-deployment.md):
 `just deploy-max3` advances and publishes max3 first. `just deploy-svc`
-and `just deploy-hrcdev` consume `@max3` without publication.
+consumes `@max3` without publication.
 `just deploy-fleet` resolves targets from what max3 is running. Use `just fleet-status` for the
 HRC, aspd, and kernel readbacks. Parity means matching source commits, not
 per-node set versions.
 
-**Restart authority.** Four Mable seats may restart shared services on any node,
-from any project: `mable@<project>:primary`, `:alphawin`, `:minisvc`
-and `:hrcdev` (Lance, 2026-12-25 and 2026-12-30). HRC gives all four the same authority: stop
+**Restart authority.** Three Mable seats may restart shared services on any node,
+from any project: `mable@<project>:primary`, `:alphawin`
+and `:minisvc` (Lance, 2026-12-25 and 2027-01-02). HRC gives all three the same authority: stop
 or restart HRC on any node, and end, clear or drop the continuation of any seat
 on any node.
 Every other seat is refused, including Mable's task seats. Lance retains

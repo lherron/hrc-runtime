@@ -174,9 +174,9 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
   agent:stella:project:voxelworld:task:primary-nova-2` read `authority bound, source ledger`, home max3 (2026-12-28).
 - A scope that is not an agent's (`server:hrc`) is unbound without asking the registry since 0a9ed31a:
   `GET /v1/sessions/get?scopeRef=server:hrc` was a 404 `unknown_host_session` in 0.3 ms (2026-12-28).
-- **hrcdev reads `unreachable` because its VM is off** (Lance, 2026-12-23), so `sessions/facets` says `complete: false`
-  and `doctor --strict` exits 1 (2026-12-28). It is not a fault until that node is back. delta still answers, though the
-  multi-node deploy recipes skip it (feature 6).
+- **max3's peers are svc and alphawin.** delta was retired on 2026-12-30 and hrcdev on 2027-01-02, so a dated reading
+  below or above that lists them is history. A peer that is off makes `sessions/facets` say `complete: false` and
+  `doctor --strict` exit 1.
 - Peer runtime rows carry `contextReading` (5a55d927, T-16967): `runtime list --all-nodes` on 2026-12-21 had it on 3 of
   20 svc rows and 4 of 38 alphawin rows, while local rows (here and in `runtime list`) never carry it (0 of 3725; read
   it with `runtime inspect`).
@@ -187,7 +187,7 @@ hv run <name> -- ~/.bun/bin/hrc server status --json | jq -c .node
 bound to its home node with nothing observed here (its reads answering `x-hrc-home-node`), and
 `--fail-on-skew` exits 0 where doctor's `placement-skew` reports no disagreement; `target bindings`
 `scan.scanned` agrees with doctor's binding count when neither scan was cut (11851 = 11851 on 2026-12-21; births between the two reads can put them a few apart); doctor shows one `federation-peer:` row per peer; `runtime list
---all-nodes` shows every peer that is on `answered` on a rerun (hrcdev is off since 2026-12-23); the scratch shows derived, single-node, no bindings, no TCP listener.
+--all-nodes` shows every peer that is on `answered` on a rerun; the scratch shows derived, single-node, no bindings, no TCP listener.
 
 Driven 2026-12-28 (T-17823 upkeep, live read-only + native scratch, both release-20261227050647312-72593, 90fd93c2):
 `~/praesidium/var/wrkq-artifacts/T-17823/05-placement-federation` (`--fail-on-skew` rc 0 on minisvc; bindings 12673 =

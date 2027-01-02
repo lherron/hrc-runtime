@@ -338,16 +338,13 @@ deploy-max3 ref="origin/main" aspd="origin/main" restart="wait":
 deploy-svc ref="@max3" aspd="@max3" restart="wait":
     @just _deploy-node "mini" "svc" "{{ ref }}" "{{ aspd }}" "{{ restart }}" "no-publish"
 
-# `hrcdev` here is the Tart macOS guest VM hosted on max3 (`ssh hrcdev`), not the
-# retired ~/praesidium/var/install/hrc-dev lane. See docs/fleet-deployment.md.
-
-# Put the `claude setup-token` value on the clipboard onto a satellite (mini or hrcdev); Lance runs it
+# Put the `claude setup-token` value on the clipboard onto a satellite (mini); Lance runs it
 claude-token host:
     #!/usr/bin/env bash
     set -euo pipefail
     case '{{ host }}' in
-      mini|hrcdev) ;;
-      *) echo "claude-token: host must be mini or hrcdev" >&2; exit 2 ;;
+      mini) ;;
+      *) echo "claude-token: host must be mini" >&2; exit 2 ;;
     esac
     # A terminal wraps the token over lines, so drop all whitespace.
     token="$(pbpaste | tr -d '[:space:]')"
@@ -358,10 +355,6 @@ claude-token host:
     printf '%s\n' "$token" | ssh '{{ host }}' 'set -e; umask 077; d=$HOME/.config/praesidium; mkdir -p "$d"; chmod 700 "$d"; cat > "$d/.claude-oauth-token.tmp"; mv -f "$d/.claude-oauth-token.tmp" "$d/claude-oauth-token"; ls -l "$d/claude-oauth-token"'
     pbcopy </dev/null
     echo "claude-token: written on {{ host }}; clipboard cleared"
-
-# Deploy to the hrcdev logical node (the Tart guest VM on max3)
-deploy-hrcdev ref="@max3" aspd="@max3" restart="wait":
-    @just _deploy-node "hrcdev" "hrcdev" "{{ ref }}" "{{ aspd }}" "{{ restart }}" "no-publish"
 
 # Cross-compile and package a pushed Windows release on max3.
 [positional-arguments]
@@ -428,8 +421,7 @@ refresh-owner-exe node mode="render" restart="wait":
     case "$node" in
       max3) ssh_target=max3 ;;
       svc) ssh_target=mini ;;
-      hrcdev) ssh_target=hrcdev ;;
-      *) echo "refresh-owner-exe: unknown node ${node} (max3, svc, hrcdev)" >&2; exit 2 ;;
+      *) echo "refresh-owner-exe: unknown node ${node} (max3, svc)" >&2; exit 2 ;;
     esac
     case '{{ mode }}' in render | apply) ;; *) echo 'refresh-owner-exe: mode must be render or apply' >&2; exit 2 ;; esac
     case '{{ restart }}' in
@@ -493,7 +485,7 @@ fleet-status:
       fi'
 
     # A bare local probe is only the max3 row when this driver is max3. Every
-    # other driver reaches max3 over ssh, so a local hrcdev daemon cannot make a
+    # other driver reaches max3 over ssh, so a local svc daemon cannot make a
     # healthy-looking max3 row. The other rows already have explicit targets,
     # and this helper keeps the same direct invocation for an operator on max3.
     run_on_node() {
@@ -547,7 +539,6 @@ fleet-status:
     printf '%-8s %-12s %-10s %-10s %-8s %-8s %-28s %s\n' NODE STATUS HRC ASPD OWNER CLI KERNEL COHERENCE
     probe max3 'max3'
     probe svc 'mini'
-    probe hrcdev 'hrcdev'
     probe alphawin 'alphawin'
 
     # Harness tool versions. Read through a LOGIN shell so PATH matches what the
@@ -588,7 +579,6 @@ fleet-status:
     printf '\n%-8s %-10s %-10s %s\n' NODE BUN CODEX CLAUDE
     tools max3 'max3'
     tools svc 'mini'
-    tools hrcdev 'hrcdev'
     tools alphawin 'alphawin'
 
     # Bun install layout (T-08855). The fleet runs one bun: ~/.bun/bin/{bun,bunx},
@@ -623,7 +613,6 @@ fleet-status:
     printf '\n%-8s %s\n' NODE BUN-LAYOUT
     layout max3 'max3'
     layout svc 'mini'
-    layout hrcdev 'hrcdev'
 
 # Print the hrc source commit max3's daemon is currently running.
 #
@@ -786,10 +775,10 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
 
     # `ssh host cmd` gets a non-interactive, non-login shell, which reads only
     # ~/.zshenv. svc's does not add ~/.bun/bin or Homebrew, so `hrc` and `just`
-    # are both MISSING over ssh there while they resolve fine on hrcdev.
+    # are both MISSING over ssh there while they resolve fine in a login shell.
     # Prepend the canonical locations rather than requiring every node's dotfiles
     # to agree. `just install` builds rusthrc and hrc-pty, so cargo is required too:
-    # rustup-init puts it in ~/.cargo/bin, Homebrew's keg-only rustup (hrcdev)
+    # rustup-init puts it in ~/.cargo/bin, Homebrew's keg-only rustup
     # in /opt/homebrew/opt/rustup/bin.
     export PATH="$HOME/.bun/bin:$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
     if [[ "$platform" == Linux ]]; then
@@ -870,7 +859,7 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
     # A sole node (raspd serves alone, frontDoor.sole) keeps a stale
     # supervisor.label, and `aspd-activate` is not proven to keep sole mode.
     # So there aspd is current when it serves the target, and any other sha
-    # refuses instead of reinstalling (mable@hrc-runtime:hrcdev, 2026-11-17).
+    # refuses instead of reinstalling (2026-11-17).
     # The job that owns the public socket: raspd on a fronted Linux node.
     aspd_serving_label="$aspd_label"
     if [[ "$platform" == Linux ]]; then
@@ -1000,19 +989,9 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
       [[ "$(git rev-parse HEAD)" == "$target_sha" ]] ||
         fail 'checkout did not reach the target revision'
 
-      # Publish containment (T-07959). hrcdev is a disposable Tart guest that
-      # reaches BOTH its own Verdaccio and the shared fleet registry, so its
-      # publishes must stay on loopback; the publish boundary refuses a non-loopback
-      # target from that node and there is no override flag. The guest plist declares
-      # this same value, but plist env stops at the broker and never reaches an agent
-      # shell — which is why the lane names it here instead of inheriting it.
-      install_env=(env)
-      if [[ "$expected_node" == hrcdev ]]; then
-        install_env=(env VERDACCIO_REGISTRY=http://127.0.0.1:4873/)
-      fi
       # stdin is the rest of this script (`ssh … bash -s`): any child that reads
       # it — rbuild's ssh to build1 does — swallows the DEPLOY_* lines below.
-      "${install_env[@]}" just install no-sync=1 </dev/null
+      just install no-sync=1 </dev/null
       # T-09861: the restart does NOT run here. This ssh shell has no runtime
       # identity, so the daemon would refuse it; the invoking seat restarts this
       # node through the lifecycle endpoint (`--node`) between the two ssh phases.
@@ -1030,7 +1009,7 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
     # Install and restart stay ONE recipe invocation. The restart runs in THIS
     # process — the invoking seat, with its own runtime identity and daemon-minted
     # lifecycle credential — through the lifecycle endpoint: local for max3,
-    # `--node` over federation for svc/hrcdev. Running a recipe grants nothing: an
+    # `--node` over federation for a satellite. Running a recipe grants nothing: an
     # unauthorized caller gets its install and a non-zero exit with the refusal.
     target_sha="$(sed -n 's/^DEPLOY_TARGET_SHA=//p' "$phase1_log" | tail -1)"
     aspd_sha="$(sed -n 's/^DEPLOY_ASPD_SHA=//p' "$phase1_log" | tail -1)"

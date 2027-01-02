@@ -101,10 +101,10 @@ hv run t-xxxxx -- ~/.bun/bin/hrc doctor       # scratch: single-node, no binding
 
 On max3 `~/.bun/bin/hrc doctor` prints one `+ placement-policy` row counting dormant bindings whose declared policy
 is unreadable (499 on 2026-12-07, 505 on 2026-12-14, 507 on 2026-12-21, 536 on 2026-12-28) and one `+ federation-peer:<node>` row per peer (`~` for a
-node that is off, as hrcdev has been since 2026-12-23). It warns (`~ placement-policy`,
+node that is off). It warns (`~ placement-policy`,
 one row per cause) only for bindings with a live runtime, which is registry data, and `~ placement-skew` when a busy
 host cuts the 20 s bindings scan (feature 5). Neither is a reason to stop, and
-`--strict` turns them into exit 1 (rc 1 on 2026-12-28 for hrcdev, feature 1). Every `~/.bun/bin/hrc server status
+`--strict` turns them into exit 1 (rc 1 on 2026-12-28 for a node that was off, feature 1). Every `~/.bun/bin/hrc server status
 --json` path is nested (`.release.runningEqualsInstalled`, `.node.nodeId`); a top-level read answers `null`
 for a path that doesn't exist. `~/.bun/bin/hrc info` lists the paths.
 

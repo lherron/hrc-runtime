@@ -12,7 +12,6 @@ import {
   partitionInstallScope,
 } from './lib/install-source-scope'
 import { PRAESIDIUM_BUILD_FIELDS, parsePraesidiumBuild } from './lib/praesidium-build'
-import { assertPublishContainment } from './lib/publish-containment'
 import { activeRegistryUrl } from './lib/registry'
 
 const ROOT = resolve(import.meta.dir, '..')
@@ -716,9 +715,6 @@ async function verifyCanonicalPublishedSet(
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))
-  // Before ANYTHING touches the registry — pack, ping, or upload. A node under
-  // publish containment (T-07959) must fail before it can expose a tuple.
-  assertPublishContainment(REGISTRY)
   const canonical = options.selectedRelease
   const paths = selectedReleasePaths()
   const releaseLock = canonical ? await acquireInstallLock(paths.lockDir, ROOT) : undefined

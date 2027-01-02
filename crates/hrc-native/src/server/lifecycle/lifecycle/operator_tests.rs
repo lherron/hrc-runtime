@@ -105,16 +105,16 @@ async fn terminate_operator_authority() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Four Mable seats share one authority, in any project and on any node. No
+/// Three Mable seats share one authority, in any project and on any node. No
 /// other agent's seat, task seat or role-scoped seat has it.
 #[tokio::test]
 async fn terminate_mable_operator_seats() -> anyhow::Result<()> {
     for (node, scope, expected) in [
         ("max3", "agent:mable:project:fixture:task:alphawin", 200),
         ("max3", "agent:mable:project:fixture:task:minisvc", 200),
-        ("max3", "agent:mable:project:fixture:task:hrcdev", 200),
+        ("max3", "agent:mable:project:fixture:task:hrcdev", 403),
         ("max3", "agent:mable:project:fixture:task:delta", 403),
-        ("hrcdev", "agent:mable:project:fixture:task:minisvc", 200),
+        ("svc", "agent:mable:project:fixture:task:minisvc", 200),
         ("alphawin", "agent:mable:project:fixture:task:alphawin", 200),
         ("svc", "agent:test:project:fixture:task:minisvc", 403),
         ("alphawin", "agent:mable:project:fixture:task:T-12345", 403),

@@ -24,14 +24,14 @@ investigate it; selecting a winner would conceal split authority.
 1. Stop all registry writers and federation establishment on every node.
 2. Take WAL-aware SQLite backups of every node store, including a node that is
    switched off: a scope homed on a store you leave out is missing from the
-   rebuilt registry. Never copy a live `state.sqlite` without its WAL.
+   rebuilt registry. The retired hrcdev is left out on purpose. Never copy a live
+   `state.sqlite` without its WAL.
 3. Build a new registry at a fresh path:
 
    ```bash
    rusthrc federation rebuild-registry \
      /tmp/binding-registry.rebuilt.sqlite \
      /tmp/svc-state.sqlite \
-     /tmp/hrcdev-state.sqlite \
      /tmp/max3-state.sqlite \
      /tmp/alphawin-state.sqlite
    ```

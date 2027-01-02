@@ -88,10 +88,9 @@ Windows node: `scripts/windows-release.sh`, `scripts/hrc-owner.ps1`, `docs/fleet
   by `hrc-owner.sh`; the former tracked Bun owner template is deleted (T-13126).
 - **Needs operator, never driven by this skill:** `just install`, `hrc-owner.sh stage|boot-check|refresh-plist|offload-backups`,
   `just refresh-owner-exe`, `just publish`, `just deploy-chain <sha>` (svc → max3 → alphawin; `order=migration` adds a schema comparison after
-  each; alphawin is last because the desktop may be off, 34724486; hrcdev is out while its VM is off, 62634d74, and delta
-  until its power controller is reset, d7d2c169), `just deploy-fleet` (max3's build to svc and alphawin), `just
+  each; alphawin is last because the desktop may be off, 34724486), `just deploy-fleet` (max3's build to svc and alphawin), `just
   check-alphawin` (ends `deploy-alphawin` since cd12bf46: it starts a test seat there and opens terminals), `just build-windows|install-alphawin|
-  deploy-alphawin`, `just claude-token <host>` (Lance only: one setup-token shared by mini, hrcdev and delta; its
+  deploy-alphawin`, `just claude-token <host>` (Lance only: mini's setup-token; its
   read-only companion `scripts/claude-auth-expiry.py` answered "20 days left", rc 0, on 2026-12-14), `just deploy-delta` and `just install-systemd-owner`
   (the Linux node, T-14846: there the owner runs the release link under a systemd user unit,
   `systemd/praesidium-hrc.service`, not a signed fixed exe under launchd; `docs/fleet-deployment.md`), `just deploy-*` (stages only when `DEPLOY_RESTART_NEEDED=1` and
