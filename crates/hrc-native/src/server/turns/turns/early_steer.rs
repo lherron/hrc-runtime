@@ -13,25 +13,37 @@ pub(super) const INDETERMINATE: &str = "steer_delivery_indeterminate";
 
 pub(in crate::server) struct Pending {
     pub submission_id: String,
+    pub answer_at_admission: bool,
+    door: String,
     request: Value,
     sender: Mutex<Option<oneshot::Sender<Value>>>,
-    /// A fenced steer's hold on its (host session, key), from before the key
+    /// A keyed send's hold on its (scope, lane, key), from before the key
     /// lookup until its own admission is committed and a repeat can find it.
     key_gate: Mutex<Option<tokio::sync::OwnedMutexGuard<()>>>,
 }
 
 impl Pending {
-    pub fn new(request: Value, sender: oneshot::Sender<Value>) -> Self {
+    pub fn new(
+        door: String,
+        request: Value,
+        sender: oneshot::Sender<Value>,
+        answer_at_admission: bool,
+    ) -> Self {
         Self {
             submission_id: format!("hrc-{}", uuid::Uuid::new_v4()),
+            answer_at_admission,
+            door,
             request,
             sender: Mutex::new(Some(sender)),
             key_gate: Mutex::new(None),
         }
     }
 
-    pub async fn hold_key(&self, server: &Shared, host: &str, key: &str) {
-        let gate = crate::server::broker::keyed_gate(server, format!("steer\0{host}\0{key}")).await;
+    pub async fn hold_key(&self, server: &Shared, scope: &str, lane: &str, key: &str) {
+        let lane = hrc_store::storage_lane(lane);
+        let gate =
+            crate::server::broker::keyed_gate(server, format!("send\0{scope}\0{lane}\0{key}"))
+                .await;
         *self.key_gate.lock().unwrap() = Some(gate);
     }
 
@@ -48,7 +60,7 @@ impl Pending {
             "hostSessionId": session["hostSessionId"],
             "generation": session["generation"],
             "runtimeId": runtime,
-            "effectiveDoor": "steer",
+            "effectiveDoor": self.door,
             "replayed": false,
         });
         if let Some(fields) = report.as_object() {
@@ -79,12 +91,17 @@ impl Pending {
     }
 }
 
-/// Record the delivery result. A fenced steer proved `not_written` gives its
-/// key back in the same write, so a retry delivers once; every other result
-/// keeps the key, because the text may have landed.
-pub(super) fn finish(server: &Shared, run: &str, fenced: bool, result: &Result<Admit, ApiError>) {
-    let release_key = fenced
-        && matches!(result, Err(error) if matches!(admission::failed(error), admission::Outcome::Refused(_)));
+/// Record the delivery result. A keyed send proved `not_written` (an error
+/// with `deliveryEvidence: "not_written"` or a broker rejection) gives its key
+/// back in the same write, so a retry delivers once; every other result keeps
+/// the key, because the text may have landed.
+pub(super) fn finish(server: &Shared, run: &str, has_key: bool, result: &Result<Admit, ApiError>) {
+    let release_key = has_key
+        && match result {
+            Err(error) => admission::is_not_written(error),
+            Ok(Admit::Receipt(body, false, _)) => body["admission"] == "rejected",
+            _ => false,
+        };
     let result = match result {
         Ok(Admit::Receipt(body, false, door)) => {
             let mut result = json!({"body":body,"doorReport":door});
@@ -173,17 +190,47 @@ pub(super) fn keyed_run(
         .map_err(anyhow::Error::from)?)
 }
 
-/// Whether HRC committed this run's admission. It always does so before it
-/// offers the text to a broker, so `false` proves this attempt wrote nothing.
-pub(super) fn admitted(server: &Shared, run: &str) -> Result<bool, ApiError> {
+/// Look up an unfenced send's key across every host session of the seat
+/// (scope_ref, lane_ref), finding both fenced and unfenced attempts. If
+/// several host sessions hold the key, the newest attempt answers (T-18577).
+pub(super) fn keyed_run_on_seat(
+    server: &Shared,
+    scope: &str,
+    lane: &str,
+    key: &str,
+) -> Result<Option<String>, ApiError> {
+    let lane = hrc_store::storage_lane(lane);
+    Ok(server
+        .read()?
+        .sqlite
+        .query_row(
+            "SELECT run_id FROM runs
+             WHERE scope_ref=? AND lane_ref=? AND dispatch_idempotency_key=?
+             ORDER BY COALESCE(accepted_at, updated_at) DESC, generation DESC, rowid DESC
+             LIMIT 1",
+            params![scope, lane, key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(anyhow::Error::from)?)
+}
+
+/// Whether HRC committed a `runs` row for this run id. HRC always commits it
+/// before offering text to a broker (live input or start), so `false` proves
+/// this attempt wrote nothing (T-18577).
+pub(super) fn run_exists(server: &Shared, run: &str) -> Result<bool, ApiError> {
+    if run.is_empty() {
+        return Ok(false);
+    }
     Ok(crate::server::projection::db::exists(
         &server.read()?.sqlite,
-        "SELECT 1 FROM steer_admissions WHERE run_id=?",
+        "SELECT 1 FROM runs WHERE run_id=?",
         [run],
     )?)
 }
 
 pub(super) struct Stored {
+    pub request: Value,
     pub receipt: Value,
     pub route_result: Option<Value>,
     pub owner_epoch: String,
@@ -191,13 +238,18 @@ pub(super) struct Stored {
 
 pub(super) fn stored(server: &Shared, run: &str) -> Result<Option<Stored>, ApiError> {
     let db = server.read()?;
-    let row: Option<(String, Option<String>, String)> = db.sqlite.query_row(
-        "SELECT receipt_json,route_result_json,owner_epoch FROM steer_admissions WHERE run_id=?",
-        [run],
-        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
-    ).optional().map_err(anyhow::Error::from)?;
-    row.map(|(receipt, route_result, owner_epoch)| {
+    let row: Option<(String, String, Option<String>, String)> = db
+        .sqlite
+        .query_row(
+            "SELECT request_json,receipt_json,route_result_json,owner_epoch FROM steer_admissions WHERE run_id=?",
+            [run],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(anyhow::Error::from)?;
+    row.map(|(request, receipt, route_result, owner_epoch)| {
         Ok(Stored {
+            request: serde_json::from_str(&request).map_err(anyhow::Error::from)?,
             receipt: serde_json::from_str(&receipt).map_err(anyhow::Error::from)?,
             route_result: route_result
                 .as_deref()
@@ -212,6 +264,7 @@ pub(super) fn stored(server: &Shared, run: &str) -> Result<Option<Stored>, ApiEr
 
 pub(super) async fn replay(
     server: &Shared,
+    door: &str,
     run: &str,
     stage: &str,
     mut stored: Stored,
@@ -228,9 +281,10 @@ pub(super) async fn replay(
         })?;
         if let Some(mut result) = stored.route_result {
             if let Some(error) = result.get_mut("error") {
+                let not_written = error["detail"]["deliveryEvidence"] == admission::NOT_WRITTEN;
                 // Repeating again cannot learn more, so a caller may stop on
                 // this one reason. The first answer kept its own.
-                if error["detail"]["deliveryEvidence"] != admission::NOT_WRITTEN {
+                if !not_written {
                     if !error["detail"].is_object() {
                         error["detail"] = json!({});
                     }
@@ -242,6 +296,12 @@ pub(super) async fn replay(
                     .and_then(|n| StatusCode::from_u16(n as u16).ok())
                     .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                 if status == StatusCode::INTERNAL_SERVER_ERROR {
+                    if not_written {
+                        return Err(admission::not_written(admission::unavailable(
+                            "submission failed before delivery",
+                            json!({"runId":run}),
+                        )));
+                    }
                     return Err(admission::unavailable(
                         "steer delivery result could not be recorded",
                         json!({"runId":run,"reason":INDETERMINATE}),
@@ -249,11 +309,34 @@ pub(super) async fn replay(
                 }
                 return Ok((status, Json(json!({"error":error}))).into_response());
             }
-            let mut report = result["doorReport"].take();
-            report["responseStage"] = stage.into();
-            report["submissionId"] = stored.receipt["submissionId"].clone();
-            return super::wait_stage(server, result["body"].take(), stage, true, Some(report))
-                .await;
+            let mut body = result["body"].take();
+            if body["admission"] != "rejected" {
+                let (run_row, run_err) = super::run_error(server, run)?;
+                let current_stage = if run_row
+                    .as_ref()
+                    .and_then(|r| super::terminal_outcome(&r.status))
+                    .is_some()
+                {
+                    "terminal"
+                } else {
+                    "accepted"
+                };
+                body = super::public_body(body, current_stage, true, run_row.as_ref(), run_err);
+            }
+            let report = if door == "steer" {
+                let mut report = result["doorReport"].take();
+                if !report.is_object() {
+                    report = json!({"effectiveDoor": "steer"});
+                }
+                report["responseStage"] = stage.into();
+                if stored.request["waitFor"] == "admitted" || body["submissionId"].is_null() {
+                    report["submissionId"] = stored.receipt["submissionId"].clone();
+                }
+                Some(report)
+            } else {
+                None
+            };
+            return super::wait_stage(server, body, stage, true, report).await;
         }
         if stored.owner_epoch != server.started_at
             || !matches!(
@@ -266,5 +349,105 @@ pub(super) async fn replay(
                 json!({"runId":run,"submissionId":stored.receipt["submissionId"],"reason":INDETERMINATE}),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::turns::admission::tests::server;
+
+    #[test]
+    fn seat_key_lookup_spans_host_sessions_and_prefers_newest() -> anyhow::Result<()> {
+        let (_scratch, server) = server("off", false)?;
+        let scope = "agent:test:project:fixture:task:seat-key";
+        let (h1, h2) = server.write(|db| -> anyhow::Result<_> {
+            let s1 = db.create_session(scope, "main")?.0;
+            let h1 = s1["hostSessionId"].as_str().unwrap().to_owned();
+            let h2 = "hsid-gen2".to_owned();
+            db.sqlite.execute(
+                "INSERT INTO sessions(host_session_id,scope_ref,lane_ref,generation,status,created_at,updated_at)
+                 VALUES(?1,?2,'main',2,'active','2027-01-02T00:01:00.000Z','2027-01-02T00:01:00.000Z')",
+                params![h2, scope],
+            )?;
+            db.sqlite.execute(
+                "INSERT INTO runs(run_id,host_session_id,scope_ref,lane_ref,generation,transport,status,accepted_at,updated_at,dispatch_idempotency_key)
+                 VALUES('run-1',?1,?2,'main',1,'headless','completed','2027-01-02T00:00:01.000Z','2027-01-02T00:00:01.000Z','k1')",
+                params![h1, scope],
+            )?;
+            db.sqlite.execute(
+                "INSERT INTO runs(run_id,host_session_id,scope_ref,lane_ref,generation,transport,status,accepted_at,updated_at,dispatch_idempotency_key)
+                 VALUES('run-2',?1,?2,'main',2,'headless','completed','2027-01-02T00:01:01.000Z','2027-01-02T00:01:01.000Z','k1')",
+                params![h2, scope],
+            )?;
+            Ok((h1, h2))
+        })?;
+        // Per-host lookup stays scoped to each host session.
+        assert_eq!(
+            keyed_run(&server, &h1, "k1")
+                .map_err(|e| anyhow::anyhow!("{}", e.message))?
+                .as_deref(),
+            Some("run-1")
+        );
+        assert_eq!(
+            keyed_run(&server, &h2, "k1")
+                .map_err(|e| anyhow::anyhow!("{}", e.message))?
+                .as_deref(),
+            Some("run-2")
+        );
+        // Per-seat lookup finds the newest run across all host sessions.
+        assert_eq!(
+            keyed_run_on_seat(&server, scope, "lane:main", "k1")
+                .map_err(|e| anyhow::anyhow!("{}", e.message))?
+                .as_deref(),
+            Some("run-2")
+        );
+        // Freeing gen 2's key leaves gen 1's row visible to the seat lookup.
+        server.write(|db| {
+            db.sqlite.execute(
+                "UPDATE runs SET dispatch_idempotency_key=NULL WHERE run_id='run-2'",
+                [],
+            )
+        })?;
+        assert_eq!(
+            keyed_run_on_seat(&server, scope, "main", "k1")
+                .map_err(|e| anyhow::anyhow!("{}", e.message))?
+                .as_deref(),
+            Some("run-1")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn draining_refusal_proves_not_written_without_key_lookup() -> anyhow::Result<()> {
+        let (_scratch, server) = server("off", false)?;
+        let session = server
+            .write(|db| db.create_session("agent:test:project:fixture:task:drain", "main"))?
+            .0;
+        server
+            .lifecycle
+            .admission
+            .close(&json!({"operationId":"drain-test"}))
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        let req = admission::Request {
+            door: "submission",
+            intent: "steer",
+            target: admission::Target::Session(session),
+            fences: None,
+            idempotency_key: Some("k-drain"),
+            established: None,
+            fresh_context: None,
+            runtime_intent: None,
+            allow_stale_generation: false,
+            run_id: Some("run-drain".into()),
+            origin: None,
+        };
+        let (res, trace) = admission::admit(&server, &req).await;
+        let err = admission::send_refusal(&server, &req, &trace, res.err().expect("draining"));
+        let detail = err.detail.expect("detail");
+        assert_eq!(detail["deliveryEvidence"], admission::NOT_WRITTEN);
+        assert!(detail.get("keyLookup").is_none());
+        Ok(())
     }
 }

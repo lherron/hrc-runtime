@@ -444,7 +444,7 @@ def failures(f, ask, ops):
         f.bind(node, scope)
         seats[node] = {'scope': scope, 'ref': scope + '/lane:main', 'host': 'hsid-x', 'rt': 'rt-x'}
     for op in ops:
-        evidence = 'not_written' if op == 'literal-input' else None
+        evidence = 'not_written' if op in ('literal-input', 'steer') else None
         status, out = ask(op, seats['old'])
         f.check(f'old-home.upgrade-required.{op}', status == 409 and error(out) == 'peer_upgrade_required' and detail(out)['homeNodeId'] == 'old'
                 and detail(out).get('deliveryEvidence') == evidence, status=status, answer=out)

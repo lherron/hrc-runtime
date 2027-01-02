@@ -80,7 +80,15 @@ pub fn with_detail(mut error: ApiError) -> ApiError {
 /// All submission doors share Bun's API-error envelope; broker delivery remains
 /// entirely in turns/controller. In particular malformed JSON has detail: {}.
 pub async fn handle(server: &Shared, path: &str, body: &[u8]) -> Result<Response, ApiError> {
-    let value = super::parse_body(body).map_err(with_detail)?;
+    let is_send = matches!(path, "/v1/submissions/steer" | "/v1/submissions/enqueue");
+    let value = super::parse_body(body).map_err(|error| {
+        let error = with_detail(error);
+        if is_send {
+            super::turns::admission::not_written(error)
+        } else {
+            error
+        }
+    })?;
     let result = match path {
         "/v1/submissions/withdraw" => withdraw(server, value).await,
         "/v1/submissions/preempt/admission" => preempt_admission(server, value).await,

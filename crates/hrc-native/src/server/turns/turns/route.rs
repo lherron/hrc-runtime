@@ -389,7 +389,7 @@ async fn input_turn(
                 .then_some(invocation.as_str()),
             run_id: Some(o.run_id),
             submission_id: &minted,
-            require_minted_id: o.early_steer.is_some(),
+            require_minted_id: o.early_steer.is_some_and(|early| early.answer_at_admission),
             door,
             body: o.prompt,
             origin: &origin,

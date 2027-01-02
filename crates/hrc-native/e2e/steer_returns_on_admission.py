@@ -73,9 +73,7 @@ def main():
     clean = {k: v for k, v in os.environ.items() if not k.startswith(LEAK)}
     subprocess.run(['git', 'init', '-q'], cwd=root / PROJECT, check=True, env=clean)
     subprocess.run([str(binary), 'store', 'migrate', str(r.db_path)], cwd=REPO, check=True, capture_output=True, env=clean)
-    config = root / 'federation.json'
-    config.write_text(json.dumps({'nodeId': 'h12243', 'peers': {}, 'gate': {'mode': 'off'}}))
-    config.chmod(0o600)
+    config = root / 'no-federation.json'
     aspd_socket = root / 'aspd.sock'
     aspd = FakeAspd(aspd_socket, release, args.artifacts / 'fake-aspd.ndjson')
     env = dict(clean)

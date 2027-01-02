@@ -107,7 +107,7 @@ def main():
                     if row['event_kind']=='server.started':
                         assert payload['processStartedAt']==started_at
                         assert payload['release'] is None and payload['sourceCommit'] is None
-                        assert payload['storeSchema']=='0151_drop_session_index_event_trigger', payload
+                        assert payload['storeSchema']=='0152_runs_seat_idempotency_key', payload
                         payload['processStartedAt']='<owner startedAt>'
                     if row['event_kind']=='server.stopped':
                         seq = payload['shuttingDownHrcSeq']

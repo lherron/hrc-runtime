@@ -558,3 +558,14 @@ pub(super) fn m0151_drop_session_index_event_trigger(db: &Connection) -> anyhow:
     db.execute_batch("DROP TRIGGER session_index_hrc_event_insert;")?;
     Ok(())
 }
+
+/// T-18577: an unfenced keyed send looks its key up across every host session
+/// of the seat (scope_ref, lane_ref), finding both fenced and unfenced runs.
+pub(super) fn m0152_runs_seat_idempotency_key(db: &Connection) -> anyhow::Result<()> {
+    db.execute_batch(
+        "CREATE INDEX idx_runs_seat_dispatch_idempotency
+           ON runs(scope_ref, lane_ref, dispatch_idempotency_key)
+           WHERE dispatch_idempotency_key IS NOT NULL;",
+    )?;
+    Ok(())
+}

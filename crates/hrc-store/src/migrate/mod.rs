@@ -132,6 +132,11 @@ pub const FORWARD: &[Forward] = &[
         rebuild: false,
         apply: forward::m0151_drop_session_index_event_trigger,
     },
+    Forward {
+        id: "0152_runs_seat_idempotency_key",
+        rebuild: false,
+        apply: forward::m0152_runs_seat_idempotency_key,
+    },
 ];
 
 /// Who moved the store, recorded in the `store.migrated` row of an upgrade.

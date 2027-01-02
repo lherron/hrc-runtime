@@ -11,6 +11,7 @@ use std::time::Duration;
 const ACTIVE_RPC_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub const NOT_ACTIVE: &str = "broker_runtime_not_active";
+pub const INVOCATION_CHANGED: &str = "broker_invocation_changed";
 
 #[derive(Debug, Clone)]
 pub struct BrokerError {
@@ -27,12 +28,15 @@ impl BrokerError {
         }
     }
     /// Whether this failure proves the submission never reached the broker:
-    /// there was no binding to write it to, or the broker answered it with a
-    /// JSON-RPC error. A connection that closed, a timeout, and anything that
-    /// followed an unanswered attempt prove nothing (T-16601).
+    /// there was no binding to write it to, the checked invocation changed
+    /// before the write, or the broker answered it with a JSON-RPC error. A
+    /// connection that closed, a timeout, and anything that followed an
+    /// unanswered attempt prove nothing (T-16601, T-18577).
     pub fn not_written(&self) -> bool {
         self.detail[UNANSWERED] != true
-            && (self.code == NOT_ACTIVE || self.detail.get("brokerRpcCode").is_some())
+            && (self.code == NOT_ACTIVE
+                || self.code == INVOCATION_CHANGED
+                || self.detail.get("brokerRpcCode").is_some())
     }
 }
 
@@ -180,7 +184,7 @@ impl Submit<'_> {
             && invocation != expected
         {
             return Err(BrokerError {
-                code: "broker_invocation_changed".into(),
+                code: INVOCATION_CHANGED.into(),
                 message: "the checked broker invocation is no longer active".into(),
                 detail: json!({"expectedInvocationId":expected,"actualInvocationId":invocation}),
             });
@@ -595,6 +599,17 @@ mod tests {
         let error = steer(&server).await.unwrap_err();
         assert_eq!(error.code, "broker_steer_timeout");
         assert!(active(&server, "rt").is_none());
+    }
+
+    #[test]
+    fn invocation_changed_proves_not_written_only_before_an_unanswered_attempt() {
+        let changed = BrokerError {
+            code: INVOCATION_CHANGED.into(),
+            message: "changed".into(),
+            detail: json!({"expectedInvocationId":"inv-1","actualInvocationId":"inv-2"}),
+        };
+        assert!(changed.not_written());
+        assert!(!unanswered(changed).not_written());
     }
 
     mod tempdir {

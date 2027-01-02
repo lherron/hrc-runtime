@@ -62,6 +62,10 @@ pub struct Request<'a> {
     pub origin: Option<&'a Value>,
 }
 impl Request<'_> {
+    /// Whether this request is a steer or enqueue submission.
+    pub fn is_send(&self) -> bool {
+        self.door == "submission" && matches!(self.intent, "steer" | "enqueue")
+    }
     /// (expected host session, key) of a fenced steer; the parser requires both.
     fn steer_key(&self) -> Option<(&str, &str)> {
         if self.intent != "steer" {
@@ -119,6 +123,9 @@ pub struct Trace {
     lease: Option<crate::server::lifecycle::AdmissionLease>,
 }
 impl Trace {
+    pub fn key_lookup_missed(&self) -> bool {
+        self.key_lookup == KeyLookup::Miss
+    }
     fn push(&mut self, outcome: &'static str) {
         let step = STEPS[self.steps.len()];
         self.steps.push((step, outcome));
@@ -141,20 +148,30 @@ pub fn not_written(mut error: ApiError) -> ApiError {
     error
 }
 
-/// Say what a fenced steer's error proves (T-16601). With no admission
-/// committed for this run the text was never offered to a broker. `keyLookup`
-/// then tells the caller no earlier attempt under the key is on record here.
-pub fn fenced_refusal(
+/// Whether `error` carries typed proof that this attempt wrote nothing.
+pub fn is_not_written(error: &ApiError) -> bool {
+    error
+        .detail
+        .as_ref()
+        .is_some_and(|d| d["deliveryEvidence"] == NOT_WRITTEN)
+}
+
+/// Say what a refused steer or enqueue proves (T-16601, T-18577). HRC commits
+/// a `runs` row before offering text to a broker (live input or start), so no
+/// row for this run id proves nothing was written; if that read fails, nothing
+/// is claimed. `keyLookup: "miss"` adds that no earlier attempt under the key
+/// was found here.
+pub fn send_refusal(
     server: &Shared,
     req: &Request<'_>,
     trace: &Trace,
     mut error: ApiError,
 ) -> ApiError {
-    if req.steer_key().is_none() || trace.key_lookup == KeyLookup::Hit {
+    if !req.is_send() || trace.key_lookup == KeyLookup::Hit {
         return error;
     }
     let run = req.run_id.as_deref().unwrap_or("");
-    if matches!(super::early_steer::admitted(server, run), Ok(false)) {
+    if matches!(super::early_steer::run_exists(server, run), Ok(false)) {
         error = not_written(error);
     }
     if trace.key_lookup == KeyLookup::Miss
@@ -166,15 +183,23 @@ pub fn fenced_refusal(
     error
 }
 
+/// Mark a broker-rejected 200 steer or enqueue with `deliveryEvidence:
+/// "not_written"`, and `keyLookup: "miss"` when a keyed lookup ran and missed.
+pub fn mark_rejected_send(req: &Request<'_>, trace: &Trace, body: &mut Value) {
+    if !req.is_send() {
+        return;
+    }
+    body["deliveryEvidence"] = NOT_WRITTEN.into();
+    if trace.key_lookup == KeyLookup::Miss {
+        body["keyLookup"] = "miss".into();
+    }
+}
+
 /// A route that failed after admission: a refusal when the error carries
 /// typed not-written evidence, otherwise a possible write (timeouts, lost
 /// replies, anything unproven).
 pub fn failed(error: &ApiError) -> Outcome<'_> {
-    if error
-        .detail
-        .as_ref()
-        .is_some_and(|d| d["deliveryEvidence"] == NOT_WRITTEN)
-    {
+    if is_not_written(error) {
         Outcome::Refused(error)
     } else {
         Outcome::PossibleWrite(error)
@@ -385,16 +410,36 @@ fn resolve_fences_and_idempotency(
     };
     // A fenced steer's receipt outlives the generation it was sent to, so its
     // key is looked up under the expected host session before the fence.
+    // An unfenced keyed steer or enqueue looks its key up across the whole
+    // seat (all host sessions, fenced and unfenced alike), before any archived
+    // seat is reopened (T-18577).
+    let mut seat_key_checked = false;
     if let Some((host, key)) = req.steer_key() {
         if let Some(run_id) = super::early_steer::keyed_run(server, host, key)? {
             trace.key_lookup = KeyLookup::Hit;
             return replay(trace, run_id);
         }
         trace.key_lookup = KeyLookup::Miss;
+    } else if req.is_send()
+        && req.fences.is_none()
+        && let Some(key) = req.idempotency_key
+    {
+        let scope = session["scopeRef"].as_str().unwrap_or("");
+        let lane = session["laneRef"].as_str().unwrap_or("main");
+        if let Some(run_id) = super::early_steer::keyed_run_on_seat(server, scope, lane, key)? {
+            trace.key_lookup = KeyLookup::Hit;
+            return replay(trace, run_id);
+        }
+        trace.key_lookup = KeyLookup::Miss;
+        seat_key_checked = true;
     }
     // fence
     let lazy = matches!(&req.target, Target::Lazy { .. });
-    let mut fence_outcome = "skipped:not-carried";
+    let mut fence_outcome = if seat_key_checked {
+        "passed"
+    } else {
+        "skipped:not-carried"
+    };
     if !lazy && (req.fences.is_some() || req.door == "turns") {
         let active = continuity_active(server, session).inspect_err(|_| trace.push("refused"))?;
         let fence = req.fences.cloned().unwrap_or(json!({}));
@@ -424,7 +469,7 @@ fn resolve_fences_and_idempotency(
             fence_outcome = "passed";
         }
     }
-    if let Some(key) = req.idempotency_key.filter(|_| !lazy) {
+    if !seat_key_checked && let Some(key) = req.idempotency_key.filter(|_| !lazy) {
         let host = session["hostSessionId"].as_str().unwrap_or("");
         if let Some(run_id) = super::early_steer::keyed_run(server, host, key)? {
             return replay(trace, run_id);
@@ -460,6 +505,15 @@ async fn steps(
         return Ok(replayed);
     }
     let lazy = matches!(&req.target, Target::Lazy { .. });
+    // An idle seat is archived with its conversation kept. An unfenced
+    // submission reopens it only after key lookup missed, so a repeat never
+    // reopens the seat (T-18577). A fenced steer names the archived session
+    // and is refused without reopening.
+    if !lazy && req.door == "submission" && req.fences.is_none() && session["status"] == "archived"
+    {
+        session = super::reopened(server, session).await?;
+        trace.session = session.clone();
+    }
     // participant-resolution
     let participant = participant_resolution(server, &session, lazy, trace)?;
     match &participant {

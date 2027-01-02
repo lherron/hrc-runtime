@@ -814,8 +814,15 @@ struct StartAttempt {
     error: String,
 }
 
-/// Settle a failed start; an error reply to invocation.start proves the
-/// prompt it carried was never written.
+fn start_refusal_not_written(refusal: &Value) -> bool {
+    refusal["data"]["deliveryEvidence"].as_str()
+        == Some(crate::server::turns::admission::NOT_WRITTEN)
+}
+
+/// Settle a failed start. A start proves `not_written` only if HRC never sent
+/// `invocation.start` or the broker's error carries `data.deliveryEvidence:
+/// "not_written"` (T-18577). Settling the failed start itself still runs on
+/// any error reply from `invocation.start`.
 async fn failed_start(
     server: &Shared,
     record: &Value,
@@ -823,9 +830,15 @@ async fn failed_start(
     error: ApiError,
 ) -> ApiError {
     release_failed_start(server, record, attempt, &error).await;
-    match attempt.refusal {
-        Some(_) => crate::server::turns::admission::not_written(error),
-        None => error,
+    if !attempt.start_sent
+        || attempt
+            .refusal
+            .as_ref()
+            .is_some_and(start_refusal_not_written)
+    {
+        crate::server::turns::admission::not_written(error)
+    } else {
+        error
     }
 }
 
@@ -1574,5 +1587,21 @@ mod seat_gate_tests {
             .is_err(),
             "the same continuity under either lane spelling is one gate"
         );
+    }
+
+    #[test]
+    fn start_refusal_proof_requires_broker_not_written_evidence() {
+        assert!(start_refusal_not_written(
+            &json!({"code":-32000,"message":"x","data":{"deliveryEvidence":"not_written"}})
+        ));
+        assert!(!start_refusal_not_written(
+            &json!({"code":-32000,"message":"x","data":{"deliveryEvidence":"possibly_written"}})
+        ));
+        assert!(!start_refusal_not_written(
+            &json!({"code":-32000,"message":"x","data":{}})
+        ));
+        assert!(!start_refusal_not_written(
+            &json!({"code":-32000,"message":"x"})
+        ));
     }
 }

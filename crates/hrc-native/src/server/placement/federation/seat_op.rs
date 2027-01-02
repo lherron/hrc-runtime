@@ -80,9 +80,9 @@ fn action(op: SeatOp) -> &'static str {
     }
 }
 
-/// A refusal of a literal input says that nothing was typed.
+/// A refusal of a literal input or forwarded steer says that nothing was sent.
 fn refused(op: SeatOp, error: ApiError) -> ApiError {
-    if op == SeatOp::LiteralInput {
+    if matches!(op, SeatOp::LiteralInput | SeatOp::Steer) {
         not_written(error)
     } else {
         error
@@ -142,6 +142,10 @@ async fn on_home(
         json!({"op":op.name,"scopeRef":scope,"homeNodeId":home,"caller":caller,
                "idempotencyKey":request["idempotencyKey"]}),
     );
+    let keyed_steer = kind == SeatOp::Steer
+        && request["idempotencyKey"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty());
     let envelope = json!({
         "originNode": server.federation.node_id(),
         "op": op.name,
@@ -153,7 +157,15 @@ async fn on_home(
         Ok(answer) => Ok(Some(Answer::relay(answer))),
         Err(Failure::Unknown(unknown)) => {
             // Its own response: an unknown outcome is never a refusal.
-            let error = outcome_unknown(server, op, kind, &scope, &home, unknown.cause());
+            let error = outcome_unknown(
+                server,
+                op,
+                kind,
+                keyed_steer,
+                &scope,
+                &home,
+                unknown.cause(),
+            );
             Ok(Some(error.into_response_for(headers)))
         }
         Err(failure) => Err(not_sent(server, op, &scope, &home, failure)),
@@ -200,6 +212,7 @@ fn outcome_unknown(
     server: &Shared,
     op: &Op,
     kind: SeatOp,
+    keyed_steer: bool,
     scope: &str,
     home: &str,
     cause: String,
@@ -219,6 +232,21 @@ fn outcome_unknown(
             Some(cause),
         );
     }
+    let (message, retryable) = if kind == SeatOp::Steer && keyed_steer {
+        (
+            format!(
+                "{home} may have received this text and its answer was lost; repeat it with the same idempotencyKey to learn the outcome"
+            ),
+            true,
+        )
+    } else {
+        (
+            format!(
+                "{home} may have done this and its answer was lost; read the seat before you repeat it"
+            ),
+            false,
+        )
+    };
     ApiError::domain(
         StatusCode::SERVICE_UNAVAILABLE,
         if kind == SeatOp::Steer {
@@ -226,10 +254,8 @@ fn outcome_unknown(
         } else {
             "home_outcome_unknown"
         },
-        format!(
-            "{home} may have done this and its answer was lost; read the seat before you repeat it"
-        ),
-        Some(json!({"scopeRef":scope,"homeNodeId":home,"retryable":false,"cause":cause})),
+        message,
+        Some(json!({"scopeRef":scope,"homeNodeId":home,"retryable":retryable,"cause":cause})),
     )
 }
 
@@ -458,7 +484,7 @@ async fn run(server: &Shared, admitted: Admitted) -> Result<Response, ApiError> 
         SeatOp::Steer => {
             let answer = match parse::submission(&request, "steer") {
                 Ok(parsed) => turns::submission_here(server, "steer", parsed, request).await,
-                Err(error) => Err(error),
+                Err(error) => Err(not_written(error)),
             };
             answer.map_err(submissions::with_detail)
         }
