@@ -601,3 +601,27 @@ pub(super) fn m0153_submission_admissions_metadata(db: &Connection) -> anyhow::R
     )?;
     Ok(())
 }
+
+/// Retiring a seat deletes its continuity and keeps its index row, so the
+/// projection no longer returns that session. The trigger then wrote NULL into
+/// `agent_id` and failed every later status or continuation update of it, which
+/// stopped the idle sweep on svc. It now leaves such a row's identity alone.
+pub(super) fn m0154_session_index_keeps_retired_sessions(db: &Connection) -> anyhow::Result<()> {
+    db.execute_batch(
+        "DROP TRIGGER session_index_session_derived_update;
+        CREATE TRIGGER session_index_session_derived_update
+        AFTER UPDATE OF status, last_applied_intent_json, continuation_json
+        ON sessions
+        BEGIN
+            UPDATE session_index
+            SET agent_id = projected.agent_id,
+                project_id = projected.project_id,
+                effective_status = projected.effective_status,
+                execution_mode = projected.execution_mode
+            FROM session_index_projection_source AS projected
+            WHERE session_index.host_session_id = NEW.host_session_id
+              AND projected.host_session_id = NEW.host_session_id;
+        END;",
+    )?;
+    Ok(())
+}

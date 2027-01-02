@@ -884,3 +884,34 @@ pub fn start_retention(server: &Shared) {
 #[cfg(test)]
 #[path = "submission_terminal_tests.rs"]
 mod submission_terminal_tests;
+
+#[cfg(test)]
+mod idle_archive_tests {
+    use crate::server::turns::admission::tests::server;
+
+    /// A retired seat keeps its index row and loses its continuity. One such
+    /// session used to fail the whole pass on every boot.
+    #[tokio::test]
+    async fn a_session_without_a_continuity_does_not_stop_the_sweep() -> anyhow::Result<()> {
+        let (_scratch, server) = server("off", false)?;
+        server.write(|db| -> anyhow::Result<()> {
+            for task in ["T-1", "T-2"] {
+                db.create_session(&format!("agent:cody:project:p:task:{task}"), "main")?;
+            }
+            Ok(db.sqlite.execute_batch(
+                r#"UPDATE sessions SET continuation_json='{"key":"k"}', created_at='2020-01-01T00:00:00.000Z';
+                   UPDATE session_index SET last_activity_at='2020-01-01T00:00:00.000Z';
+                   DELETE FROM continuities WHERE scope_ref='agent:cody:project:p:task:T-1';"#,
+            )?)
+        })?;
+        assert_eq!(super::archive_idle_sessions(&server, 7.0)?["archived"], 2);
+        let index: Vec<(String, String)> = server
+            .read()?
+            .sqlite
+            .prepare("SELECT agent_id, effective_status FROM session_index")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(index, vec![("cody".into(), "inactive".into()); 2]);
+        Ok(())
+    }
+}

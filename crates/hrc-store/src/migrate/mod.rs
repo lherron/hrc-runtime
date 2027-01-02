@@ -142,6 +142,11 @@ pub const FORWARD: &[Forward] = &[
         rebuild: false,
         apply: forward::m0153_submission_admissions_metadata,
     },
+    Forward {
+        id: "0154_session_index_keeps_retired_sessions",
+        rebuild: false,
+        apply: forward::m0154_session_index_keeps_retired_sessions,
+    },
 ];
 
 /// Who moved the store, recorded in the `store.migrated` row of an upgrade.
