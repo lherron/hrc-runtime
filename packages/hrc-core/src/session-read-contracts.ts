@@ -27,6 +27,10 @@ export type DeleteSessionTitleResponse = {
 }
 
 export type SessionPageFilters = {
+  /**
+   * Words that must all appear in the seat's name, `agent@project:task/role~lane`
+   * (no lane when it is main), in any order and case.
+   */
   q?: string | undefined
   agentId?: string | undefined
   projectId?: string | undefined

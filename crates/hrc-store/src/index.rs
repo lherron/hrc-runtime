@@ -40,14 +40,23 @@ pub(crate) fn recent_sessions() -> &'static str {
     SQL.as_str()
 }
 
+/// A seat's name as people see it, `agent@project:task/role~lane`, without
+/// the lane when it is main: `format_scope_handle` and a session handle, in SQL.
+const SEAT_NAME: &str = "(replace(replace(replace(substr(scope_ref,7),':project:','@'),':task:',':'),':role:','/')||CASE WHEN lane_ref IN ('main','lane:main') THEN '' ELSE '~'||replace(lane_ref,'lane:','') END)";
+
 fn filters(input: &HashMap<String, String>, excluded: &str) -> (String, Vec<SqlValue>) {
     let mut predicates = vec!["scope_ref NOT LIKE 'app:%'".to_owned()];
     let mut values = Vec::new();
-    if let Some(q) = input.get("q") {
-        predicates.push("scope_ref LIKE ? ESCAPE '\\'".into());
+    // Every word of `q` appears somewhere in the name, in any order and case.
+    for word in input
+        .get("q")
+        .into_iter()
+        .flat_map(|q| q.split_whitespace())
+    {
+        predicates.push(format!("{SEAT_NAME} LIKE ? ESCAPE '\\'"));
         values.push(SqlValue::Text(format!(
             "%{}%",
-            q.replace('\\', "\\\\")
+            word.replace('\\', "\\\\")
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         )));
@@ -380,5 +389,67 @@ impl Store {
             output[output_field] = map.into();
         }
         Ok(output)
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    mod fixture {
+        use crate as hrc_store;
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/test_support.rs"));
+    }
+
+    #[test]
+    fn q_finds_every_word_in_the_seat_name_in_any_order() {
+        let (_scratch, mut db) = fixture::ScratchStore::new().unwrap();
+        for (scope, lane) in [
+            ("agent:mable:project:hrc-runtime:task:primary", "main"),
+            ("agent:neon:project:hrc-runtime:task:T-18597", "main"),
+            ("agent:neon:project:loggia:task:T-00001", "probe"),
+            (
+                "agent:calchas:project:wrkq:task:T-02039:role:triage",
+                "main",
+            ),
+        ] {
+            db.create_session(scope, lane).unwrap();
+        }
+        let find = |q: &str| {
+            let input = HashMap::from([("q".to_owned(), q.to_owned())]);
+            let (rows, _) = db.session_index_page(&input, None, 50).unwrap();
+            let total = db.session_index_facets(&input).unwrap()["total"].clone();
+            assert_eq!(total, rows.len(), "{q}: the counts agree with the page");
+            let mut found: Vec<_> = rows
+                .iter()
+                .map(|row| row["scopeRef"].as_str().unwrap().split(':').nth(1).unwrap())
+                .map(str::to_owned)
+                .collect();
+            found.sort();
+            found.join(" ")
+        };
+        for (q, expected) in [
+            ("primary", "mable"),
+            ("neon", "neon neon"),
+            ("mable prim", "mable"),
+            ("hrc neon", "neon"),
+            ("NEON  Hrc", "neon"),
+            ("neon@hrc", "neon"),
+            ("18597", "neon"),
+            ("hrc-runtime:T-185", "neon"),
+            ("T-02039/triage", "calchas"),
+            ("~probe", "neon"),
+            ("mable neon", ""),
+            // The fixed words of a scopeRef and the main lane are not in the name.
+            ("agent", ""),
+            ("project", ""),
+            ("task", ""),
+            ("main", ""),
+            // LIKE's own wildcards are plain characters.
+            ("%", ""),
+            ("n_on", ""),
+        ] {
+            assert_eq!(find(q), expected, "{q}");
+        }
     }
 }
