@@ -16,6 +16,8 @@
 #   hrc-owner.sh boot-check <mark>                 after a restart: fail on store.migration_failed
 #                                                  since <mark>, else require the store current for
 #                                                  the running exe
+#   hrc-owner.sh watch-restart <seconds>           beside a restart: load the job again when launchd
+#                                                  can no longer start it (exit 78)
 #   hrc-owner.sh refresh-plist [--dry-run]         a rusthrc owner plist that still execs the old
 #                                                  release-link path: point it at the fixed exe
 #   hrc-owner.sh bootstrap                         after the stop: bootstrap the installed plist, wait for health
@@ -516,6 +518,31 @@ boot_check() {
   echo "[boot-check] ok: store current for $OWNER_EXE ($(jq -r .releaseVersion <<<"$reading"))"
 }
 
+# Runs beside a restart. macOS can lose a job's background-task record when its
+# binary is replaced. launchd then exits 78 (EX_CONFIG) every 10 s before HRC
+# runs, and only loading the job again cures it (svc was down 3 minutes on
+# 2027-01-02). Ends when a new process runs, or after <seconds>.
+watch_restart() {
+  local target="gui/$(id -u)/$LABEL" end job pid before
+  [[ "${1:-}" =~ ^[0-9]+$ ]] || fail "watch-restart requires a number of seconds"
+  [[ "$platform" == Darwin ]] || return 0
+  end=$((SECONDS + $1))
+  before="$(launchctl print "$target" 2>/dev/null | awk '$1 == "pid" { print $3; exit }' || true)"
+  while ((SECONDS < end)); do
+    job="$(launchctl print "$target" 2>/dev/null || true)"
+    pid="$(awk '$1 == "pid" { print $3; exit }' <<<"$job")"
+    if [[ -n "$pid" && "$pid" != "$before" ]]; then return 0; fi
+    if [[ -z "$pid" ]] && grep -q 'last exit code = 78' <<<"$job"; then
+      echo "[watch-restart] launchd cannot start $LABEL (exit 78); loading the job again"
+      launchctl bootout "$target" || true
+      wait_unloaded
+      bootstrap_owner
+      return
+    fi
+    sleep 2
+  done
+}
+
 # Wait for the job a stop booted out to unload, then bootstrap the installed
 # plist and wait for health. Returns 1 (after saying why) on no health.
 wait_unloaded() {
@@ -617,7 +644,8 @@ case "$cmd" in
   log-mark) log_mark ;;
   offload-backups) offload_backups "$(dirname "$(owner_db)")/backups" ;;
   boot-check) boot_check "$@" ;;
+  watch-restart) watch_restart "$@" ;;
   refresh-plist) refresh_plist "$@" ;;
   bootstrap) wait_unloaded; bootstrap_owner ;;
-  *) echo "usage: $0 kind|log-path|schema-state|stage|log-mark|offload-backups|boot-check|refresh-plist|bootstrap ..." >&2; exit 2 ;;
+  *) echo "usage: $0 kind|log-path|schema-state|stage|log-mark|offload-backups|boot-check|watch-restart|refresh-plist|bootstrap ..." >&2; exit 2 ;;
 esac

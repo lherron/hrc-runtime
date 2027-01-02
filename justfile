@@ -1048,6 +1048,7 @@ _deploy-node ssh-target expected-node target-ref="origin/main" aspd-ref="origin/
       # A boot that fails its migration exits before binding, so the restart
       # proof times out; boot-check then names store.migration_failed from the
       # owner log instead of leaving a bare health timeout.
+      if [[ '{{ expected-node }}' != alphawin ]]; then on_node watch-restart 110 & fi
       if ! hrc server restart --node '{{ expected-node }}' "${restart_flags[@]}" \
         --proof-timeout-ms 120000 --reason "deploy {{ expected-node }} to ${target_sha}"; then
         on_node boot-check "$log_mark" || true
