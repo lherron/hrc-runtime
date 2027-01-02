@@ -18,9 +18,14 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+/// Prefix for `roster_claims.idempotency_key` written by resume-continuation,
+/// keeping resume keys disjoint from plain/fresh claim-and-start keys (T-18580).
+const RESUME_CLAIM_PREFIX: &str = "hrc-resume-continuation:";
 
 fn has_key(session: &Value) -> bool {
     session["continuation"]["key"]
@@ -236,7 +241,30 @@ pub(super) async fn localize(
     Ok(intent)
 }
 
-/// createSessionSuccessorFromContinuation, plus its session.created row.
+/// createSessionSuccessorFromContinuation, plus its session.created row and
+/// optional roster_claims row in the same transaction.
+fn mint_claimed(
+    db: &Connection,
+    prior: &Value,
+    generation: i64,
+    intent: Option<&Value>,
+    continuation: Option<&Value>,
+    event: Value,
+    claim: Option<&super::start::ClaimRow>,
+) -> Result<String, ApiError> {
+    let tx = db.unchecked_transaction().map_err(anyhow::Error::from)?;
+    let host = mint_in(&tx, prior, generation, intent, continuation, event)?;
+    if let Some(claim) = claim {
+        let scope = prior["scopeRef"].as_str().unwrap_or("");
+        let now = hrc_store::timestamp();
+        claim
+            .insert(&tx, scope, &host, &now)
+            .map_err(anyhow::Error::from)?;
+    }
+    tx.commit().map_err(anyhow::Error::from)?;
+    Ok(host)
+}
+
 pub(super) fn mint(
     db: &Connection,
     prior: &Value,
@@ -245,10 +273,7 @@ pub(super) fn mint(
     continuation: Option<&Value>,
     event: Value,
 ) -> Result<String, ApiError> {
-    let tx = db.unchecked_transaction().map_err(anyhow::Error::from)?;
-    let host = mint_in(&tx, prior, generation, intent, continuation, event)?;
-    tx.commit().map_err(anyhow::Error::from)?;
-    Ok(host)
+    mint_claimed(db, prior, generation, intent, continuation, event, None)
 }
 
 /// Mint into the caller's transaction when a second record owns the successor.
@@ -323,7 +348,12 @@ pub(super) fn mint_as(
 
 /// bindResumeContinuationToSuccessor: a keyless active successor (a
 /// clear-with-drop) takes the selected key rather than cold-starting.
-fn bind(db: &Connection, successor: &Value, selected: &Value) -> Result<String, ApiError> {
+fn bind(
+    db: &Connection,
+    successor: &Value,
+    selected: &Value,
+    claim: Option<&super::start::ClaimRow>,
+) -> Result<String, ApiError> {
     let host = successor["hostSessionId"].as_str().unwrap_or("").to_owned();
     let target = session_ref(
         successor["scopeRef"].as_str().unwrap_or(""),
@@ -368,38 +398,261 @@ fn bind(db: &Connection, successor: &Value, selected: &Value) -> Result<String, 
         crate::server::sessions::ContinuationWrite::EnableReuse
     };
     crate::server::sessions::write_continuation(&tx, &host, write, &now, true)?;
+    if let Some(claim) = claim {
+        let scope = successor["scopeRef"].as_str().unwrap_or("");
+        claim
+            .insert(&tx, scope, &host, &now)
+            .map_err(anyhow::Error::from)?;
+    }
     tx.commit().map_err(anyhow::Error::from)?;
     Ok(host)
 }
 
-pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> {
-    if !body.is_object() {
-        return Err(ApiError::bad(
-            "request body must be an object",
-            Some(json!({})),
+fn replay_claim_in(
+    db: &hrc_store::Store,
+    raw_key: &str,
+    row: &super::start::ClaimRow,
+) -> Result<Option<String>, ApiError> {
+    let recorded = db
+        .sqlite
+        .query_row(
+            "SELECT request_hash, base_scope, claimed_scope, successor_host_session_id FROM roster_claims WHERE idempotency_key=?",
+            [&row.idempotency_key],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(anyhow::Error::from)?;
+    let Some((hash, base, claimed, successor)) = recorded else {
+        return Ok(None);
+    };
+    if hash != row.request_hash {
+        return Err(ApiError::domain(
+            StatusCode::CONFLICT,
+            "idempotency_key_conflict",
+            "idempotencyKey was already used for a different resume-continuation request",
+            Some(json!({
+                "idempotencyKey": raw_key,
+                "baseScope": base,
+                "claimedScope": claimed,
+            })),
         ));
     }
-    let raw = body["sessionRef"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
-            ApiError::bad(
-                "sessionRef is required",
-                Some(json!({"field":"sessionRef"})),
-            )
-        })?
-        .to_owned();
-    let pinned = match body.get("priorHostSessionId") {
+    let session = db.session(&successor)?;
+    let active = match &session {
+        Some(s) => {
+            let lane: String = db
+                .sqlite
+                .query_row(
+                    "SELECT lane_ref FROM sessions WHERE host_session_id=?",
+                    [&successor],
+                    |r| r.get(0),
+                )
+                .map_err(anyhow::Error::from)?;
+            db.sqlite
+                .query_row(
+                    "SELECT active_host_session_id FROM continuities WHERE scope_ref=? AND lane_ref=?",
+                    params![s["scopeRef"].as_str(), lane],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(anyhow::Error::from)?
+        }
         None => None,
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(_) => {
+    };
+    match session {
+        Some(s) if s["status"] == "active" && active.as_deref() == Some(successor.as_str()) => {
+            Ok(Some(successor))
+        }
+        _ => Err(ApiError::domain(
+            StatusCode::CONFLICT,
+            "roster_claim_superseded",
+            "the recorded claim is no longer the scope\u{2019}s active session",
+            Some(json!({
+                "idempotencyKey": raw_key,
+                "claimedScope": claimed,
+                "successorHostSessionId": successor,
+            })),
+        )),
+    }
+}
+
+fn replay_claim(
+    server: &Shared,
+    raw_key: &str,
+    row: &super::start::ClaimRow,
+) -> Result<Option<String>, ApiError> {
+    let db = server.read()?;
+    replay_claim_in(&db, raw_key, row)
+}
+
+fn response_for(server: &Shared, host: &str, replayed: bool) -> Result<Response, ApiError> {
+    let mut successor = server
+        .read()?
+        .session(host)?
+        .ok_or_else(|| ApiError::missing_host(host))?;
+    let scope = successor["scopeRef"].as_str().unwrap_or("").to_owned();
+    let lane = hrc_store::storage_lane(successor["laneRef"].as_str().unwrap_or("main")).to_owned();
+    // The session record carries the continuity's identity.
+    let identity = server.read()?.optional_identity(&scope, &lane)?;
+    if let Some(identity) = identity {
+        successor["identity"] = identity;
+    }
+    Ok(Json(json!({
+        "hostSessionId": successor["hostSessionId"],
+        "status": successor["status"],
+        "generation": successor["generation"],
+        "priorHostSessionId": successor["priorHostSessionId"],
+        "continuation": successor["continuation"],
+        "scopeRef": successor["scopeRef"],
+        "laneRef": successor["laneRef"],
+        "replayed": replayed,
+        "session": successor
+    }))
+    .into_response())
+}
+
+struct ResumeRequest {
+    raw: String,
+    canonical_target: String,
+    pinned: Option<String>,
+    prior_flag: bool,
+    intent: Option<Value>,
+    idempotency_key: Option<String>,
+    claim_row: Option<super::start::ClaimRow>,
+}
+
+impl ResumeRequest {
+    fn parse(body: &Value) -> Result<Self, ApiError> {
+        if !body.is_object() {
             return Err(ApiError::bad(
-                "priorHostSessionId must be a string",
-                Some(json!({"field":"priorHostSessionId"})),
+                "request body must be an object",
+                Some(json!({})),
             ));
         }
+        let raw = body["sessionRef"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                ApiError::bad(
+                    "sessionRef is required",
+                    Some(json!({"field":"sessionRef"})),
+                )
+            })?
+            .to_owned();
+        let (target_scope, target_lane) = runtime_views::parse_target_ref(&raw)?;
+        let target_scope = target_scope.to_owned();
+        let canonical_target = session_ref(&target_scope, target_lane);
+        let pinned = match body.get("priorHostSessionId") {
+            None => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                return Err(ApiError::bad(
+                    "priorHostSessionId must be a string",
+                    Some(json!({"field":"priorHostSessionId"})),
+                ));
+            }
+        };
+        let prior_flag = match body.get("prior") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                return Err(ApiError::bad(
+                    "prior must be a boolean",
+                    Some(json!({"field":"prior"})),
+                ));
+            }
+        };
+        if prior_flag && pinned.is_some() {
+            return Err(ApiError::bad(
+                "prior and priorHostSessionId cannot be combined",
+                Some(json!({"field":"prior"})),
+            ));
+        }
+        let idempotency_key = match body.get("idempotencyKey") {
+            None => None,
+            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            Some(_) => {
+                return Err(ApiError::bad(
+                    "idempotencyKey must be a non-empty string",
+                    Some(json!({"field":"idempotencyKey"})),
+                ));
+            }
+        };
+        let intent = body.get("intent").filter(|v| !v.is_null()).cloned();
+        let claim_row = idempotency_key.as_deref().map(|raw_key| {
+            let mut hashed = json!({
+                "sessionRef": canonical_target,
+                "priorHostSessionId": pinned,
+                "intent": intent,
+            });
+            if prior_flag {
+                hashed["prior"] = json!(true);
+            }
+            let hash = format!("{:x}", Sha256::digest(super::start::canonical(&hashed)));
+            super::start::ClaimRow {
+                idempotency_key: format!("{RESUME_CLAIM_PREFIX}{raw_key}"),
+                request_hash: hash,
+                subject_scope: target_scope,
+            }
+        });
+        Ok(Self {
+            raw,
+            canonical_target,
+            pinned,
+            prior_flag,
+            intent,
+            idempotency_key,
+            claim_row,
+        })
+    }
+}
+
+pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> {
+    let ResumeRequest {
+        raw,
+        canonical_target,
+        pinned,
+        prior_flag,
+        intent,
+        idempotency_key,
+        claim_row,
+    } = ResumeRequest::parse(&body)?;
+    // A repeat finds its recorded claim before resolving `prior`, so a live
+    // successor does not trip `resume_runtime_live` and a displaced seat
+    // answers `roster_claim_superseded` (T-18580).
+    if let (Some(raw_key), Some(row)) = (idempotency_key.as_deref(), claim_row.as_ref())
+        && let Some(host) = replay_claim(server, raw_key, row)?
+    {
+        return response_for(server, &host, true);
+    }
+    let pinned = if prior_flag {
+        let active = runtime_views::find_target_session(server, &canonical_target)?;
+        let pred = active
+            .as_ref()
+            .and_then(|s| s["priorHostSessionId"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        match pred {
+            Some(host) => Some(host),
+            None => {
+                return Err(ApiError::domain(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "no_continuation",
+                    "no predecessor",
+                    Some(json!({"sessionRef": raw})),
+                ));
+            }
+        }
+    } else {
+        pinned
     };
-    let intent = body.get("intent").filter(|v| !v.is_null()).cloned();
     let sessions = target_sessions(server, &raw)?;
     let selected = match &pinned {
         // A pinned prior outside the normalized target is not resumable here.
@@ -422,6 +675,11 @@ pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> 
     let prior_host = prior["hostSessionId"].as_str().unwrap_or("").to_owned();
     // Resuming a live prior would fork a second runtime on one continuation.
     if let Some(rt) = live_runtime(&server.read()?.sqlite, &prior_host)? {
+        if let (Some(raw_key), Some(row)) = (idempotency_key.as_deref(), claim_row.as_ref())
+            && let Some(host) = replay_claim(server, raw_key, row)?
+        {
+            return response_for(server, &host, true);
+        }
         return Err(live_conflict(
             format!(
                 "cannot resume \"{raw}\": its runtime is still live; use `hrc attach`, or terminate/kill it before resume."
@@ -463,7 +721,7 @@ pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> 
             .as_ref()
             .and_then(|i| i.get("provision").cloned()),
     };
-    let host = with_summon_authority(server, summon, || async {
+    let (host, replayed) = with_summon_authority(server, summon, || async {
         let _seat = super::broker::seat_gate(server, &scope, &lane).await;
         let raced = runtime_views::find_target_session(server, &session_ref(&scope, &lane))?
             .filter(|r| r["hostSessionId"] != prior_host.as_str());
@@ -474,6 +732,11 @@ pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> 
             assert_reserved_address_allows_birth(server, &scope, &lane, "resume").await?;
         }
         server.write(|db| {
+            if let (Some(raw_key), Some(row)) = (idempotency_key.as_deref(), claim_row.as_ref())
+                && let Some(host) = replay_claim_in(db, raw_key, row)?
+            {
+                return Ok((host, true));
+            }
             if let Some(rt) = live_runtime(&db.sqlite, &prior_host)? {
                 return Err(live_conflict(
                     format!("cannot resume \"{raw}\": its runtime is still live"),
@@ -481,7 +744,7 @@ pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> 
                     rt,
                 ));
             }
-            match raced {
+            let host = match raced {
                 Some(current) if historical => {
                     let current_host = current["hostSessionId"].as_str().unwrap_or("").to_owned();
                     if let Some(rt) = live_runtime(&db.sqlite, &current_host)? {
@@ -492,32 +755,27 @@ pub async fn handle(server: &Shared, body: Value) -> Result<Response, ApiError> 
                         ));
                     }
                     let generation = prior["generation"].as_i64().unwrap_or(0).max(current["generation"].as_i64().unwrap_or(0)) + 1;
-                    mint(&db.sqlite, &prior, generation, capability.as_ref(), Some(&required), json!({"created":true,"priorHostSessionId":prior_host,"displacedHostSessionId":current_host,"reason":"successor-from-historical-continuation"}))
+                    mint_claimed(&db.sqlite, &prior, generation, capability.as_ref(), Some(&required), json!({"created":true,"priorHostSessionId":prior_host,"displacedHostSessionId":current_host,"reason":"successor-from-historical-continuation"}), claim_row.as_ref())?
                 }
-                Some(current) => bind(&db.sqlite, &current, &required),
-                None => mint(
+                Some(current) => bind(&db.sqlite, &current, &required, claim_row.as_ref())?,
+                None => mint_claimed(
                     &db.sqlite,
                     &prior,
                     prior["generation"].as_i64().unwrap_or(0) + 1,
                     capability.as_ref(),
                     Some(&required),
                     json!({"created":true,"priorHostSessionId":prior_host,"reason":"successor-from-continuation"}),
-                ),
-            }
+                    claim_row.as_ref(),
+                )?,
+            };
+            Ok((host, false))
         })
     })
     .await?;
-    server.ledger_committed();
-    let mut successor = server
-        .read()?
-        .session(&host)?
-        .ok_or_else(|| ApiError::missing_host(&host))?;
-    // The session record carries the continuity's identity.
-    let identity = server.read()?.optional_identity(&scope, &lane)?;
-    if let Some(identity) = identity {
-        successor["identity"] = identity;
+    if !replayed {
+        server.ledger_committed();
     }
-    Ok(Json(json!({"hostSessionId":successor["hostSessionId"],"status":successor["status"],"generation":successor["generation"],"priorHostSessionId":successor["priorHostSessionId"],"continuation":successor["continuation"],"scopeRef":successor["scopeRef"],"laneRef":successor["laneRef"],"session":successor})).into_response())
+    response_for(server, &host, replayed)
 }
 
 #[cfg(test)]

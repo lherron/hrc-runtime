@@ -694,6 +694,12 @@ pub async fn dispatch_turn(server: &Shared, body: Value) -> Result<Response, Api
         origin: None,
     };
     let has_key = req.idempotency_key.is_some();
+    let key_gate = match req.idempotency_key.as_deref() {
+        Some(key) => Some(
+            crate::server::broker::keyed_gate(server, format!("turns\0{}\0{key}", req.host)).await,
+        ),
+        None => None,
+    };
     let (receipt, replayed, report) = match admitted(server, admission, options, false).await.0 {
         Ok(Admit::Receipt(receipt, replayed, report)) => {
             if has_key && !replayed && receipt["admission"] == "rejected" {
@@ -709,6 +715,7 @@ pub async fn dispatch_turn(server: &Shared, body: Value) -> Result<Response, Api
             return Err(error);
         }
     };
+    drop(key_gate);
     wait_stage(server, receipt, &req.wait_for, replayed, report).await
 }
 

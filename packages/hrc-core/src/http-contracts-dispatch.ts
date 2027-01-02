@@ -312,12 +312,28 @@ export type SummonSeatRequest = {
   confirm?: boolean | undefined
   /** The proposed seat, confirmed. Needs `confirm` and a new `request_id`. */
   confirmed_task_id?: string | undefined
+  /**
+   * Continuation disposition: `'resume'` continues the seat's latest recorded
+   * conversation; `'fresh'` starts a new conversation (may be combined with
+   * `fresh` or `confirm`).
+   */
+  continuation?: 'resume' | 'fresh' | undefined
+  /** With `continuation: 'resume'`: continue the current session's predecessor. */
+  prior?: boolean | undefined
+  /** With `continuation: 'resume'`: predecessor host session to continue. */
+  prior_host_session_id?: string | undefined
   /** The seat's first message. */
   body?: string | undefined
   /** Absolute paths on the node that receives the call. */
   images?: string[] | undefined
+  /** Working directory override for this birth. */
+  cwd?: string | undefined
+  /** Project root override for this birth. */
+  project_root?: string | undefined
   provision?: Record<string, string | number | boolean> | undefined
   viewer_window?: string | undefined
+  /** Open no operator viewer for this birth. */
+  no_viewer?: boolean | undefined
   restart_style?: RestartStyle | undefined
 }
 

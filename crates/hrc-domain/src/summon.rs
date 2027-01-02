@@ -20,7 +20,7 @@ pub fn declaration() -> Value {
     let string = || json!({"kind":"string"});
     let boolean = || json!({"kind":"boolean"});
     crate::declarations::described(json!({"name":OPERATION,"fences":"none","effect":"write",
-        "description":"Summon a seat through HRC: placement, declaration, claim-and-start, run on the seat's home node. HRC owns replay of a fresh start; reuse request_id on retry. fresh allows a new seat beside an occupied scope (else refused). confirm starts a free seat, and refuses an occupied one with session_scope_confirmation_required and a free seat to propose (detail.scopeConfirmation); a second call with confirm and confirmed_task_id (and a new request_id) starts that one. continuation \"resume\" instead continues the seat's latest recorded conversation in a successor session; HRC refuses it with no_resumable_continuation or resume_runtime_live, never starts fresh, and does not replay it. body is the seat's first message; images, with or without a body, are absolute paths on the node that receives the call, attached to it. provision overrides the profile for this birth with scalar directives (harness, model_provider, model, reasoning_effort, presentation, node, approval, remote); node names the home of a seat that has none. summon_directives in the answer is what the launch was resolved with.",
+        "description":"Summon a seat through HRC: placement, declaration, claim-and-start, run on the seat's home node. HRC owns replay; reuse request_id on retry. fresh allows a new seat beside an occupied scope (else refused). confirm starts a free seat, and refuses an occupied one with session_scope_confirmation_required and a free seat to propose (detail.scopeConfirmation); a second call with confirm and confirmed_task_id (and a new request_id) starts that one. continuation \"fresh\" explicitly starts a new conversation and may be combined with fresh or confirm. continuation \"resume\" continues the seat's latest recorded conversation in a successor session, refuses with no_resumable_continuation or resume_runtime_live, never starts fresh, and replays safely under request_id (kept separate from plain or fresh summons sharing the same request_id). body is the seat's first message; images, with or without a body, are absolute paths on the node that receives the call, attached to it. provision overrides the profile for this birth with scalar directives (harness, model_provider, model, reasoning_effort, presentation, node, approval, remote); node names the home of a seat that has none. summon_directives in the answer is what the launch was resolved with.",
         "input":{"kind":"object","fields":{"session_ref":string(),"fresh":boolean(),"confirm":boolean(),"confirmed_task_id":string(),"continuation":string(),"request_id":string(),
             "provision":{"kind":"map","values":{"kind":"json"}},"body":string(),"images":{"kind":"array","items":{"kind":"string"}},
             "cwd":string(),"project_root":string(),"prior_host_session_id":string(),"prior":boolean(),
@@ -66,10 +66,11 @@ pub struct Summon {
     caller: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Continuation {
     Resume,
+    Fresh,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -121,11 +122,16 @@ impl Summon {
         if args.request_id.trim().is_empty() {
             return Err(invalid("request_id must not be empty"));
         }
-        if args.fresh && args.continuation.is_some() {
-            return Err(invalid("fresh and continuation are mutually exclusive"));
+        let is_resume = args.continuation == Some(Continuation::Resume);
+        if args.fresh && is_resume {
+            return Err(invalid(
+                "fresh and continuation \"resume\" are mutually exclusive",
+            ));
         }
-        if args.confirm && (args.fresh || args.continuation.is_some()) {
-            return Err(invalid("confirm excludes fresh and continuation"));
+        if args.confirm && (args.fresh || is_resume) {
+            return Err(invalid(
+                "confirm excludes fresh and continuation \"resume\"",
+            ));
         }
         if args.confirmed_task_id.is_some() && !args.confirm {
             return Err(invalid("confirmed_task_id needs confirm"));
@@ -133,7 +139,7 @@ impl Summon {
         if args.prior && args.prior_host_session_id.is_some() {
             return Err(invalid("prior and prior_host_session_id conflict"));
         }
-        if (args.prior || args.prior_host_session_id.is_some()) && args.continuation.is_none() {
+        if (args.prior || args.prior_host_session_id.is_some()) && !is_resume {
             return Err(invalid(
                 "prior and prior_host_session_id need continuation \"resume\"",
             ));
@@ -287,7 +293,7 @@ impl Summon {
         }
         let intent = self.intent(owner)?;
         let message = self.message();
-        if self.continuation.is_some() {
+        if self.continuation == Some(Continuation::Resume) {
             return self.resume(owner, intent, message);
         }
         let mut intent = intent;
@@ -353,21 +359,13 @@ impl Summon {
         mut intent: Value,
         message: Option<String>,
     ) -> Result<Value, Refusal> {
-        let mut request = json!({"sessionRef":self.session_ref});
+        let key = format!("hrc-kernel-summon-resume-{}", self.request_id);
+        let mut request = json!({"sessionRef":self.session_ref,"idempotencyKey":key});
         if let Some(prior) = &self.prior_host_session_id {
             request["priorHostSessionId"] = json!(prior);
         }
         if self.prior {
-            let session = owner::post(
-                owner,
-                "/v1/sessions/resolve",
-                &json!({"sessionRef":self.session_ref,"create":false}),
-            )?;
-            let prior = &session["session"]["priorHostSessionId"];
-            if prior.is_null() {
-                return Err(HrcError::new("no_continuation", "no predecessor").into());
-            }
-            request["priorHostSessionId"] = prior.clone();
+            request["prior"] = json!(true);
         }
         if let Some(prompt) = &message {
             intent["initialPrompt"] = json!(prompt);
@@ -375,6 +373,8 @@ impl Summon {
         request["intent"] = intent.clone();
         let mut resumed = owner::post(owner, "/v1/sessions/resume-continuation", &request)?;
         let host = text(&resumed["hostSessionId"]).ok_or_else(omitted)?;
+        let generation = resumed["generation"].as_i64().ok_or_else(omitted)?;
+        let replayed = resumed["replayed"].as_bool().unwrap_or(false);
         let run = match &message {
             Some(prompt) => {
                 let origin = match &self.caller {
@@ -388,15 +388,29 @@ impl Summon {
                 owner::post(
                     owner,
                     "/v1/turns",
-                    &json!({"hostSessionId":host,"prompt":prompt,"runtimeIntent":intent,
-                        "allowStaleGeneration":true,"origin":origin}),
+                    &json!({
+                        "hostSessionId": host,
+                        "prompt": prompt,
+                        "idempotencyKey": key,
+                        "fences": {
+                            "expectedHostSessionId": host,
+                            "expectedGeneration": generation,
+                        },
+                        "runtimeIntent": intent,
+                        "allowStaleGeneration": true,
+                        "origin": origin,
+                    }),
                 )
             }
             None => owner::post(
                 owner,
                 "/v1/runtimes/start",
-                &json!({"hostSessionId":host,"intent":intent,
-                    "restartStyle":self.restart_style(),"allowStaleGeneration":true}),
+                &json!({
+                    "hostSessionId": host,
+                    "intent": intent,
+                    "restartStyle": if replayed { "reuse_pty" } else { self.restart_style() },
+                    "allowStaleGeneration": true,
+                }),
             ),
         };
         let runtime = run.map_err(|e| {
@@ -407,6 +421,27 @@ impl Summon {
                     "hrc_code":e.code,"detail":e.detail}),
             })
         })?;
+        if message.is_some()
+            && runtime["replayed"] == true
+            && (runtime["status"] == "failed" || runtime["outcome"] == "failed")
+        {
+            let code =
+                text(&runtime["error"]["code"]).unwrap_or_else(|| "runtime_unavailable".into());
+            let start_error = text(&runtime["error"]["message"])
+                .unwrap_or_else(|| "replayed start run failed".into());
+            return Err(Refusal::Partial(DispatchFailure {
+                code: code.clone(),
+                message: "continuation resumed; the successor was not started".into(),
+                details: json!({
+                    "partial": true,
+                    "replayed": true,
+                    "resumeResult": resumed,
+                    "startError": start_error,
+                    "hrc_code": code,
+                    "run": runtime,
+                }),
+            }));
+        }
         let runtime_id = text(&runtime["runtimeId"])
             .or_else(|| text(&resumed["runtimeId"]))
             .ok_or_else(omitted)?;
@@ -414,10 +449,14 @@ impl Summon {
             .or_else(|| text(&resumed["status"]))
             .ok_or_else(omitted)?;
         resumed["runtime"] = runtime;
-        Ok(
-            json!({"session_ref":self.session_ref,"host_session_id":host,
-            "runtime_id":runtime_id,"status":status,"replayed":false,"hrc":resumed}),
-        )
+        Ok(json!({
+            "session_ref": self.session_ref,
+            "host_session_id": host,
+            "runtime_id": runtime_id,
+            "status": status,
+            "replayed": replayed,
+            "hrc": resumed,
+        }))
     }
 }
 
@@ -497,10 +536,25 @@ mod shapes {
             );
         }
         let seat = "agent:a:project:p:task:t/lane:main";
+        for args in [
+            json!({"continuation":"fresh"}),
+            json!({"continuation":"fresh","fresh":true}),
+            json!({"continuation":"fresh","confirm":true}),
+            json!({"continuation":"fresh","confirm":true,"confirmed_task_id":"t-nova"}),
+        ] {
+            let mut full = args.clone();
+            full["session_ref"] = json!(seat);
+            full["request_id"] = json!("id");
+            assert!(parse(full).is_ok(), "{args}");
+        }
         for (args, refusal) in [
             (
                 json!({"fresh":true,"continuation":"resume"}),
-                "fresh and continuation are mutually exclusive",
+                "fresh and continuation \"resume\" are mutually exclusive",
+            ),
+            (
+                json!({"confirm":true,"continuation":"resume"}),
+                "confirm excludes fresh and continuation \"resume\"",
             ),
             (
                 json!({"continuation":"resume","prior":true,"prior_host_session_id":"h"}),
@@ -511,8 +565,20 @@ mod shapes {
                 "prior and prior_host_session_id need continuation \"resume\"",
             ),
             (
+                json!({"continuation":"fresh","prior":true}),
+                "prior and prior_host_session_id need continuation \"resume\"",
+            ),
+            (
+                json!({"continuation":"fresh","prior_host_session_id":"h"}),
+                "prior and prior_host_session_id need continuation \"resume\"",
+            ),
+            (
                 json!({"confirm":true,"fresh":true}),
-                "confirm excludes fresh and continuation",
+                "confirm excludes fresh and continuation \"resume\"",
+            ),
+            (
+                json!({"continuation":"fresh","confirm":true,"fresh":true}),
+                "confirm excludes fresh and continuation \"resume\"",
             ),
             (
                 json!({"confirmed_task_id":"t-nova"}),
@@ -527,7 +593,7 @@ mod shapes {
                 json!({"body":"b","images":["rel.png"]}),
                 "image rel.png is not an absolute path to a file on this node",
             ),
-            (json!({"continuation":"fresh"}), ""),
+            (json!({"continuation":"bogus"}), ""),
             (json!({"conflictPolicy":"suffix"}), ""),
         ] {
             let mut full = args.clone();

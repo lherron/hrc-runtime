@@ -149,7 +149,7 @@ pub(in crate::server) async fn summon_door(
                 "unknown_node" | "invalid_provision_value" | "declaration_invalid" => {
                     StatusCode::UNPROCESSABLE_ENTITY
                 }
-                "internal_error" => StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error" | "broker_start_failed" => StatusCode::INTERNAL_SERVER_ERROR,
                 code if code.ends_with("_unavailable")
                     || code == "session_home_unknown"
                     || code == "peer_upgrade_required" =>

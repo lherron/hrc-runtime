@@ -390,7 +390,7 @@ impl Scope {
 }
 
 /// Stable key-sorted JSON (scope-claim-core.ts canonicalJson).
-fn canonical(value: &Value) -> String {
+pub(crate) fn canonical(value: &Value) -> String {
     match value {
         Value::Array(items) => format!(
             "[{}]",

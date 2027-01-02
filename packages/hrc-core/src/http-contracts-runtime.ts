@@ -98,7 +98,9 @@ export type PrepareAttachedRunResponse =
 export type ResumeContinuationRequest = {
   sessionRef: string
   priorHostSessionId?: string | undefined
+  prior?: boolean | undefined
   intent?: HrcRuntimeIntent | undefined
+  idempotencyKey?: string | undefined
 }
 
 export type ResumeContinuationResponse = {
@@ -109,6 +111,7 @@ export type ResumeContinuationResponse = {
   continuation?: HrcContinuationRef | undefined
   scopeRef: string
   laneRef: string
+  replayed?: boolean | undefined
   session: HrcSessionRecord
 }
 
