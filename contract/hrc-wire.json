@@ -1,7 +1,8 @@
 {
   "version": 1,
   "capabilities": [
-    "seatRecord"
+    "seatRecord",
+    "receiptLookup"
   ],
   "statusTable": [
     {
@@ -149,6 +150,15 @@
     "activeTurnState": [
       "accepted",
       "started"
+    ],
+    "receiptLookup": [
+      "miss",
+      "found"
+    ],
+    "summonReceiptKind": [
+      "summon",
+      "resume",
+      "both"
     ]
   },
   "semanticKinds": [
@@ -758,11 +768,41 @@
       "contextReading": "contextReading|null"
     }
   },
+  "receiptLookup": {
+    "routes": {
+      "submission": "GET /v1/submissions/receipt",
+      "summon": "GET /v1/seats/summon/receipt"
+    },
+    "responses": {
+      "submissionReceipt": {
+        "lookup": "receiptLookup",
+        "settled": "boolean?",
+        "httpStatus": "integer?",
+        "receipt": "object?"
+      },
+      "summonReceipt": {
+        "lookup": "receiptLookup",
+        "kind": "summonReceiptKind?",
+        "settled": "boolean?",
+        "httpStatus": "integer?",
+        "receipt": "object?"
+      }
+    },
+    "nested": {
+      "summonReceiptEntry": {
+        "settled": "boolean",
+        "httpStatus": "integer",
+        "receipt": "object"
+      }
+    }
+  },
   "peerRoutes": [
     "GET /v1/federation/health",
     "GET /v1/seats/get",
     "POST /v1/seats/read",
     "GET /v1/seats/page",
+    "GET /v1/submissions/receipt",
+    "GET /v1/seats/summon/receipt",
     "POST /v1/runtimes/read",
     "GET /v1/sessions/work",
     "PUT /v1/sessions/work",

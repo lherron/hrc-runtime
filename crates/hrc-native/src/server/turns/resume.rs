@@ -18,14 +18,14 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// Prefix for `roster_claims.idempotency_key` written by resume-continuation,
 /// keeping resume keys disjoint from plain/fresh claim-and-start keys (T-18580).
-const RESUME_CLAIM_PREFIX: &str = "hrc-resume-continuation:";
+pub(in crate::server) const RESUME_CLAIM_PREFIX: &str = "hrc-resume-continuation:";
 
 fn has_key(session: &Value) -> bool {
     session["continuation"]["key"]
@@ -437,73 +437,27 @@ fn replay_claim_in(
     raw_key: &str,
     row: &super::start::ClaimRow,
 ) -> Result<Option<String>, ApiError> {
-    let recorded = db
-        .sqlite
-        .query_row(
-            "SELECT request_hash, base_scope, claimed_scope, successor_host_session_id FROM roster_claims WHERE idempotency_key=?",
-            [&row.idempotency_key],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(anyhow::Error::from)?;
-    let Some((hash, base, claimed, successor)) = recorded else {
+    let Some(found) = super::start::lookup_claim(db, &row.idempotency_key, raw_key)? else {
         return Ok(None);
     };
-    if hash != row.request_hash {
+    let claim = found.claim();
+    if claim.request_hash != row.request_hash {
         return Err(ApiError::domain(
             StatusCode::CONFLICT,
             "idempotency_key_conflict",
             "idempotencyKey was already used for a different resume-continuation request",
             Some(json!({
                 "idempotencyKey": raw_key,
-                "baseScope": base,
-                "claimedScope": claimed,
+                "baseScope": claim.base_scope,
+                "claimedScope": claim.claimed_scope,
             })),
         ));
     }
-    let session = db.session(&successor)?;
-    let active = match &session {
-        Some(s) => {
-            let lane: String = db
-                .sqlite
-                .query_row(
-                    "SELECT lane_ref FROM sessions WHERE host_session_id=?",
-                    [&successor],
-                    |r| r.get(0),
-                )
-                .map_err(anyhow::Error::from)?;
-            db.sqlite
-                .query_row(
-                    "SELECT active_host_session_id FROM continuities WHERE scope_ref=? AND lane_ref=?",
-                    params![s["scopeRef"].as_str(), lane],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(anyhow::Error::from)?
+    match found {
+        super::start::ClaimLookup::Active { claim, .. } => {
+            Ok(Some(claim.successor_host_session_id))
         }
-        None => None,
-    };
-    match session {
-        Some(s) if s["status"] == "active" && active.as_deref() == Some(successor.as_str()) => {
-            Ok(Some(successor))
-        }
-        _ => Err(ApiError::domain(
-            StatusCode::CONFLICT,
-            "roster_claim_superseded",
-            "the recorded claim is no longer the scope\u{2019}s active session",
-            Some(json!({
-                "idempotencyKey": raw_key,
-                "claimedScope": claimed,
-                "successorHostSessionId": successor,
-            })),
-        )),
+        super::start::ClaimLookup::Superseded { error, .. } => Err(error),
     }
 }
 
@@ -516,7 +470,11 @@ fn replay_claim(
     replay_claim_in(&db, raw_key, row)
 }
 
-fn response_for(server: &Shared, host: &str, replayed: bool) -> Result<Response, ApiError> {
+pub(in crate::server) fn response_body(
+    server: &Shared,
+    host: &str,
+    replayed: bool,
+) -> Result<Value, ApiError> {
     let mut successor = server
         .read()?
         .session(host)?
@@ -528,7 +486,7 @@ fn response_for(server: &Shared, host: &str, replayed: bool) -> Result<Response,
     if let Some(identity) = identity {
         successor["identity"] = identity;
     }
-    Ok(Json(json!({
+    Ok(json!({
         "hostSessionId": successor["hostSessionId"],
         "status": successor["status"],
         "generation": successor["generation"],
@@ -539,7 +497,10 @@ fn response_for(server: &Shared, host: &str, replayed: bool) -> Result<Response,
         "replayed": replayed,
         "session": successor
     }))
-    .into_response())
+}
+
+fn response_for(server: &Shared, host: &str, replayed: bool) -> Result<Response, ApiError> {
+    Ok(Json(response_body(server, host, replayed)?).into_response())
 }
 
 struct ResumeRequest {

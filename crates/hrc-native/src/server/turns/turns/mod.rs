@@ -381,6 +381,48 @@ fn project_submission(dispatch: Value, projection: &Value) -> Value {
     out
 }
 
+/// Project a dispatch receipt at `stage = "accepted"` (or `"terminal"` if the
+/// run is already terminal), enriching `executionFormat`, without waiting.
+/// Shared by `wait_stage` and receipt lookup.
+pub(in crate::server) fn project_accepted(
+    server: &Shared,
+    mut base: Value,
+    replayed: bool,
+    door_report: Option<Value>,
+) -> Result<(StatusCode, Value), ApiError> {
+    if let Some(i) = base["observation"]["broker"]["selector"]["invocationId"]
+        .as_str()
+        .map(str::to_owned)
+    {
+        let format = {
+            let db = server.read()?;
+            db::invocation(&db.sqlite, &i)?.map(|x| x.execution_format)
+        };
+        base["executionFormat"] = format
+            .ok_or_else(|| {
+                admission::unavailable(
+                    "broker response has no persisted invocation format",
+                    json!({"code":"execution_format_unproved","invocationId":i}),
+                )
+            })?
+            .into();
+    }
+    let mut dispatch = base.clone();
+    dispatch["replayed"] = replayed.into();
+    let status = if base["stage"] == "accepted" && base["admission"] != "rejected" {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    let mut body = project_submission(dispatch, &json!({}));
+    if let Some(Value::Object(r)) = door_report {
+        for (k, v) in r {
+            body[k] = v;
+        }
+    }
+    Ok((status, body))
+}
+
 /// waitForPublicDispatchStage
 async fn wait_stage(
     server: &Shared,
@@ -392,6 +434,13 @@ async fn wait_stage(
     let invocation = base["observation"]["broker"]["selector"]["invocationId"]
         .as_str()
         .map(str::to_owned);
+    let submission = base["submissionId"].as_str().map(str::to_owned);
+    if requested == "accepted"
+        || (base["stage"] == "terminal" && (submission.is_none() || invocation.is_none()))
+    {
+        let (status, body) = project_accepted(server, base, replayed, door_report)?;
+        return Ok((status, Json(body)).into_response());
+    }
     let mut base = base;
     if let Some(i) = &invocation {
         let format = {
@@ -415,23 +464,6 @@ async fn wait_stage(
         }
         body
     };
-    let submission = base["submissionId"].as_str().map(str::to_owned);
-    if requested == "accepted"
-        || (base["stage"] == "terminal" && (submission.is_none() || invocation.is_none()))
-    {
-        let mut dispatch = base.clone();
-        dispatch["replayed"] = replayed.into();
-        let status = if base["stage"] == "accepted" && base["admission"] != "rejected" {
-            StatusCode::ACCEPTED
-        } else {
-            StatusCode::OK
-        };
-        return Ok((
-            status,
-            Json(with_report(project_submission(dispatch, &json!({})))),
-        )
-            .into_response());
-    }
     let (Some(submission), Some(invocation)) = (submission, invocation) else {
         return Err(admission::unavailable(
             "dispatch wait requires broker submission identity",

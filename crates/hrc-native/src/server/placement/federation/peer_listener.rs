@@ -22,11 +22,13 @@ use serde_json::{Map, Value, json};
 /// Labels for metrics and the capability test only. The `match` in
 /// `route_request` decides what a peer is served. What a peer may do to a seat
 /// is the `seat_ops` table, and a test there holds the two together.
-pub const ROUTE_KEYS: [&str; 47] = [
+pub const ROUTE_KEYS: [&str; 49] = [
     "GET /v1/federation/health",
     "GET /v1/seats/get",
     "POST /v1/seats/read",
     "GET /v1/seats/page",
+    "GET /v1/submissions/receipt",
+    "GET /v1/seats/summon/receipt",
     "POST /v1/runtimes/read",
     "GET /v1/sessions/work",
     "PUT /v1/sessions/work",
@@ -296,7 +298,7 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
                 "startedAt": server.started_at,
                 "observedAt": timestamp(),
                 // Only what this daemon serves; the rest is absent, not false.
-                "capabilities": {"locate":true,"health":true,"runtimeProjection":true,"federatedSessionRead":true,"exactStart":true,"fencedSteer":true,"seatImage":true,"seatForward":true,"sessionReplace":true,"seatRecord":true,"seatOps":seat_ops,"streams":["pty","screen"]},
+                "capabilities": {"locate":true,"health":true,"runtimeProjection":true,"federatedSessionRead":true,"exactStart":true,"fencedSteer":true,"seatImage":true,"seatForward":true,"sessionReplace":true,"seatRecord":true,"receiptLookup":true,"seatOps":seat_ops,"streams":["pty","screen"]},
             });
             let caps = health["capabilities"].as_object_mut().unwrap();
             // Bun's capability order: runtimeProjection, collectiveHistory, ...,
@@ -354,6 +356,15 @@ async fn route_request(server: &Shared, peer: &str, request: Request) -> Result<
         ("GET", crate::server::seats::ROUTE_GET | crate::server::seats::ROUTE_PAGE)
         | ("POST", crate::server::seats::ROUTE_READ) => {
             Ok(local(server, method, uri, &headers, Body::from(body)).await)
+        }
+        ("GET", crate::server::receipt::SUBMISSION_ROUTE) => {
+            if !query_has_scope() {
+                return Err(Invalid);
+            }
+            Ok(local(server, method, uri, &headers, Body::empty()).await)
+        }
+        ("GET", crate::server::receipt::SUMMON_ROUTE) => {
+            Ok(local(server, method, uri, &headers, Body::empty()).await)
         }
         ("GET" | "PUT", "/v1/sessions/work")
         | ("GET" | "PATCH", "/v1/sessions/metadata")
@@ -714,7 +725,7 @@ mod tests {
 
     #[test]
     fn allowlist_names_the_session_writes_once() {
-        assert_eq!(ROUTE_KEYS.len(), 47);
+        assert_eq!(ROUTE_KEYS.len(), 49);
         assert_eq!(
             ROUTE_KEYS.iter().collect::<HashSet<_>>().len(),
             ROUTE_KEYS.len()

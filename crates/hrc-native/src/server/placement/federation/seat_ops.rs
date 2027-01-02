@@ -249,6 +249,8 @@ pub static ROUTES: &[Route] = &[
     row("POST", "/v1/submissions/preempt", Local(MESSAGE)),
     row("POST", "/v1/submissions/preempt/admission", Local(MESSAGE)),
     row("POST", "/v1/submissions/withdraw", Local(MESSAGE)),
+    row("GET", "/v1/submissions/receipt", Relayed),
+    row("GET", "/v1/seats/summon/receipt", NotSeat),
     row("POST", "/v1/turns", Local(MESSAGE)),
     row("POST", "/v1/active-run-contributions", Local(MESSAGE)),
     row("POST", "/v1/messages/turn-handoff", Local(MESSAGE)),

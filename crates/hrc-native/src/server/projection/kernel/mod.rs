@@ -12,7 +12,41 @@ use hrc_domain::{
     summon::Summon,
 };
 use serde_json::{Value, json};
-use std::{path::Path, sync::Arc, time::Instant};
+use std::{
+    collections::HashSet,
+    path::Path,
+    sync::{Arc, LazyLock, Mutex},
+    time::Instant,
+};
+
+/// In-flight resume summons by `request_id`, so a receipt lookup during the
+/// window between `resume-continuation` commit and runtime/turn completion
+/// reports `settled: false` without waiting on any gate.
+static IN_FLIGHT_RESUMES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+pub(in crate::server) fn is_resume_in_flight(request_id: &str) -> bool {
+    IN_FLIGHT_RESUMES.lock().unwrap().contains(request_id)
+}
+
+struct InFlightResume(Option<String>);
+impl InFlightResume {
+    fn track(summon: &Summon) -> Self {
+        if summon.is_resume() {
+            let key = summon.request_id().to_owned();
+            IN_FLIGHT_RESUMES.lock().unwrap().insert(key.clone());
+            Self(Some(key))
+        } else {
+            Self(None)
+        }
+    }
+}
+impl Drop for InFlightResume {
+    fn drop(&mut self) {
+        if let Some(key) = self.0.take() {
+            IN_FLIGHT_RESUMES.lock().unwrap().remove(&key);
+        }
+    }
+}
 
 pub(super) const CLIENT: &str = concat!("hrc-kernel/", env!("CARGO_PKG_VERSION"));
 pub(super) const PRINCIPAL: &str = "system:hrc-kernel";
@@ -126,6 +160,34 @@ pub(in crate::server) async fn summon(
     summon_here(server, summon.with_caller(caller)).await
 }
 
+/// Map a `SummonFailure` to the exact HTTP status and JSON error body served by
+/// `POST /v1/seats/summon`. Shared by `summon_door` and summon receipt lookup.
+pub(in crate::server) fn summon_failure_response(
+    f: SummonFailure,
+) -> (axum::http::StatusCode, Value) {
+    use axum::http::StatusCode;
+    let status = match f.code.as_str() {
+        "invalid_input" | "unknown_field" => StatusCode::BAD_REQUEST,
+        "not_found" | "unknown_session" => StatusCode::NOT_FOUND,
+        "unknown_node" | "invalid_provision_value" | "declaration_invalid" => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
+        "internal_error" | "broker_start_failed" => StatusCode::INTERNAL_SERVER_ERROR,
+        code if code.ends_with("_unavailable")
+            || code == "session_home_unknown"
+            || code == "peer_upgrade_required" =>
+        {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+        _ => StatusCode::CONFLICT,
+    };
+    let mut error = json!({"code":f.code,"message":f.message});
+    if !f.details.is_null() {
+        error["detail"] = f.details;
+    }
+    (status, json!({"error":error}))
+}
+
 /// `POST /v1/seats/summon` on hrc.sock: the kernel op's arguments as the
 /// body, its result as the answer, a refusal as HRC's error body with the
 /// summon's code. The caller's session is the origin of a resume's turn.
@@ -134,7 +196,7 @@ pub(in crate::server) async fn summon_door(
     headers: &axum::http::HeaderMap,
     body: &[u8],
 ) -> Result<axum::response::Response, super::ApiError> {
-    use axum::{Json, http::StatusCode, response::IntoResponse};
+    use axum::{Json, response::IntoResponse};
     let args = super::parse_body(body)?;
     let caller = headers
         .get("x-hrc-session-ref")
@@ -143,26 +205,8 @@ pub(in crate::server) async fn summon_door(
     Ok(match summon(server, args, caller).await {
         Ok(result) => Json(result).into_response(),
         Err(f) => {
-            let status = match f.code.as_str() {
-                "invalid_input" | "unknown_field" => StatusCode::BAD_REQUEST,
-                "not_found" | "unknown_session" => StatusCode::NOT_FOUND,
-                "unknown_node" | "invalid_provision_value" | "declaration_invalid" => {
-                    StatusCode::UNPROCESSABLE_ENTITY
-                }
-                "internal_error" | "broker_start_failed" => StatusCode::INTERNAL_SERVER_ERROR,
-                code if code.ends_with("_unavailable")
-                    || code == "session_home_unknown"
-                    || code == "peer_upgrade_required" =>
-                {
-                    StatusCode::SERVICE_UNAVAILABLE
-                }
-                _ => StatusCode::CONFLICT,
-            };
-            let mut error = json!({"code":f.code,"message":f.message});
-            if !f.details.is_null() {
-                error["detail"] = f.details;
-            }
-            (status, Json(json!({"error":error}))).into_response()
+            let (status, body) = summon_failure_response(f);
+            (status, Json(body)).into_response()
         }
     })
 }
@@ -170,6 +214,7 @@ pub(in crate::server) async fn summon_door(
 /// The home's half of a forwarded summon: this node's kernel summon, run
 /// off tokio's workers as the kernel's own connection threads run it.
 pub(super) async fn summon_here(server: &Shared, summon: Summon) -> Result<Value, SummonFailure> {
+    let _in_flight = InFlightResume::track(&summon);
     let owner = LocalOwner {
         server: server.clone(),
         runtime: tokio::runtime::Handle::current(),

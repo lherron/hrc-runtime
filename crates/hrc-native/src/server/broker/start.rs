@@ -37,6 +37,122 @@ use std::{
 /// the claim FREE predicate reads it): a mid-boot slot is occupied.
 static STARTING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
+/// Whether a claimed session's start is currently in flight in this daemon.
+pub(in crate::server) fn is_starting(host: &str) -> bool {
+    STARTING.lock().unwrap().contains(host)
+}
+
+/// One row from `roster_claims`.
+pub(in crate::server) struct RecordedClaim {
+    pub request_hash: String,
+    pub base_scope: String,
+    pub claimed_scope: String,
+    pub successor_host_session_id: String,
+}
+
+/// State of a recorded `roster_claims` row relative to its scope's current
+/// active continuity session. Shared by claim-and-start replay,
+/// resume-continuation replay, and summon receipt lookup.
+pub(in crate::server) enum ClaimLookup {
+    Active {
+        claim: RecordedClaim,
+        session: Value,
+        lane: String,
+    },
+    Superseded {
+        claim: RecordedClaim,
+        error: ApiError,
+    },
+}
+
+impl ClaimLookup {
+    pub fn claim(&self) -> &RecordedClaim {
+        match self {
+            Self::Active { claim, .. } | Self::Superseded { claim, .. } => claim,
+        }
+    }
+}
+
+pub(in crate::server) fn lookup_claim(
+    db: &hrc_store::Store,
+    db_key: &str,
+    display_key: &str,
+) -> Result<Option<ClaimLookup>, ApiError> {
+    let recorded = db
+        .sqlite
+        .query_row(
+            "SELECT request_hash, base_scope, claimed_scope, successor_host_session_id FROM roster_claims WHERE idempotency_key=?",
+            [db_key],
+            |r| {
+                Ok(RecordedClaim {
+                    request_hash: r.get(0)?,
+                    base_scope: r.get(1)?,
+                    claimed_scope: r.get(2)?,
+                    successor_host_session_id: r.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(anyhow::Error::from)?;
+    let Some(claim) = recorded else {
+        return Ok(None);
+    };
+    let session = db.session(&claim.successor_host_session_id)?;
+    let (lane, active) = match &session {
+        Some(s) => {
+            let lane = stored_lane(&db.sqlite, &claim.successor_host_session_id)?;
+            let active = db
+                .sqlite
+                .query_row(
+                    "SELECT active_host_session_id FROM continuities WHERE scope_ref=? AND lane_ref=?",
+                    params![s["scopeRef"].as_str(), lane],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(anyhow::Error::from)?;
+            (Some(lane), active)
+        }
+        None => (None, None),
+    };
+    match (session, lane) {
+        (Some(session), Some(lane))
+            if session["status"] == "active"
+                && active.as_deref() == Some(claim.successor_host_session_id.as_str()) =>
+        {
+            Ok(Some(ClaimLookup::Active {
+                claim,
+                session,
+                lane,
+            }))
+        }
+        _ => {
+            let error = ApiError::domain(
+                StatusCode::CONFLICT,
+                "roster_claim_superseded",
+                "the recorded claim is no longer the scope\u{2019}s active session",
+                Some(json!({
+                    "idempotencyKey": display_key,
+                    "claimedScope": claim.claimed_scope,
+                    "successorHostSessionId": claim.successor_host_session_id,
+                })),
+            );
+            Ok(Some(ClaimLookup::Superseded { claim, error }))
+        }
+    }
+}
+
+pub(in crate::server) fn slot_token(claimed: &str, base: &str) -> String {
+    hrc_store::derive_identity(claimed)["taskId"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| {
+            hrc_store::derive_identity(base)["taskId"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
 /// A claim row written in the same transaction as the session it names.
 pub struct ClaimRow {
     pub idempotency_key: String,
@@ -271,7 +387,7 @@ async fn ensure(server: &Shared, headers: &HeaderMap, body: &Value) -> Result<Re
     Ok(Json(with_identity(server, started)?).into_response())
 }
 
-fn with_identity(server: &Shared, started: Value) -> Result<Value, ApiError> {
+pub(in crate::server) fn with_identity(server: &Shared, started: Value) -> Result<Value, ApiError> {
     if started.get("identity").is_some() {
         return Ok(started);
     }
@@ -812,52 +928,28 @@ impl Claim {
     /// a different body under the key, or a superseded successor, refuses.
     fn replay(&self, server: &Shared) -> Result<Option<(Value, String)>, ApiError> {
         let db = server.read()?;
-        let recorded = db
-            .sqlite
-            .query_row(
-                "SELECT request_hash, base_scope, claimed_scope, successor_host_session_id FROM roster_claims WHERE idempotency_key=?",
-                [&self.key],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)),
-            )
-            .optional()
-            .map_err(anyhow::Error::from)?;
-        let Some((hash, base, claimed, successor)) = recorded else {
+        let Some(found) = lookup_claim(&db, &self.key, &self.key)? else {
             return Ok(None);
         };
-        if hash != self.hash {
+        let claim = found.claim();
+        if claim.request_hash != self.hash {
             return Err(ApiError::domain(
                 StatusCode::CONFLICT,
                 "idempotency_key_conflict",
                 "idempotencyKey was already used for a different claim-and-start request",
-                Some(json!({"idempotencyKey":self.key,"baseScope":base,"claimedScope":claimed})),
+                Some(json!({
+                    "idempotencyKey": self.key,
+                    "baseScope": claim.base_scope,
+                    "claimedScope": claim.claimed_scope,
+                })),
             ));
         }
-        let session = db.session(&successor)?;
-        let active = match &session {
-            Some(s) => db
-                .sqlite
-                .query_row(
-                    "SELECT active_host_session_id FROM continuities WHERE scope_ref=? AND lane_ref=?",
-                    params![s["scopeRef"].as_str(), stored_lane(&db.sqlite, &successor)?],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(anyhow::Error::from)?,
-            None => None,
-        };
-        match session {
-            Some(s) if s["status"] == "active" && active.as_deref() == Some(successor.as_str()) => {
-                let slot = slot_of(&claimed, &self.scope);
-                Ok(Some((s, slot)))
+        match found {
+            ClaimLookup::Active { claim, session, .. } => {
+                let slot = slot_of(&claim.claimed_scope, &self.scope);
+                Ok(Some((session, slot)))
             }
-            _ => Err(ApiError::domain(
-                StatusCode::CONFLICT,
-                "roster_claim_superseded",
-                "the recorded claim is no longer the scope\u{2019}s active session",
-                Some(
-                    json!({"idempotencyKey":self.key,"claimedScope":claimed,"successorHostSessionId":successor}),
-                ),
-            )),
+            ClaimLookup::Superseded { error, .. } => Err(error),
         }
     }
 

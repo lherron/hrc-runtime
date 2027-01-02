@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 
 /// `detail.reason` of every repeat whose earlier delivery stays unresolved.
 /// ACP matches this name.
-pub(super) const INDETERMINATE: &str = "steer_delivery_indeterminate";
+pub(in crate::server) const INDETERMINATE: &str = "steer_delivery_indeterminate";
 
 pub(in crate::server) struct Pending {
     pub submission_id: String,
@@ -173,7 +173,7 @@ pub(in crate::server) fn record_interrupted(
     Ok(())
 }
 
-pub(super) fn keyed_run(
+pub(in crate::server) fn keyed_run(
     server: &Shared,
     host: &str,
     key: &str,
@@ -193,7 +193,7 @@ pub(super) fn keyed_run(
 /// Look up an unfenced send's key across every host session of the seat
 /// (scope_ref, lane_ref), finding both fenced and unfenced attempts. If
 /// several host sessions hold the key, the newest attempt answers (T-18577).
-pub(super) fn keyed_run_on_seat(
+pub(in crate::server) fn keyed_run_on_seat(
     server: &Shared,
     scope: &str,
     lane: &str,
@@ -229,14 +229,14 @@ pub(super) fn run_exists(server: &Shared, run: &str) -> Result<bool, ApiError> {
     )?)
 }
 
-pub(super) struct Stored {
+pub(in crate::server) struct Stored {
     pub request: Value,
     pub receipt: Value,
     pub route_result: Option<Value>,
     pub owner_epoch: String,
 }
 
-pub(super) fn stored(server: &Shared, run: &str) -> Result<Option<Stored>, ApiError> {
+pub(in crate::server) fn stored(server: &Shared, run: &str) -> Result<Option<Stored>, ApiError> {
     let db = server.read()?;
     let row: Option<(String, String, Option<String>, String)> = db
         .sqlite
@@ -262,6 +262,98 @@ pub(super) fn stored(server: &Shared, run: &str) -> Result<Option<Stored>, ApiEr
     .transpose()
 }
 
+/// Pure non-blocking resolution of a recorded `steer_admissions` row. Shared
+/// by `replay` (which waits on `Unsettled`) and receipt lookup (which returns
+/// `Unsettled` immediately without waiting or mutating state).
+pub(in crate::server) enum StoredResolution {
+    /// Settled with a recorded JSON error body and HTTP status.
+    Error(StatusCode, Value),
+    /// Settled with an `ApiError` (e.g. a stored 500 or interrupted epoch).
+    ApiError(ApiError),
+    /// Settled with a delivery body ready for `wait_stage` / `project_accepted`.
+    Body { body: Value, report: Option<Value> },
+    /// Still in flight in this daemon (`route_result` not yet recorded).
+    Unsettled(Value),
+}
+
+pub(in crate::server) fn resolve_stored(
+    server: &Shared,
+    door: &str,
+    run: &str,
+    stage: &str,
+    mut stored: Stored,
+) -> Result<StoredResolution, ApiError> {
+    if let Some(mut result) = stored.route_result {
+        if let Some(error) = result.get_mut("error") {
+            let not_written = error["detail"]["deliveryEvidence"] == admission::NOT_WRITTEN;
+            // Repeating again cannot learn more, so a caller may stop on
+            // this one reason. The first answer kept its own.
+            if !not_written {
+                if !error["detail"].is_object() {
+                    error["detail"] = json!({});
+                }
+                error["detail"]["reason"] = INDETERMINATE.into();
+            }
+            let error = error.clone();
+            let status = result["status"]
+                .as_u64()
+                .and_then(|n| StatusCode::from_u16(n as u16).ok())
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            if status == StatusCode::INTERNAL_SERVER_ERROR {
+                if not_written {
+                    return Ok(StoredResolution::ApiError(admission::not_written(
+                        admission::unavailable(
+                            "submission failed before delivery",
+                            json!({"runId":run}),
+                        ),
+                    )));
+                }
+                return Ok(StoredResolution::ApiError(admission::unavailable(
+                    "steer delivery result could not be recorded",
+                    json!({"runId":run,"reason":INDETERMINATE}),
+                )));
+            }
+            return Ok(StoredResolution::Error(status, json!({"error":error})));
+        }
+        let mut body = result["body"].take();
+        if body["admission"] != "rejected" {
+            let (run_row, run_err) = super::run_error(server, run)?;
+            let current_stage = if run_row
+                .as_ref()
+                .and_then(|r| super::terminal_outcome(&r.status))
+                .is_some()
+            {
+                "terminal"
+            } else {
+                "accepted"
+            };
+            body = super::public_body(body, current_stage, true, run_row.as_ref(), run_err);
+        }
+        let report = if door == "steer" {
+            let mut report = result["doorReport"].take();
+            if !report.is_object() {
+                report = json!({"effectiveDoor": "steer"});
+            }
+            report["responseStage"] = stage.into();
+            if stored.request["waitFor"] == "admitted" || body["submissionId"].is_null() {
+                report["submissionId"] = stored.receipt["submissionId"].clone();
+            }
+            Some(report)
+        } else {
+            None
+        };
+        return Ok(StoredResolution::Body { body, report });
+    }
+    if stored.owner_epoch != server.started_at {
+        return Ok(StoredResolution::ApiError(admission::unavailable(
+            "HRC admitted the steer but its delivery result is unresolved",
+            json!({"runId":run,"submissionId":stored.receipt["submissionId"],"reason":INDETERMINATE}),
+        )));
+    }
+    stored.receipt["replayed"] = true.into();
+    Ok(StoredResolution::Unsettled(stored.receipt))
+}
+
 pub(super) async fn replay(
     server: &Shared,
     door: &str,
@@ -279,75 +371,26 @@ pub(super) async fn replay(
         stored = self::stored(server, run)?.ok_or_else(|| {
             admission::unavailable("steer receipt is no longer retained", json!({"runId":run}))
         })?;
-        if let Some(mut result) = stored.route_result {
-            if let Some(error) = result.get_mut("error") {
-                let not_written = error["detail"]["deliveryEvidence"] == admission::NOT_WRITTEN;
-                // Repeating again cannot learn more, so a caller may stop on
-                // this one reason. The first answer kept its own.
-                if !not_written {
-                    if !error["detail"].is_object() {
-                        error["detail"] = json!({});
-                    }
-                    error["detail"]["reason"] = INDETERMINATE.into();
-                }
-                let error = error.clone();
-                let status = result["status"]
-                    .as_u64()
-                    .and_then(|n| StatusCode::from_u16(n as u16).ok())
-                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                if status == StatusCode::INTERNAL_SERVER_ERROR {
-                    if not_written {
-                        return Err(admission::not_written(admission::unavailable(
-                            "submission failed before delivery",
-                            json!({"runId":run}),
-                        )));
-                    }
+        let submission_id = stored.receipt["submissionId"].clone();
+        match resolve_stored(server, door, run, stage, stored)? {
+            StoredResolution::Error(status, body) => {
+                return Ok((status, Json(body)).into_response());
+            }
+            StoredResolution::ApiError(error) => return Err(error),
+            StoredResolution::Body { body, report } => {
+                return super::wait_stage(server, body, stage, true, report).await;
+            }
+            StoredResolution::Unsettled(_) => {
+                if !matches!(
+                    tokio::time::timeout_at(deadline, updates.changed()).await,
+                    Ok(Ok(()))
+                ) {
                     return Err(admission::unavailable(
-                        "steer delivery result could not be recorded",
-                        json!({"runId":run,"reason":INDETERMINATE}),
+                        "HRC admitted the steer but its delivery result is unresolved",
+                        json!({"runId":run,"submissionId":submission_id,"reason":INDETERMINATE}),
                     ));
                 }
-                return Ok((status, Json(json!({"error":error}))).into_response());
             }
-            let mut body = result["body"].take();
-            if body["admission"] != "rejected" {
-                let (run_row, run_err) = super::run_error(server, run)?;
-                let current_stage = if run_row
-                    .as_ref()
-                    .and_then(|r| super::terminal_outcome(&r.status))
-                    .is_some()
-                {
-                    "terminal"
-                } else {
-                    "accepted"
-                };
-                body = super::public_body(body, current_stage, true, run_row.as_ref(), run_err);
-            }
-            let report = if door == "steer" {
-                let mut report = result["doorReport"].take();
-                if !report.is_object() {
-                    report = json!({"effectiveDoor": "steer"});
-                }
-                report["responseStage"] = stage.into();
-                if stored.request["waitFor"] == "admitted" || body["submissionId"].is_null() {
-                    report["submissionId"] = stored.receipt["submissionId"].clone();
-                }
-                Some(report)
-            } else {
-                None
-            };
-            return super::wait_stage(server, body, stage, true, report).await;
-        }
-        if stored.owner_epoch != server.started_at
-            || !matches!(
-                tokio::time::timeout_at(deadline, updates.changed()).await,
-                Ok(Ok(()))
-            )
-        {
-            return Err(admission::unavailable(
-                "HRC admitted the steer but its delivery result is unresolved",
-                json!({"runId":run,"submissionId":stored.receipt["submissionId"],"reason":INDETERMINATE}),
-            ));
         }
     }
 }

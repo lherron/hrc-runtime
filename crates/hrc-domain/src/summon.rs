@@ -14,6 +14,10 @@ use serde_json::{Map, Value, json};
 pub const OPERATION: &str = "seat.summon";
 /// The HTTP door on hrc.sock: same body as the op's arguments, same answer.
 pub const ROUTE: &str = "/v1/seats/summon";
+/// Prefix of `roster_claims.idempotency_key` for plain, fresh, and confirm summons.
+pub const CLAIM_KEY_PREFIX: &str = "hrc-kernel-summon-";
+/// Prefix of the resume key passed to resume-continuation and `/v1/turns`.
+pub const RESUME_KEY_PREFIX: &str = "hrc-kernel-summon-resume-";
 const UNQUALIFIED: &str = "session_ref must be <scopeRef>/lane:<lane>";
 
 pub fn declaration() -> Value {
@@ -192,6 +196,14 @@ impl Summon {
         self
     }
 
+    pub fn is_resume(&self) -> bool {
+        self.continuation == Some(Continuation::Resume)
+    }
+
+    pub fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
     pub fn run(self, owner: &dyn OwnerCall) -> Result<Value, DispatchFailure> {
         self.start(owner).map_err(|e| match e {
             Refusal::Hrc(e) => e.into(),
@@ -308,7 +320,7 @@ impl Summon {
             _ => "reject",
         };
         let mut request = json!({"runtimeIntent":intent,"conflictPolicy":policy,
-            "summonIntent":"implicit","idempotencyKey":format!("hrc-kernel-summon-{}",self.request_id),
+            "summonIntent":"implicit","idempotencyKey":format!("{CLAIM_KEY_PREFIX}{}",self.request_id),
             "restartStyle":self.restart_style()});
         request[if policy == "reject" {
             "sessionRef"
@@ -340,15 +352,7 @@ impl Summon {
                 details: json!({"partial":true,"claimResult":started}),
             }));
         }
-        let string = |v: &Value| text(v).ok_or_else(omitted);
-        let mut answer = json!({"session_ref":string(&started["claim"]["sessionRef"])?,
-            "host_session_id":string(&started["hostSessionId"])?,"runtime_id":string(&started["runtimeId"])?,
-            "status":string(&started["status"])?,
-            "replayed":started["claim"]["replayed"].as_bool().ok_or_else(omitted)?,"hrc":started});
-        if let Some(directives) = directives {
-            answer["summon_directives"] = directives;
-        }
-        Ok(answer)
+        Ok(start_answer(started, directives)?)
     }
 
     /// As `hrc resume --no-attach`: the resume route only mints the successor
@@ -359,7 +363,7 @@ impl Summon {
         mut intent: Value,
         message: Option<String>,
     ) -> Result<Value, Refusal> {
-        let key = format!("hrc-kernel-summon-resume-{}", self.request_id);
+        let key = format!("{RESUME_KEY_PREFIX}{}", self.request_id);
         let mut request = json!({"sessionRef":self.session_ref,"idempotencyKey":key});
         if let Some(prior) = &self.prior_host_session_id {
             request["priorHostSessionId"] = json!(prior);
@@ -371,7 +375,7 @@ impl Summon {
             intent["initialPrompt"] = json!(prompt);
         }
         request["intent"] = intent.clone();
-        let mut resumed = owner::post(owner, "/v1/sessions/resume-continuation", &request)?;
+        let resumed = owner::post(owner, "/v1/sessions/resume-continuation", &request)?;
         let host = text(&resumed["hostSessionId"]).ok_or_else(omitted)?;
         let generation = resumed["generation"].as_i64().ok_or_else(omitted)?;
         let replayed = resumed["replayed"].as_bool().unwrap_or(false);
@@ -425,38 +429,79 @@ impl Summon {
             && runtime["replayed"] == true
             && (runtime["status"] == "failed" || runtime["outcome"] == "failed")
         {
-            let code =
-                text(&runtime["error"]["code"]).unwrap_or_else(|| "runtime_unavailable".into());
-            let start_error = text(&runtime["error"]["message"])
-                .unwrap_or_else(|| "replayed start run failed".into());
-            return Err(Refusal::Partial(DispatchFailure {
-                code: code.clone(),
-                message: "continuation resumed; the successor was not started".into(),
-                details: json!({
-                    "partial": true,
-                    "replayed": true,
-                    "resumeResult": resumed,
-                    "startError": start_error,
-                    "hrc_code": code,
-                    "run": runtime,
-                }),
-            }));
+            return Err(Refusal::Partial(failed_resume_run(resumed, runtime)));
         }
-        let runtime_id = text(&runtime["runtimeId"])
-            .or_else(|| text(&resumed["runtimeId"]))
-            .ok_or_else(omitted)?;
-        let status = text(&runtime["status"])
-            .or_else(|| text(&resumed["status"]))
-            .ok_or_else(omitted)?;
-        resumed["runtime"] = runtime;
-        Ok(json!({
-            "session_ref": self.session_ref,
-            "host_session_id": host,
-            "runtime_id": runtime_id,
-            "status": status,
-            "replayed": replayed,
-            "hrc": resumed,
-        }))
+        Ok(resume_answer(
+            &self.session_ref,
+            &host,
+            replayed,
+            resumed,
+            runtime,
+        )?)
+    }
+}
+
+/// Shape a plain, fresh, or confirm summon's `/v1/runtimes/start` response into
+/// the public `seat.summon` answer. Shared by `Summon::start` and receipt lookup.
+pub fn start_answer(started: Value, directives: Option<Value>) -> Result<Value, HrcError> {
+    let string = |v: &Value| text(v).ok_or_else(omitted);
+    let mut answer = json!({
+        "session_ref": string(&started["claim"]["sessionRef"])?,
+        "host_session_id": string(&started["hostSessionId"])?,
+        "runtime_id": string(&started["runtimeId"])?,
+        "status": string(&started["status"])?,
+        "replayed": started["claim"]["replayed"].as_bool().ok_or_else(omitted)?,
+        "hrc": started,
+    });
+    if let Some(directives) = directives {
+        answer["summon_directives"] = directives;
+    }
+    Ok(answer)
+}
+
+/// Shape a resumed seat's `resume-continuation` + runtime/turn responses into
+/// the public `seat.summon` answer. Shared by `Summon::resume` and receipt lookup.
+pub fn resume_answer(
+    session_ref: &str,
+    host: &str,
+    replayed: bool,
+    mut resumed: Value,
+    runtime: Value,
+) -> Result<Value, HrcError> {
+    let runtime_id = text(&runtime["runtimeId"])
+        .or_else(|| text(&resumed["runtimeId"]))
+        .ok_or_else(omitted)?;
+    let status = text(&runtime["status"])
+        .or_else(|| text(&resumed["status"]))
+        .ok_or_else(omitted)?;
+    resumed["runtime"] = runtime;
+    Ok(json!({
+        "session_ref": session_ref,
+        "host_session_id": host,
+        "runtime_id": runtime_id,
+        "status": status,
+        "replayed": replayed,
+        "hrc": resumed,
+    }))
+}
+
+/// Failure shape when a replayed resume's first turn failed (T-18580). Shared
+/// by `Summon::resume` and receipt lookup.
+pub fn failed_resume_run(resumed: Value, runtime: Value) -> DispatchFailure {
+    let code = text(&runtime["error"]["code"]).unwrap_or_else(|| "runtime_unavailable".into());
+    let start_error =
+        text(&runtime["error"]["message"]).unwrap_or_else(|| "replayed start run failed".into());
+    DispatchFailure {
+        code: code.clone(),
+        message: "continuation resumed; the successor was not started".into(),
+        details: json!({
+            "partial": true,
+            "replayed": true,
+            "resumeResult": resumed,
+            "startError": start_error,
+            "hrc_code": code,
+            "run": runtime,
+        }),
     }
 }
 

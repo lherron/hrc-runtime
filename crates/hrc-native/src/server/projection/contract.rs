@@ -7,7 +7,7 @@
 //! - `hrc_store::semantic` (`SEMANTIC_KINDS`, `RAW_TO_SEMANTIC`, outcomes)
 //! - `peer_listener::ROUTE_KEYS`
 //! - the seat record and activity frame field descriptors below.
-use crate::server::federation::peer_listener;
+use crate::server::{federation::peer_listener, receipt};
 use hrc_store::{semantic, status};
 use serde_json::{Map, Value, json};
 
@@ -246,6 +246,27 @@ const ACTIVITY_FRAME_FIELDS: &[FieldSpec] = &[
     field("contextReading", "contextReading|null"),
 ];
 
+const SUBMISSION_RECEIPT_RESPONSE_FIELDS: &[FieldSpec] = &[
+    field("lookup", "receiptLookup"),
+    field("settled", "boolean?"),
+    field("httpStatus", "integer?"),
+    field("receipt", "object?"),
+];
+
+const SUMMON_RECEIPT_RESPONSE_FIELDS: &[FieldSpec] = &[
+    field("lookup", "receiptLookup"),
+    field("kind", "summonReceiptKind?"),
+    field("settled", "boolean?"),
+    field("httpStatus", "integer?"),
+    field("receipt", "object?"),
+];
+
+const SUMMON_RECEIPT_ENTRY_FIELDS: &[FieldSpec] = &[
+    field("settled", "boolean"),
+    field("httpStatus", "integer"),
+    field("receipt", "object"),
+];
+
 fn field_map(specs: &[FieldSpec]) -> Value {
     let mut map = Map::new();
     for s in specs {
@@ -289,7 +310,7 @@ pub fn wire_contract() -> Value {
         .collect();
     json!({
         "version": 1,
-        "capabilities": ["seatRecord"],
+        "capabilities": ["seatRecord", "receiptLookup"],
         "statusTable": status_table,
         "vocabularies": {
             "sessionState": status::SESSION_STATES,
@@ -300,6 +321,8 @@ pub fn wire_contract() -> Value {
             "turnOutcome": semantic::TURN_OUTCOMES,
             "submissionOutcome": semantic::SUBMISSION_OUTCOMES,
             "activeTurnState": semantic::ACTIVE_TURN_STATES,
+            "receiptLookup": receipt::RECEIPT_LOOKUP_VALUES,
+            "summonReceiptKind": receipt::SUMMON_RECEIPT_KINDS,
         },
         "semanticKinds": semantic_kinds,
         "rawToSemantic": raw_to_semantic,
@@ -329,6 +352,19 @@ pub fn wire_contract() -> Value {
         },
         "activityFrame": {
             "fields": field_map(ACTIVITY_FRAME_FIELDS),
+        },
+        "receiptLookup": {
+            "routes": {
+                "submission": format!("GET {}", receipt::SUBMISSION_ROUTE),
+                "summon": format!("GET {}", receipt::SUMMON_ROUTE),
+            },
+            "responses": {
+                "submissionReceipt": field_map(SUBMISSION_RECEIPT_RESPONSE_FIELDS),
+                "summonReceipt": field_map(SUMMON_RECEIPT_RESPONSE_FIELDS),
+            },
+            "nested": {
+                "summonReceiptEntry": field_map(SUMMON_RECEIPT_ENTRY_FIELDS),
+            },
         },
         "peerRoutes": peer_listener::ROUTE_KEYS.as_slice(),
     })
@@ -637,6 +673,127 @@ mod tests {
         );
         assert_eq!(page_body["seats"].as_array().unwrap().len(), 1);
         assert_eq!(page_body["nextCursor"], Value::Null);
+
+        Ok(())
+    }
+
+    /// Part 4 test 2 (receiptLookup half): check receipt lookup responses
+    /// (miss + found + both) and capabilities against `contract/hrc-wire.json`.
+    #[tokio::test]
+    async fn fixture_receipt_matches_wire_contract_fields() -> anyhow::Result<()> {
+        let contract: Value = serde_json::from_str(&std::fs::read_to_string(contract_path())?)?;
+        let (_scratch, server) = server_on_node("fixture-node")?;
+        let scope = "agent:neon:project:hrc-runtime:task:T-18607";
+        let host = seed_fixture_seat(&server, scope)?;
+
+        let rl = &contract["receiptLookup"];
+        let sub_miss_req = Request::builder()
+            .uri(format!(
+                "{}?scopeRef={scope}&laneRef=main&key=no-such-key",
+                receipt::SUBMISSION_ROUTE
+            ))
+            .body(Body::empty())?;
+        let sub_miss_resp = dispatch_inner(&server, sub_miss_req, false).await;
+        assert_eq!(sub_miss_resp.status(), StatusCode::OK);
+        let sub_miss_body: Value =
+            serde_json::from_slice(&to_bytes(sub_miss_resp.into_body(), usize::MAX).await?)?;
+        assert_object_matches_schema(
+            "submissionReceipt(miss)",
+            &sub_miss_body,
+            &rl["responses"]["submissionReceipt"],
+        );
+
+        let sum_miss_req = Request::builder()
+            .uri(format!("{}?key=no-such-key", receipt::SUMMON_ROUTE))
+            .body(Body::empty())?;
+        let sum_miss_resp = dispatch_inner(&server, sum_miss_req, false).await;
+        assert_eq!(sum_miss_resp.status(), StatusCode::OK);
+        let sum_miss_body: Value =
+            serde_json::from_slice(&to_bytes(sum_miss_resp.into_body(), usize::MAX).await?)?;
+        assert_object_matches_schema(
+            "summonReceipt(miss)",
+            &sum_miss_body,
+            &rl["responses"]["summonReceipt"],
+        );
+
+        // Seed a keyed run and both plain + resume summon claims sharing a key.
+        let now = hrc_store::timestamp();
+        server.write(|db| -> anyhow::Result<()> {
+            db.sqlite.execute(
+                "UPDATE runs SET dispatch_idempotency_key='k-contract' WHERE run_id='run-active'",
+                [],
+            )?;
+            db.sqlite.execute(
+                "INSERT INTO roster_claims(idempotency_key,request_hash,base_scope,claimed_scope,successor_host_session_id,created_at)
+                 VALUES('hrc-kernel-summon-k-both','h1',?,?,?,?),
+                       ('hrc-resume-continuation:hrc-kernel-summon-resume-k-both','h2',?,?,?,?)",
+                params![scope, scope, host, now, scope, scope, host, now],
+            )?;
+            Ok(())
+        })?;
+        let sub_hit_req = Request::builder()
+            .uri(format!(
+                "{}?scopeRef={scope}&laneRef=main&key=k-contract",
+                receipt::SUBMISSION_ROUTE
+            ))
+            .body(Body::empty())?;
+        let sub_hit_resp = dispatch_inner(&server, sub_hit_req, false).await;
+        assert_eq!(sub_hit_resp.status(), StatusCode::OK);
+        let sub_hit_body: Value =
+            serde_json::from_slice(&to_bytes(sub_hit_resp.into_body(), usize::MAX).await?)?;
+        assert_object_matches_schema(
+            "submissionReceipt(found)",
+            &sub_hit_body,
+            &rl["responses"]["submissionReceipt"],
+        );
+
+        let sum_both_req = Request::builder()
+            .uri(format!("{}?key=k-both", receipt::SUMMON_ROUTE))
+            .body(Body::empty())?;
+        let sum_both_resp = dispatch_inner(&server, sum_both_req, false).await;
+        assert_eq!(sum_both_resp.status(), StatusCode::OK);
+        let sum_both_body: Value =
+            serde_json::from_slice(&to_bytes(sum_both_resp.into_body(), usize::MAX).await?)?;
+        assert_object_matches_schema(
+            "summonReceipt(both)",
+            &sum_both_body,
+            &rl["responses"]["summonReceipt"],
+        );
+        assert_object_matches_schema(
+            "summonReceipt.receipt.summon",
+            &sum_both_body["receipt"]["summon"],
+            &rl["nested"]["summonReceiptEntry"],
+        );
+        assert_object_matches_schema(
+            "summonReceipt.receipt.resume",
+            &sum_both_body["receipt"]["resume"],
+            &rl["nested"]["summonReceiptEntry"],
+        );
+
+        // Capabilities on /v1/status and /v1/federation/health advertise receiptLookup.
+        let status_resp = dispatch_inner(
+            &server,
+            Request::builder().uri("/v1/status").body(Body::empty())?,
+            false,
+        )
+        .await;
+        assert_eq!(status_resp.status(), StatusCode::OK);
+        let status_body: Value =
+            serde_json::from_slice(&to_bytes(status_resp.into_body(), usize::MAX).await?)?;
+        assert_eq!(status_body["capabilities"]["receiptLookup"], true);
+
+        let health_resp = peer_listener::route_for_test(
+            &server,
+            "other",
+            Request::builder()
+                .uri("/v1/federation/health")
+                .body(Body::empty())?,
+        )
+        .await;
+        assert_eq!(health_resp.status(), StatusCode::OK);
+        let health_body: Value =
+            serde_json::from_slice(&to_bytes(health_resp.into_body(), usize::MAX).await?)?;
+        assert_eq!(health_body["capabilities"]["receiptLookup"], true);
 
         Ok(())
     }

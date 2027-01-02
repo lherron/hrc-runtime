@@ -119,7 +119,10 @@ fn request(body: &Value) -> Result<Request, ApiError> {
 }
 
 /// toStartRuntimeResponse
-fn start_response(server: &Shared, runtime_id: &str) -> Result<Value, ApiError> {
+pub(in crate::server) fn start_response(
+    server: &Shared,
+    runtime_id: &str,
+) -> Result<Value, ApiError> {
     let rt = super::runtimes::runtime(server, runtime_id)?;
     let mut out = json!({});
     if let Some(identity) = rt.get("identity") {

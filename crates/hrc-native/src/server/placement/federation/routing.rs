@@ -20,11 +20,12 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const NEXT_CURSOR_HEADER: &str = "x-hrc-next-cursor";
 /// Reads that older homes do not serve to peers.
-const NEWER_READS: [&str; 4] = [
+const NEWER_READS: [&str; 5] = [
     "/v1/runtimes",
     "/v1/seat-handoffs",
     "/v1/seat-handoffs/get",
     generations::ROUTE,
+    crate::server::receipt::SUBMISSION_ROUTE,
 ];
 
 /// What a scoped read forwards when its scope is homed elsewhere.
@@ -65,7 +66,8 @@ pub fn scope_of(
             | "/v1/events/bounded-stream"
             | "/v1/runtimes"
             | "/v1/seat-handoffs"
-            | "/v1/seat-handoffs/get",
+            | "/v1/seat-handoffs/get"
+            | crate::server::receipt::SUBMISSION_ROUTE,
         ) => {
             let scope = query
                 .get("scopeRef")
