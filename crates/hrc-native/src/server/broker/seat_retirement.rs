@@ -1,6 +1,6 @@
 //! HRC retire door for decisions made by the Praesidium seat-retirement module.
 use super::lifecycle::authorize_principal;
-use super::{ApiError, Shared, control, hrcpty, lease, projection::db};
+use super::{ApiError, Shared, control, hrcpty, lease, projection::db, seats};
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -134,8 +134,9 @@ const MODULE_SOURCE: &str = "seat-retirement-module";
 
 /// `POST /v1/runtimes/retire` (T-14454): the seat-retirement module's door.
 /// It holds no policy: it re-runs [`guard`], fences on the caller's
-/// `expectLastActivityAt`, closes with [`close`] and retires with the
-/// continuation kept. Every refusal's reason is its error code.
+/// `expectLastActivityAt` (the raw `last_activity_at` or the seat record's
+/// `lastActivityAt`, whichever the caller read), closes with [`close`] and
+/// retires with the continuation kept. Every refusal's reason is its error code.
 pub async fn door(server: &Shared, headers: &HeaderMap, body: &[u8]) -> Result<Response, ApiError> {
     authorize_principal(
         server,
@@ -209,10 +210,8 @@ pub async fn door(server: &Shared, headers: &HeaderMap, body: &[u8]) -> Result<R
         ));
     }
     // Instants, not strings: a format difference is not a change.
-    let at = rt
-        .last_activity_at
-        .as_deref()
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+    let instant = |s: Option<&str>| s.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+    let at = instant(rt.last_activity_at.as_deref());
     let changed = || {
         refuse(
             "activity_changed",
@@ -220,7 +219,17 @@ pub async fn door(server: &Shared, headers: &HeaderMap, body: &[u8]) -> Result<R
         )
     };
     if at != Some(expect) {
-        return Err(changed());
+        // Read after the guard's awaits; `close` still fences on the raw value.
+        let recorded = {
+            let db = server.read()?;
+            match db::runtime_record(&db.sqlite, runtime_id)? {
+                Some(r) => seats::runtime_last_activity(&db, &r)?,
+                None => None,
+            }
+        };
+        if instant(recorded.as_deref()) != Some(expect) {
+            return Err(changed());
+        }
     }
     let seat = seat(server, &rt)?;
     // From here until the seat is ended, deliveries wait and then start it again.

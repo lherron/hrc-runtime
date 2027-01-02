@@ -70,6 +70,7 @@ const SEAT_RECORD_FIELDS: &[FieldSpec] = &[
     field("workEtag", "integer|null"),
     field("disposition", "string|null"),
     field("dispositionAt", "string|null"),
+    field("participantHeld", "boolean"),
     field("attention", "object|null"),
     field("handoff", "handoff|null"),
     field("armedRestart", "armedRestart|null"),

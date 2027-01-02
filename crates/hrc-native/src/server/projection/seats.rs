@@ -60,7 +60,7 @@ pub fn get(server: &Server, query: &HashMap<String, String>) -> Result<Response,
     let db = server.read()?;
     let now = Utc::now();
     let (node_id, ledger_incarnation_id, head_hrc_seq) = snapshot_header(server, &db)?;
-    let Some(stored_lane) = resolve_stored_lane(&db, scope, bare)? else {
+    let Some(stored_lane) = resolve_stored_lane(&db, &node_id, scope, bare)? else {
         return Err(ApiError::domain(
             StatusCode::NOT_FOUND,
             "unknown_seat",
@@ -142,7 +142,7 @@ pub fn read(server: &Server, body: &[u8]) -> Result<Response, ApiError> {
     let mut seats = Vec::new();
     let mut missing = Vec::new();
     for (scope, bare, canon) in requests {
-        match resolve_stored_lane(&db, &scope, &bare)? {
+        match resolve_stored_lane(&db, &node_id, &scope, &bare)? {
             Some(stored_lane) => {
                 seats.push(project_seat(
                     server,
@@ -263,8 +263,24 @@ fn decode_cursor(raw: &str) -> Result<(String, String), ApiError> {
     Ok((scope, lane))
 }
 
+/// The placement rule of all three routes: this node doesn't answer for a seat
+/// that is retired here or whose home is another node.
+fn answers_for(db: &Store, node_id: &str, scope: &str) -> bool {
+    federation::ledger_row(&db.sqlite, scope)
+        .is_none_or(|place| place.state != "retired" && place.binding.home == node_id)
+}
+
 /// Resolve bare lane first, falling back to legacy literal `lane:<bare>` rows.
-fn resolve_stored_lane(db: &Store, scope: &str, bare: &str) -> Result<Option<String>, ApiError> {
+/// `None` when this node has no such seat or doesn't answer for it.
+fn resolve_stored_lane(
+    db: &Store,
+    node_id: &str,
+    scope: &str,
+    bare: &str,
+) -> Result<Option<String>, ApiError> {
+    if !answers_for(db, node_id, scope) {
+        return Ok(None);
+    }
     if db.continuity_session(scope, bare)?.is_some() {
         return Ok(Some(bare.to_owned()));
     }
@@ -276,7 +292,7 @@ fn resolve_stored_lane(db: &Store, scope: &str, bare: &str) -> Result<Option<Str
 }
 
 /// Indexed working-set superset ordered by `(scope_ref, lane_ref)`.
-/// Excludes `app:%` scopes and scopes retired or homed on another node.
+/// Excludes `app:%` scopes and scopes this node doesn't answer for.
 fn working_set_candidates(
     db: &Store,
     node_id: &str,
@@ -295,17 +311,12 @@ fn working_set_candidates(
          FROM recent_hosts h
          JOIN continuities c ON c.active_host_session_id = h.host_session_id
          WHERE c.scope_ref NOT LIKE 'app:%'
-           AND NOT EXISTS (
-               SELECT 1 FROM placement_ledger pl
-               WHERE pl.scope_ref = c.scope_ref
-                 AND (pl.state = 'retired' OR pl.home_node_id != ?2)
-           )
          ORDER BY c.scope_ref ASC, c.lane_ref ASC",
         status::available_sql()
     );
     let mut stmt = db.sqlite.prepare(&sql).map_err(anyhow::Error::from)?;
     let rows = stmt
-        .query_map(params![cutoff, node_id], |r| {
+        .query_map([cutoff], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })
         .map_err(anyhow::Error::from)?
@@ -314,6 +325,9 @@ fn working_set_candidates(
     // Deduplicate logical lanes (prefer bare spelling over legacy `lane:` prefix).
     let mut deduped: BTreeMap<(String, String), String> = BTreeMap::new();
     for (scope, lane) in rows {
+        if !answers_for(db, node_id, &scope) {
+            continue;
+        }
         let canon = canonical_lane(&lane);
         let key = (scope, canon);
         deduped
@@ -339,6 +353,7 @@ fn working_set_candidates(
 struct SessionFacts {
     disposition: Option<String>,
     disposition_at: Option<String>,
+    participant_held: bool,
     effective_status: String,
     execution_mode: String,
     index_last_activity: String,
@@ -400,10 +415,8 @@ fn load_session_facts(
 
     let has_run = db.seat_has_run(scope, stored_lane)?;
     let reuse_disabled = revival::reuse_disabled(&db.sqlite, host)?;
-    let home_blocked = federation::ledger_row(&db.sqlite, scope)
-        .is_some_and(|p| p.state == "retired" || p.binding.home != node_id);
     let may_start = !participant_held
-        && !home_blocked
+        && answers_for(db, node_id, scope)
         && db.participant_registration_by_scope(scope)?.is_none();
     let has_resumable_continuation = may_start
         && !reuse_disabled
@@ -412,6 +425,7 @@ fn load_session_facts(
     Ok(SessionFacts {
         disposition,
         disposition_at,
+        participant_held,
         effective_status,
         execution_mode,
         index_last_activity,
@@ -451,6 +465,7 @@ pub(crate) fn project_seat(
     let SessionFacts {
         disposition,
         disposition_at,
+        participant_held,
         effective_status,
         execution_mode,
         index_last_activity,
@@ -610,6 +625,7 @@ pub(crate) fn project_seat(
         last_activity_at,
         disposition,
         disposition_at,
+        participant_held,
         attention: attention_val,
         handoff,
         armed_restart,
@@ -657,6 +673,7 @@ struct SeatFields<'a> {
     last_activity_at: Option<String>,
     disposition: Option<String>,
     disposition_at: Option<String>,
+    participant_held: bool,
     attention: Option<Value>,
     handoff: Value,
     armed_restart: Value,
@@ -765,6 +782,7 @@ fn assemble_seat_record(f: SeatFields<'_>) -> Value {
     );
     out.insert("disposition".into(), json!(f.disposition));
     out.insert("dispositionAt".into(), json!(f.disposition_at));
+    out.insert("participantHeld".into(), json!(f.participant_held));
     out.insert("attention".into(), f.attention.unwrap_or(Value::Null));
     out.insert("handoff".into(), f.handoff);
     out.insert("armedRestart".into(), f.armed_restart);
@@ -1358,8 +1376,7 @@ fn project_embedded_runtime(
         Some(runtime_id),
         rt_last_turn.as_ref(),
     )?;
-    let last_activity_at = runtime_semantic_activity(db, host, generation, runtime_id)?
-        .or_else(|| r["createdAt"].as_str().map(str::to_owned));
+    let last_activity_at = runtime_last_activity(db, r)?;
 
     let (attach, hrcpty, tmux) = if live {
         (
@@ -1450,6 +1467,16 @@ fn project_runtime_last_turn(
         "endedAt": ts,
         "turnId": turn_id,
     })))
+}
+
+/// A runtime's `lastActivityAt` in the record. The retire door computes it
+/// again to check a caller's `expectLastActivityAt`.
+pub(crate) fn runtime_last_activity(db: &Store, r: &Value) -> Result<Option<String>, ApiError> {
+    let host = r["hostSessionId"].as_str().unwrap_or_default();
+    let generation = r["generation"].as_i64().unwrap_or_default();
+    let runtime_id = r["runtimeId"].as_str().unwrap_or_default();
+    Ok(runtime_semantic_activity(db, host, generation, runtime_id)?
+        .or_else(|| r["createdAt"].as_str().map(str::to_owned)))
 }
 
 fn runtime_semantic_activity(
@@ -1658,7 +1685,10 @@ fn project_capabilities(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::{dispatch_inner, turns::admission::tests::server_on_node};
+    use crate::server::{
+        dispatch_inner,
+        turns::admission::tests::{binding, server_on_node},
+    };
     use axum::{
         body::{Body, to_bytes},
         extract::Request,
@@ -1831,6 +1861,187 @@ mod tests {
             }
         }
         assert_eq!(collected.len(), 6);
+        Ok(())
+    }
+
+    async fn call(server: &crate::server::Shared, req: Request) -> (StatusCode, Value) {
+        let resp = dispatch_inner(server, req, false).await;
+        let status = resp.status();
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    /// Ask the retire door as its module.
+    async fn retire(
+        server: &crate::server::Shared,
+        runtime_id: &str,
+        expect: &Value,
+    ) -> (StatusCode, Value) {
+        let body = json!({"runtimeId":runtime_id,"expectLastActivityAt":expect,
+                          "trigger":"t","rule":"r","policyRevision":"1"});
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/runtimes/retire")
+            .header("x-hrc-principal-ref", "agent:seat-retirement")
+            .header(
+                "x-hrc-session-ref",
+                "agent:seat-retirement:project:hrc-runtime",
+            )
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        call(server, req).await
+    }
+
+    #[tokio::test]
+    async fn retire_door_accepts_the_records_activity_only_while_it_is_current()
+    -> anyhow::Result<()> {
+        let (_scratch, server) = server_on_node("node-a")?;
+        let scope = "agent:neon:project:p:task:T-00020";
+        let event = |ts: &'static str, kind: &'static str| {
+            server.write(|db| -> anyhow::Result<()> {
+                append_event(
+                    &db.sqlite,
+                    &EventWrite {
+                        ts,
+                        host_session_id: db.continuity_session(scope, "main")?.unwrap()
+                            ["hostSessionId"]
+                            .as_str(),
+                        scope_ref: Some(scope),
+                        lane_ref: Some("main"),
+                        generation: Some(1),
+                        runtime_id: Some("rt-idle"),
+                        category: "turn",
+                        event_kind: kind,
+                        payload_json: &json!({"success":true,"turnId":ts}).to_string(),
+                        ..Default::default()
+                    },
+                )?;
+                Ok(())
+            })
+        };
+        server.write(|db| -> anyhow::Result<()> {
+            let (s, _) = db.create_session(scope, "main")?;
+            db.sqlite.execute(
+                "INSERT INTO runtimes(runtime_id,host_session_id,scope_ref,lane_ref,generation,transport,status,supports_inflight_input,last_activity_at,created_at,updated_at)
+                 VALUES('rt-idle',?,?,'main',1,'headless','ready',0,'2027-01-02T10:00:05.000Z','2027-01-02T09:00:00.000Z','2027-01-02T10:00:05.000Z')",
+                params![s["hostSessionId"].as_str(), scope],
+            )?;
+            Ok(())
+        })?;
+        event("2027-01-02T10:00:00.000Z", "turn.completed")?;
+        let (_, b) = get_seat(&server, scope).await;
+        let old = b["seat"]["runtimes"][0]["lastActivityAt"].clone();
+        assert_eq!(old, "2027-01-02T10:00:00.000Z");
+
+        // The seat works again: the value the caller read is no longer the record's.
+        event("2027-01-02T10:30:00.000Z", "turn.completed")?;
+        let (st, b) = retire(&server, "rt-idle", &old).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(b["error"]["code"], "activity_changed");
+
+        // The current value passes the fence, but never the guards.
+        let (_, b) = get_seat(&server, scope).await;
+        let current = b["seat"]["runtimes"][0]["lastActivityAt"].clone();
+        let status = |s: &'static str| {
+            server.write(|db| -> anyhow::Result<()> {
+                db.sqlite.execute("UPDATE runtimes SET status=?", [s])?;
+                Ok(())
+            })
+        };
+        status("busy")?;
+        let (st, b) = retire(&server, "rt-idle", &current).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(b["error"]["code"], "not_ready");
+        status("ready")?;
+        let (st, b) = retire(&server, "rt-idle", &current).await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        assert_eq!(b["retired"], true);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_seat_homed_elsewhere_or_retired_here_is_unknown_on_every_route() -> anyhow::Result<()>
+    {
+        let (_scratch, server) = server_on_node("node-a")?;
+        let here = "agent:mable:project:p:task:here";
+        let away = "agent:mable:project:p:task:minisvc";
+        let retired = "agent:mable:project:p:task:retired";
+        let unplaced = "agent:mable:project:p:task:unplaced";
+        for scope in [here, away, retired, unplaced] {
+            server.write(|db| db.create_session(scope, "main").map(|_| ()))?;
+        }
+        binding(&server, here, "node-a", false)?;
+        binding(&server, away, "node-b", false)?;
+        binding(&server, retired, "node-a", true)?;
+
+        for (scope, expected) in [
+            (here, StatusCode::OK),
+            (unplaced, StatusCode::OK),
+            (away, StatusCode::NOT_FOUND),
+            (retired, StatusCode::NOT_FOUND),
+        ] {
+            let (st, b) = get_seat(&server, scope).await;
+            assert_eq!(st, expected, "{scope}");
+            if st == StatusCode::NOT_FOUND {
+                assert_eq!(b["error"]["code"], "unknown_seat", "{scope}");
+            }
+        }
+        let scopes = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["scopeRef"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let seats: Vec<Value> = [here, away, retired, unplaced]
+            .iter()
+            .map(|s| json!({"scopeRef":s}))
+            .collect();
+        let req = Request::builder()
+            .method("POST")
+            .uri(ROUTE_READ)
+            .body(Body::from(json!({"seats":seats}).to_string()))?;
+        let (_, b) = call(&server, req).await;
+        assert_eq!(scopes(&b["seats"]), [here, unplaced]);
+        assert_eq!(scopes(&b["missing"]), [away, retired]);
+        let req = Request::builder().uri(ROUTE_PAGE).body(Body::empty())?;
+        let (_, b) = call(&server, req).await;
+        assert_eq!(scopes(&b["seats"]), [here, unplaced]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn participant_held_follows_the_reservation_and_each_change_has_an_event()
+    -> anyhow::Result<()> {
+        let (_scratch, server) = server_on_node("node-a")?;
+        let scope = "agent:arris:project:p:task:T-00021";
+        server.write(|db| db.create_session(scope, "main").map(|_| ()))?;
+        let (_, free) = get_seat(&server, scope).await;
+        assert_eq!(free["seat"]["participantHeld"], false);
+
+        let body =
+            json!({"requestedSessionRef":scope,"hostIncarnationId":"host-1","workspaceCwd":"/tmp"});
+        let joined = server.write(|db| db.register_direct_participant(&body, "node-a"))?;
+        assert!(matches!(joined, hrc_store::ParticipantJoin::Registered(_)));
+        let (_, held) = get_seat(&server, scope).await;
+        assert_eq!(held["seat"]["participantHeld"], true);
+        assert!(held["seat"]["asOfHrcSeq"].as_i64() > free["seat"]["asOfHrcSeq"].as_i64());
+
+        // The host ended, so the operator may release the address.
+        server.write(|db| -> anyhow::Result<()> {
+            db.sqlite
+                .execute("UPDATE participant_host_bindings SET state='RETIRED',retired_at='now',disposition_reason='test'", [])?;
+            let released =
+                db.release_participant_address(scope, "main", "node-a", "agent:mable", "test")?;
+            assert!(matches!(
+                released,
+                hrc_store::ParticipantRelease::Released(_)
+            ));
+            Ok(())
+        })?;
+        let (_, released) = get_seat(&server, scope).await;
+        assert_eq!(released["seat"]["participantHeld"], false);
+        assert!(released["seat"]["asOfHrcSeq"].as_i64() > held["seat"]["asOfHrcSeq"].as_i64());
         Ok(())
     }
 

@@ -605,6 +605,7 @@
       "workEtag": "integer|null",
       "disposition": "string|null",
       "dispositionAt": "string|null",
+      "participantHeld": "boolean",
       "attention": "object|null",
       "handoff": "handoff|null",
       "armedRestart": "armedRestart|null",
