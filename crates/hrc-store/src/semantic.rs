@@ -163,6 +163,8 @@ pub enum RawCondition {
     Always,
     /// `broker.submission.milestone` with `payload.milestone == "accepted"` and `payload.repeated` null/absent.
     AcceptedMilestone,
+    /// `turn.zombied` / `turn.reaped` with a non-empty `payload.turnId` (the turn had started).
+    HasTurnId,
     /// `session.created` for initial seat creation (`generation <= 1` and `priorHostSessionId` absent).
     InitialSession,
     /// `session.created` for a rotated generation (`generation > 1` or `priorHostSessionId` present).
@@ -176,6 +178,7 @@ impl RawCondition {
             Self::AcceptedMilestone => {
                 Some("payload.milestone == \"accepted\" && payload.repeated == null")
             }
+            Self::HasTurnId => Some("payload.turnId != null"),
             Self::InitialSession => Some("generation <= 1 && payload.priorHostSessionId == null"),
             Self::RotatedSession => Some("generation > 1 || payload.priorHostSessionId != null"),
         }
@@ -218,12 +221,12 @@ pub const RAW_TO_SEMANTIC: &[RawToSemanticRow] = &[
     RawToSemanticRow {
         raw_kind: "turn.zombied",
         semantic_kind: "turn.ended",
-        condition: RawCondition::Always,
+        condition: RawCondition::HasTurnId,
     },
     RawToSemanticRow {
         raw_kind: "turn.reaped",
         semantic_kind: "turn.ended",
-        condition: RawCondition::Always,
+        condition: RawCondition::HasTurnId,
     },
     RawToSemanticRow {
         raw_kind: "turn.awaiting_input",
@@ -454,6 +457,7 @@ pub fn semantic_kind(
             RawCondition::AcceptedMilestone => {
                 payload["milestone"] == "accepted" && payload["repeated"].is_null()
             }
+            RawCondition::HasTurnId => payload["turnId"].as_str().is_some_and(|s| !s.is_empty()),
             RawCondition::InitialSession => {
                 generation.unwrap_or(1) <= 1 && payload["priorHostSessionId"].is_null()
             }
@@ -472,7 +476,10 @@ pub fn semantic_kind(
 pub const TURN_ENDED_RAW_KINDS: [&str; 3] = ["turn.completed", "turn.zombied", "turn.reaped"];
 
 /// Outcome of a `turn.ended` row from its raw `event_kind` and payload.
+/// `turn.zombied` and `turn.reaped` carry `turnId` only when the turn had
+/// started; rows without one do not produce a `turn.ended`.
 pub fn turn_ended_outcome(raw_kind: &str, payload: &Value) -> Option<&'static str> {
+    let has_turn_id = payload["turnId"].as_str().is_some_and(|s| !s.is_empty());
     match raw_kind {
         "turn.completed" => {
             if payload["success"] == true {
@@ -483,8 +490,8 @@ pub fn turn_ended_outcome(raw_kind: &str, payload: &Value) -> Option<&'static st
                 Some("failed")
             }
         }
-        "turn.zombied" => Some("zombied"),
-        "turn.reaped" => Some("reaped"),
+        "turn.zombied" => has_turn_id.then_some("zombied"),
+        "turn.reaped" => has_turn_id.then_some("reaped"),
         _ => None,
     }
 }
@@ -596,11 +603,33 @@ mod tests {
             Some("failed")
         );
         assert_eq!(
-            turn_ended_outcome("turn.zombied", &json!({})),
-            Some("zombied")
+            semantic_kind("turn.zombied", None, Some(1), &json!({})),
+            None
         );
         assert_eq!(
-            turn_ended_outcome("turn.reaped", &json!({})),
+            semantic_kind("turn.zombied", None, Some(1), &json!({"turnId": ""})),
+            None
+        );
+        assert_eq!(
+            semantic_kind("turn.zombied", None, Some(1), &json!({"turnId": "t-1"})),
+            Some("turn.ended")
+        );
+        assert_eq!(
+            semantic_kind("turn.reaped", None, Some(1), &json!({})),
+            None
+        );
+        assert_eq!(
+            semantic_kind("turn.reaped", None, Some(1), &json!({"turnId": "t-1"})),
+            Some("turn.ended")
+        );
+        assert_eq!(turn_ended_outcome("turn.zombied", &json!({})), None);
+        assert_eq!(
+            turn_ended_outcome("turn.zombied", &json!({"turnId": "t-1"})),
+            Some("zombied")
+        );
+        assert_eq!(turn_ended_outcome("turn.reaped", &json!({})), None);
+        assert_eq!(
+            turn_ended_outcome("turn.reaped", &json!({"turnId": "t-1"})),
             Some("reaped")
         );
     }

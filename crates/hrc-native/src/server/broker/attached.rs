@@ -548,6 +548,8 @@ async fn start_selected(
         run_id: &run_id,
         idempotency: None,
         origin: None,
+        submission_origin: None,
+        door: Some("invoke"),
         response_format: None,
         first_turn_timeout_ms: None,
         early_steer: None,

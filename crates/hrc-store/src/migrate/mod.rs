@@ -137,6 +137,11 @@ pub const FORWARD: &[Forward] = &[
         rebuild: false,
         apply: forward::m0152_runs_seat_idempotency_key,
     },
+    Forward {
+        id: "0153_submission_admissions_metadata",
+        rebuild: false,
+        apply: forward::m0153_submission_admissions_metadata,
+    },
 ];
 
 /// Who moved the store, recorded in the `store.migrated` row of an upgrade.

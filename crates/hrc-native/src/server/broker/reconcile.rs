@@ -313,7 +313,20 @@ fn reap(
         "UPDATE runtimes SET active_run_id=NULL, status=?, updated_at=?, last_activity_at=? WHERE runtime_id=? AND active_run_id=?",
         params![p.next_status.unwrap_or(&c.rt.status), now, now, c.rt.runtime_id, c.run.run_id],
     )? > 0;
+    let open_turn = hrc_store::turn_endings::open_turns_for_run(db, &c.run.run_id)?
+        .into_iter()
+        .next();
     let mut payload = json!({"runId":c.run.run_id,"runtimeId":c.rt.runtime_id,"reason":p.reason,"thresholdSeconds":threshold,"lastObservedAt":c.observed_at,"observedSource":c.source});
+    if let Some(tid) = open_turn.as_ref().and_then(|t| t.turn_id.as_deref()) {
+        payload["turnId"] = tid.into();
+    }
+    if let Some(inv) = open_turn
+        .as_ref()
+        .and_then(|t| t.invocation_id.as_deref())
+        .or(c.run.invocation_id.as_deref())
+    {
+        payload["invocationId"] = inv.into();
+    }
     if let Some(at) = &c.latest_event_at {
         payload["latestEventAt"] = at.as_str().into();
     }
@@ -327,6 +340,18 @@ fn reap(
     }
     payload["runtimeOwnershipCleared"] = cleared.into();
     events::append(db, "turn.reaped", &ev(c, &now, Some(code)), &payload)?;
+    if open_turn
+        .as_ref()
+        .and_then(|t| t.turn_id.as_deref())
+        .is_none()
+    {
+        events::append(
+            db,
+            "session.changed",
+            &ev(c, &now, None),
+            &json!({"cause":"run_reaped","runId":c.run.run_id,"runtimeId":c.rt.runtime_id,"reason":p.reason}),
+        )?;
+    }
     let mut reaped = result(c, p, "reaped", cleared);
     reaped["errorCode"] = code.into();
     Ok(reaped)
@@ -421,12 +446,35 @@ fn abandoned(db: &Connection, cutoff: i64, dry_run: bool) -> anyhow::Result<Vec<
             error_code: Some("run_abandoned_by_runtime".into()),
             ..Default::default()
         };
-        events::append(
-            db,
-            "turn.reaped",
-            &ev,
-            &json!({"success":false,"source":"active-run-reconcile","reason":"run_abandoned_by_runtime","finalizedRunStatus":"failed","runId":run.run_id,"runtimeId":rt.runtime_id,"runtimeStatus":rt.status,"lastObservedAt":observed_at,"observedSource":source}),
-        )?;
+        let open_turn = hrc_store::turn_endings::open_turns_for_run(db, &run.run_id)?
+            .into_iter()
+            .next();
+        let mut payload = json!({"success":false,"source":"active-run-reconcile","reason":"run_abandoned_by_runtime","finalizedRunStatus":"failed","runId":run.run_id,"runtimeId":rt.runtime_id,"runtimeStatus":rt.status,"lastObservedAt":observed_at,"observedSource":source});
+        if let Some(tid) = open_turn.as_ref().and_then(|t| t.turn_id.as_deref()) {
+            payload["turnId"] = tid.into();
+        }
+        if let Some(inv) = open_turn
+            .as_ref()
+            .and_then(|t| t.invocation_id.as_deref())
+            .or(run.invocation_id.as_deref())
+        {
+            payload["invocationId"] = inv.into();
+        }
+        events::append(db, "turn.reaped", &ev, &payload)?;
+        if open_turn
+            .as_ref()
+            .and_then(|t| t.turn_id.as_deref())
+            .is_none()
+        {
+            let mut ch_ev = ev;
+            ch_ev.error_code = None;
+            events::append(
+                db,
+                "session.changed",
+                &ch_ev,
+                &json!({"cause":"run_abandoned","runId":run.run_id,"runtimeId":rt.runtime_id}),
+            )?;
+        }
         super::stderr_json(
             "info",
             "sweep",

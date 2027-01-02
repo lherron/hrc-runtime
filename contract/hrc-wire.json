@@ -343,12 +343,12 @@
     {
       "rawKind": "turn.zombied",
       "semanticKind": "turn.ended",
-      "condition": null
+      "condition": "payload.turnId != null"
     },
     {
       "rawKind": "turn.reaped",
       "semanticKind": "turn.ended",
-      "condition": null
+      "condition": "payload.turnId != null"
     },
     {
       "rawKind": "turn.awaiting_input",

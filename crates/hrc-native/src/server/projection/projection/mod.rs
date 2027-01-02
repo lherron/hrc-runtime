@@ -11,6 +11,7 @@ pub mod events;
 pub mod observe;
 pub mod owners;
 pub mod state;
+pub mod submissions;
 pub mod turns;
 
 use anyhow::{Result, bail};

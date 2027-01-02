@@ -348,7 +348,33 @@ fn abandon_attempt(db: &Connection, a: &Value, reason: &str, now: &str) -> Resul
     if let Some(binding) = a["host_binding_id"].as_str() {
         changed |= db.execute("UPDATE participant_host_bindings SET state='RETIRED',retired_at=?,disposition_reason=?,updated_at=? WHERE binding_id=? AND state!='RETIRED'",params![now,reason,now,binding])? == 1;
     }
-    db.execute("UPDATE runtimes SET status='failed',status_changed_at=?,lifecycle_terminal_reason=?,updated_at=? WHERE runtime_id=? AND status='starting'", params![now,reason,now,a["runtime_id"].as_str()])?;
+    let rt_failed = db.execute("UPDATE runtimes SET status='failed',status_changed_at=?,lifecycle_terminal_reason=?,updated_at=? WHERE runtime_id=? AND status='starting'", params![now,reason,now,a["runtime_id"].as_str()])?;
+    if rt_failed > 0
+        && let Some(rt_id) = a["runtime_id"].as_str()
+        && let Some(rt) = db
+            .query_row(
+                "SELECT host_session_id,scope_ref,lane_ref,generation FROM runtimes WHERE runtime_id=?",
+                [rt_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)),
+            )
+            .optional()?
+    {
+        crate::append_event(
+            db,
+            &crate::EventWrite {
+                ts: now,
+                host_session_id: Some(&rt.0),
+                scope_ref: Some(&rt.1),
+                lane_ref: Some(&rt.2),
+                generation: Some(rt.3),
+                runtime_id: Some(rt_id),
+                category: "session",
+                event_kind: "session.changed",
+                payload_json: &json!({"cause":"participant_attempt_abandoned","reason":reason,"runtimeId":rt_id}).to_string(),
+                ..Default::default()
+            },
+        )?;
+    }
     db.execute("UPDATE runtime_operations SET status='failed',completed_at=?,updated_at=? WHERE operation_id=? AND status='starting'", params![now,now,a["operation_id"].as_str()])?;
     db.execute("UPDATE broker_invocations SET invocation_state='failed',updated_at=? WHERE invocation_id=? AND invocation_state IN ('starting','ready')", params![now,a["invocation_id"].as_str()])?;
     Ok(changed)
@@ -791,6 +817,21 @@ impl Store {
             }
             if advance {
                 tx.execute("UPDATE runtimes SET active_operation_id=?,active_invocation_id=?,selected_profile_hash=?,status='starting',status_changed_at=?,runtime_state_json=?,updated_at=? WHERE runtime_id=?",params![attempt["operation_id"].as_str(),attempt["invocation_id"].as_str(),descriptor["descriptorHash"].as_str(),now,runtime_state.to_string(),now,attempt["runtime_id"].as_str()])?;
+                crate::append_event(
+                    &tx,
+                    &crate::EventWrite {
+                        ts: &now,
+                        host_session_id: reg["host_session_id"].as_str(),
+                        scope_ref: reg["scope_ref"].as_str(),
+                        lane_ref: reg["lane_ref"].as_str(),
+                        generation: reg["generation"].as_i64(),
+                        runtime_id: attempt["runtime_id"].as_str(),
+                        category: "session",
+                        event_kind: "session.changed",
+                        payload_json: &json!({"cause":"participant_runtime_starting","runtimeId":attempt["runtime_id"]}).to_string(),
+                        ..Default::default()
+                    },
+                )?;
             } else if owner_drift {
                 tx.execute(
                     "UPDATE runtimes SET runtime_state_json=?,updated_at=? WHERE runtime_id=?",
@@ -803,6 +844,21 @@ impl Store {
             }
         } else {
             tx.execute("INSERT INTO runtimes(runtime_id,host_session_id,scope_ref,lane_ref,generation,transport,harness,provider,status,status_changed_at,supports_inflight_input,controller_kind,active_operation_id,active_invocation_id,selected_profile_hash,runtime_state_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'starting',?,1,'harness-broker',?,?,?,?,?,?)",params![attempt["runtime_id"].as_str(),reg["host_session_id"].as_str(),reg["scope_ref"].as_str(),reg["lane_ref"].as_str(),reg["generation"].as_i64(),transport,harness,provider,now,attempt["operation_id"].as_str(),attempt["invocation_id"].as_str(),descriptor["descriptorHash"].as_str(),state.to_string(),now,now])?;
+            crate::append_event(
+                &tx,
+                &crate::EventWrite {
+                    ts: &now,
+                    host_session_id: reg["host_session_id"].as_str(),
+                    scope_ref: reg["scope_ref"].as_str(),
+                    lane_ref: reg["lane_ref"].as_str(),
+                    generation: reg["generation"].as_i64(),
+                    runtime_id: attempt["runtime_id"].as_str(),
+                    category: "session",
+                    event_kind: "session.changed",
+                    payload_json: &json!({"cause":"participant_runtime_starting","runtimeId":attempt["runtime_id"]}).to_string(),
+                    ..Default::default()
+                },
+            )?;
         }
         tx.execute("INSERT INTO runtime_operations(operation_id,runtime_id,host_session_id,generation,operation_kind,controller,selected_profile_id,selected_profile_hash,startup_method,turn_delivery,status,route_decision_json,capability_resolution_json,created_at,started_at,updated_at) SELECT ?,?,?,?,'broker_invocation','harness-broker',?,?,'broker.ensureInvocation','invocation.input','starting',?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM runtime_operations WHERE operation_id=?)",params![attempt["operation_id"].as_str(),attempt["runtime_id"].as_str(),reg["host_session_id"].as_str(),reg["generation"].as_i64(),descriptor["descriptorId"].as_str(),descriptor["descriptorHash"].as_str(),json!({"origin":"participant-registration","join":reg["join_direction"]}).to_string(),json!({"brokerHello":hello.get("capabilities").unwrap_or(&json!({}))}).to_string(),now,now,now,attempt["operation_id"].as_str()])?;
         let existing=tx.query_row("SELECT operation_id,runtime_id,start_request_hash,selected_profile_hash FROM broker_invocations WHERE invocation_id=?",[attempt["invocation_id"].as_str()],raw_row).optional()?;

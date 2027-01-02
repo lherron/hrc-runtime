@@ -448,8 +448,49 @@ fn allocate(
         tx.execute("UPDATE participant_host_bindings SET state='RETIRED',retired_at=?,disposition_reason=?,retirement_receipt_json=CASE WHEN state IN ('BOUND','DETACHED') THEN ? ELSE retirement_receipt_json END,updated_at=? WHERE binding_id=? AND state!='RETIRED'",params![now,retirement,authorizing.to_string(),now,binding["binding_id"].as_str()])?;
         tx.execute("UPDATE participant_registrations SET host_session_id=?,generation=?,host_incarnation_id=?,workspace_cwd=COALESCE(?,workspace_cwd),serving_socket_path=COALESCE(?,serving_socket_path),updated_at=? WHERE registration_id=?",params![host,generation,body["hostIncarnationId"].as_str(),body["workspaceCwd"].as_str(),body["socketPath"].as_str(),now,reg["registration_id"].as_str()])?;
         tx.execute("INSERT INTO participant_host_bindings(binding_id,reservation_id,registration_id,host_incarnation_id,host_session_id,generation,runtime_id,state,predecessor_binding_id,admitted_at,updated_at) VALUES (?,?,?,?,?,?,?,'BINDING',?,?,?)",params![next_binding,binding["reservation_id"].as_str(),reg["registration_id"].as_str(),body["hostIncarnationId"].as_str(),host,generation,runtime,binding["binding_id"].as_str(),now,now])?;
+        if let Some(old_rt) = binding["runtime_id"].as_str() {
+            crate::turn_endings::reap_runtime_open_turns(
+                tx,
+                old_rt,
+                &now,
+                "host_replaced",
+                "participant-host-succession",
+                Some("runtime_unavailable"),
+            )?;
+        }
         tx.execute("UPDATE runs SET status='failed',completed_at=?,updated_at=?,error_code='runtime_unavailable',error_message='participant host was replaced: host_replaced' WHERE runtime_id=? AND completed_at IS NULL AND status IN ('queued','accepted','started','running') AND EXISTS(SELECT 1 FROM runtimes r WHERE r.runtime_id=runs.runtime_id AND r.status!='terminated')",params![now,now,binding["runtime_id"].as_str()])?;
-        tx.execute("UPDATE runtimes SET status='terminated',status_changed_at=?,lifecycle_terminal_reason='host_replaced',active_run_id=NULL,runtime_state_json=json_set(COALESCE(runtime_state_json,'{}'),'$.status','terminated','$.terminalReason','host_replaced'),updated_at=? WHERE runtime_id=? AND status!='terminated'",params![now,now,binding["runtime_id"].as_str()])?;
+        let terminated = tx.execute("UPDATE runtimes SET status='terminated',status_changed_at=?,lifecycle_terminal_reason='host_replaced',active_run_id=NULL,runtime_state_json=json_set(COALESCE(runtime_state_json,'{}'),'$.status','terminated','$.terminalReason','host_replaced'),updated_at=? WHERE runtime_id=? AND status!='terminated'",params![now,now,binding["runtime_id"].as_str()])?;
+        if terminated > 0 {
+            crate::append_event(
+                tx,
+                &crate::EventWrite {
+                    ts: &now,
+                    host_session_id: reg["host_session_id"].as_str(),
+                    scope_ref: reg["scope_ref"].as_str(),
+                    lane_ref: reg["lane_ref"].as_str(),
+                    generation: reg["generation"].as_i64(),
+                    runtime_id: binding["runtime_id"].as_str(),
+                    category: "runtime",
+                    event_kind: "runtime.terminated",
+                    payload_json: &json!({"reason":"host_replaced"}).to_string(),
+                    ..Default::default()
+                },
+            )?;
+        }
+        crate::append_event(
+            tx,
+            &crate::EventWrite {
+                ts: &now,
+                host_session_id: Some(&host),
+                scope_ref: reg["scope_ref"].as_str(),
+                lane_ref: reg["lane_ref"].as_str(),
+                generation: Some(generation),
+                category: "session",
+                event_kind: "session.created",
+                payload_json: &json!({"created":true,"priorHostSessionId":reg["host_session_id"],"reason":"participant_host_replaced","continuationCarried":carried}).to_string(),
+                ..Default::default()
+            },
+        )?;
         current["host_session_id"] = host.into();
         current["generation"] = generation.into();
         (runtime, next_binding)

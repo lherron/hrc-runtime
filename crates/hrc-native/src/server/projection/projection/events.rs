@@ -13,6 +13,8 @@ pub fn category(kind: &str) -> Option<&'static str> {
         // session_index_hrc_event_insert trigger counted it as activity.
         // Kept so those ledger rows stay a known kind.
         | "session.archived"
+        | "session.changed"
+        | "session.reopened"
         | "session.generation_auto_rotated"
         | "session.continuation_changed"
         | "session.continuation_dropped"
@@ -84,7 +86,8 @@ pub fn category(kind: &str) -> Option<&'static str> {
         | "input.correlation"
         | "broker.submission.milestone"
         | "submission.door_downgraded"
-        | "submission.admission" => "input",
+        | "submission.admission"
+        | "submission.settled" => "input",
         "inflight.accepted" | "inflight.rejected" => "inflight",
         "surface.bound" | "surface.rebound" | "surface.unbound" => "surface",
         "context.cleared" | "context.compacted" => "context",
@@ -410,6 +413,14 @@ pub fn lifecycle_payload(envelope: &Value, transport: &str) -> Value {
         "tool.call.failed" => {
             json!({"type":"tool_execution_end","toolUseId":p["toolCallId"],"toolName":p["name"],"result":{"content":[{"type":"text","text":p["message"]}]},"isError":true})
         }
+        "turn.started" => {
+            let mut v = json!({"transport":transport,"source":"broker"});
+            terminal_identity(envelope, &mut v);
+            if let Some(t) = envelope["time"].as_str() {
+                v["startedAt"] = t.into();
+            }
+            v
+        }
         "turn.completed" => {
             let mut v = json!({"success":true,"transport":transport,"source":"broker"});
             terminal_identity(envelope, &mut v);
@@ -588,6 +599,21 @@ pub fn emit_lifecycle(
             db,
             "SELECT 1 FROM hrc_events WHERE run_id=? AND event_kind='turn.accepted'",
             [run_id],
+        )?
+    {
+        return Ok(None);
+    }
+    if kind == "turn.completed"
+        && ev.evidence_origin.is_none()
+        && let Some(tid) = envelope["turnId"]
+            .as_str()
+            .or_else(|| envelope["payload"]["turnId"].as_str())
+        && hrc_store::turn_endings::turn_has_ending(
+            db,
+            ev.runtime_id.as_deref(),
+            ev.run_id.as_deref(),
+            Some(tid),
+            0,
         )?
     {
         return Ok(None);

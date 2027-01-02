@@ -341,21 +341,42 @@ pub async fn submit(server: &Shared, s: Submit<'_>) -> Result<Value, BrokerError
         startup_timing::mark("brokerAcceptedMs");
         let observed = hrc_store::timestamp();
         let result = {
-            server.write(|db| {
+            server.write(|db| -> anyhow::Result<()> {
+                let tx = db.sqlite.unchecked_transaction()?;
                 let submission = response["submissionId"].as_str().unwrap_or("");
+                let input_id = response["inputId"].as_str().unwrap_or(submission);
+                crate::server::projection::submissions::upsert_admission(
+                    &tx,
+                    &crate::server::projection::submissions::Admission {
+                        submission_id: submission,
+                        run_id: s.run_id,
+                        runtime_id: Some(s.runtime_id),
+                        invocation_id: Some(&invocation),
+                        door: Some(s.door),
+                        envelope_id: s.origin["envelopeId"].as_str(),
+                        admitted_at: &observed,
+                        input_id: Some(input_id),
+                        admission_class: Some(class),
+                        origin: Some(s.origin),
+                    },
+                )?;
                 observe::update_submission(
-                    &db.sqlite,
+                    &tx,
                     &observe::Submission {
                         runtime_id: s.runtime_id,
                         invocation_id: &invocation,
                         submission_id: submission,
+                        input_id: Some(input_id),
                         run_id: s.run_id,
                         door: s.door,
                         admission_class: Some(class),
+                        origin: Some(s.origin),
                         observed_at: &observed,
                     },
                     |_| json!({"admissionClass":class,"acceptedAt":observed,"lastMilestone":"accepted"}),
-                )
+                )?;
+                tx.commit()?;
+                Ok(())
             })
         };
         match result {

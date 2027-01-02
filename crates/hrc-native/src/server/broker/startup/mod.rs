@@ -720,6 +720,22 @@ fn terminal_active_runs(server: &Server) -> Result<()> {
                 format!("runtime {runtime_id} is {status}; open run settled by startup reconcile");
             super::submission_loss::settle_runtime(&tx, &rt, &now, "startup_terminal_sweep")?;
             let open = db::settle_terminal_runtime_runs(&tx, &runtime_id, &now, &message)?;
+            let ev = crate::server::projection::events::Ev {
+                ts: now.clone(),
+                host_session_id: rt.host_session_id.clone(),
+                scope_ref: rt.scope_ref.clone(),
+                lane_ref: rt.lane_ref.clone(),
+                generation: rt.generation,
+                runtime_id: Some(runtime_id.clone()),
+                run_id: Some(active_run.clone()),
+                ..Default::default()
+            };
+            crate::server::projection::events::append(
+                &tx,
+                "session.changed",
+                &ev,
+                &json!({"cause":"terminal_active_run_reconciled","runtimeId":runtime_id,"activeRunId":active_run,"failedRunIds":open}),
+            )?;
             let after = run_status(&tx);
             tx.commit()?;
             Ok(Some((before, after, open)))

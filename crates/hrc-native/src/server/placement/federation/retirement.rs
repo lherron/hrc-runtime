@@ -221,6 +221,14 @@ fn fence_retired_continuities(
         params![now, scope],
     )?;
     for (host, lane, generation) in active {
+        hrc_store::turn_endings::reap_host_session_open_turns(
+            &tx,
+            &host,
+            &now,
+            reason,
+            "seat-retired",
+            Some("runtime_unavailable"),
+        )?;
         let ev = crate::server::projection::events::Ev {
             ts: now.clone(),
             host_session_id: host,

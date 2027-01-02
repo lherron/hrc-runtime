@@ -81,38 +81,16 @@ pub async fn mark_invocation_terminal(
                 .unwrap_or("broker_invocation_abnormal_terminal")
                 .to_owned()
         };
-        if let Some(active_run) = &rt.active_run_id {
-            // Teardown may already have completed the run with submission.lost.
-            if let Some(r) = db::run(&tx, active_run)?
-                && r.completed_at.is_none()
-                && ["accepted", "started", "running"].contains(&r.status.as_str())
-            {
-                let message = if let Some(u) = &user_exit {
-                    format!("broker invocation {invocation} ended by user request ({u})")
-                } else if let Some(c) = &closing {
-                    format!("broker invocation {invocation} ended by operator teardown ({c})")
-                } else if let Some(m) = provider_message {
-                    format!("broker invocation {invocation} failed: {m}")
-                } else {
-                    format!("broker invocation {invocation} reached terminal state {kind}")
-                };
-                db::mark_run_completed(
-                    &tx,
-                    active_run,
-                    db::Completion {
-                        status: "failed",
-                        completed_at: &now,
-                        updated_at: &now,
-                        error_code: Some("runtime_unavailable"),
-                        error_message: Some(&message),
-                    },
-                )?;
-            }
-            tx.execute(
-                "UPDATE runtimes SET active_run_id = NULL, updated_at = ? WHERE runtime_id = ?",
-                params![now, runtime_id],
-            )?;
-        }
+        let message = if let Some(u) = &user_exit {
+            format!("broker invocation {invocation} ended by user request ({u})")
+        } else if let Some(c) = &closing {
+            format!("broker invocation {invocation} ended by operator teardown ({c})")
+        } else if let Some(m) = provider_message {
+            format!("broker invocation {invocation} failed: {m}")
+        } else {
+            format!("broker invocation {invocation} reached terminal state {kind}")
+        };
+        db::settle_terminal_runtime_runs(&tx, runtime_id, &now, &message)?;
         let mut state = rt.state_object();
         state["status"] = status.into();
         state["updatedAt"] = now.as_str().into();
@@ -175,6 +153,23 @@ pub async fn mark_invocation_terminal(
                 &ev,
                 &payload,
             )?;
+        } else {
+            let ev = projection::events::Ev {
+                ts: now.clone(),
+                host_session_id: rt.host_session_id.clone(),
+                scope_ref: rt.scope_ref.clone(),
+                lane_ref: rt.lane_ref.clone(),
+                generation: rt.generation,
+                runtime_id: Some(runtime_id.to_owned()),
+                run_id,
+                ..Default::default()
+            };
+            projection::events::append(
+                &tx,
+                "session.changed",
+                &ev,
+                &json!({"cause":"invocation_terminal_idempotent","runtimeId":runtime_id,"status":status,"reason":reason}),
+            )?;
         }
         tx.commit()?;
         server.ledger_committed();
@@ -234,35 +229,7 @@ pub fn mark_crash_terminal(
             Some(id) => db::invocation(&tx, id)?,
             None => db::invocations_for_runtime(&tx, runtime_id)?.pop(),
         };
-        let mut crashed = Vec::new();
-        for id in [
-            inv.as_ref().and_then(|i| i.run_id.clone()),
-            rt.active_run_id.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if crashed.contains(&id) {
-                continue;
-            }
-            if let Some(r) = db::run(&tx, &id)?
-                && r.completed_at.is_none()
-                && ["accepted", "started", "running"].contains(&r.status.as_str())
-            {
-                db::mark_run_completed(
-                    &tx,
-                    &id,
-                    db::Completion {
-                        status: "failed",
-                        completed_at: &now,
-                        updated_at: &now,
-                        error_code: Some("runtime_unavailable"),
-                        error_message: Some(message),
-                    },
-                )?;
-                crashed.push(id);
-            }
-        }
+        let crashed = db::settle_terminal_runtime_runs(&tx, runtime_id, &now, message)?;
         if let Some(inv) = &inv {
             db::update_invocation(
                 &tx,
@@ -274,7 +241,6 @@ pub fn mark_crash_terminal(
             )?;
             tx.execute("UPDATE runtime_operations SET status='failed', completed_at=?, updated_at=?, error_code=?, error_message=? WHERE operation_id=?", params![now, now, code, message, inv.operation_id])?;
         }
-        db::settle_terminal_runtime_runs(&tx, runtime_id, &now, message)?;
         let mut state = rt.state_object();
         state["status"] = "crashed".into();
         state["updatedAt"] = now.as_str().into();

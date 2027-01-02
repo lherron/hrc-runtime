@@ -209,6 +209,23 @@ pub async fn attach_and_replay(
                 &ev,
                 &json!({"invocationId":invocation}),
             )?;
+        } else if rt.status != status || rt.active_invocation_id.as_deref() != Some(&invocation) {
+            let ev = projection::events::Ev {
+                ts: now,
+                host_session_id: rt.host_session_id.clone(),
+                scope_ref: rt.scope_ref.clone(),
+                lane_ref: rt.lane_ref.clone(),
+                generation: rt.generation,
+                runtime_id: Some(runtime_id.clone()),
+                transport: Some(rt.transport.clone()),
+                ..Default::default()
+            };
+            projection::events::append(
+                &tx,
+                "session.changed",
+                &ev,
+                &json!({"cause":"broker_reattached","runtimeId":runtime_id,"status":status,"invocationId":invocation}),
+            )?;
         }
         tx.commit()?;
         server.ledger_committed();
@@ -278,6 +295,7 @@ pub fn fail_replay_stale(
                 json!({"status":"replay-stale","reason":{"code":code,"message":message}});
         }
         state["control"] = json!({"mode":"broker-ipc","brokerAttached":false,"lastAttachError":{"code":code,"message":message}});
+        db::settle_terminal_runtime_runs(&tx, runtime_id, &now, message)?;
         db::update_runtime(
             &tx,
             runtime_id,
@@ -288,26 +306,24 @@ pub fn fail_replay_stale(
                 ("runtime_state_json", db::text(state.to_string())),
             ],
         )?;
-        if stale {
-            let ev = projection::events::Ev {
-                ts: now.clone(),
-                host_session_id: rt.host_session_id.clone(),
-                scope_ref: rt.scope_ref.clone(),
-                lane_ref: rt.lane_ref.clone(),
-                generation: rt.generation,
-                runtime_id: Some(runtime_id.to_owned()),
-                run_id: rt.active_run_id.clone(),
-                transport: matches!(rt.transport.as_str(), "headless" | "tmux")
-                    .then(|| rt.transport.clone()),
-                ..Default::default()
-            };
-            projection::events::append(
-                &tx,
-                "runtime.stale",
-                &ev,
-                &json!({"reason":"broker_replay_stale","code":code,"invocationId":invocation}),
-            )?;
-        }
+        let ev = projection::events::Ev {
+            ts: now.clone(),
+            host_session_id: rt.host_session_id.clone(),
+            scope_ref: rt.scope_ref.clone(),
+            lane_ref: rt.lane_ref.clone(),
+            generation: rt.generation,
+            runtime_id: Some(runtime_id.to_owned()),
+            run_id: rt.active_run_id.clone(),
+            transport: matches!(rt.transport.as_str(), "headless" | "tmux")
+                .then(|| rt.transport.clone()),
+            ..Default::default()
+        };
+        projection::events::append(
+            &tx,
+            "runtime.stale",
+            &ev,
+            &json!({"reason":if stale { "broker_replay_stale" } else { code },"code":code,"invocationId":invocation}),
+        )?;
         tx.commit()?;
         server.ledger_committed();
         Ok(())

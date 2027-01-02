@@ -334,18 +334,18 @@ fn record_input_run(
                 o.first_turn_timeout_ms,
             );
         }
+        let ev = events::Ev {
+            ts: hrc_store::timestamp(),
+            host_session_id: session["hostSessionId"].as_str().unwrap_or("").into(),
+            scope_ref: session["scopeRef"].as_str().unwrap_or("").into(),
+            lane_ref: hrc_store::storage_lane(session["laneRef"].as_str().unwrap_or("")).into(),
+            generation: session["generation"].as_i64().unwrap_or(0),
+            runtime_id: Some(rt.runtime_id.clone()),
+            run_id: Some(o.run_id.to_owned()),
+            transport: Some(if transport == "tmux" { "tmux" } else { "headless" }.into()),
+            ..Default::default()
+        };
         if transport != "tmux" {
-            let ev = events::Ev {
-                ts: hrc_store::timestamp(),
-                host_session_id: session["hostSessionId"].as_str().unwrap_or("").into(),
-                scope_ref: session["scopeRef"].as_str().unwrap_or("").into(),
-                lane_ref: hrc_store::storage_lane(session["laneRef"].as_str().unwrap_or("")).into(),
-                generation: session["generation"].as_i64().unwrap_or(0),
-                runtime_id: Some(rt.runtime_id.clone()),
-                run_id: Some(o.run_id.to_owned()),
-                transport: Some("headless".into()),
-                ..Default::default()
-            };
             events::append(
                 &tx,
                 "turn.user_prompt",
@@ -353,6 +353,12 @@ fn record_input_run(
                 &events::user_prompt_payload(o.prompt),
             )?;
         }
+        events::append(
+            &tx,
+            "session.changed",
+            &ev,
+            &json!({"cause":"run_accepted","runId":o.run_id,"runtimeId":rt.runtime_id}),
+        )?;
         if let (Some(early), Some(receipt)) = (o.early_steer, &early_receipt) {
             early.record(&server.started_at, receipt)
                 .insert(&tx, o.run_id, invocation, &rt.runtime_id)?;
@@ -444,10 +450,13 @@ async fn input_turn(
         }
     };
     let submission = response["submissionId"].as_str().unwrap_or("").to_owned();
+    let input_id = response["inputId"].as_str().unwrap_or(&submission);
+    let class = crate::server::projection::submissions::class_for_door(door);
     server.write(|db| -> Result<(), ApiError> {
+        let tx = db.sqlite.transaction().map_err(anyhow::Error::from)?;
         let now = hrc_store::timestamp();
         db::update_run(
-            &db.sqlite,
+            &tx,
             o.run_id,
             &[
                 ("broker_submission_id", db::text(submission.as_str())),
@@ -455,29 +464,68 @@ async fn input_turn(
                 ("updated_at", db::text(now.as_str())),
             ],
         )?;
-        db.sqlite.execute(
-            "INSERT INTO submission_admissions (submission_id, run_id, runtime_id, invocation_id, door, envelope_id, admitted_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(submission_id) DO UPDATE SET run_id = excluded.run_id, runtime_id = excluded.runtime_id, invocation_id = excluded.invocation_id, door = COALESCE(excluded.door, submission_admissions.door), envelope_id = COALESCE(excluded.envelope_id, submission_admissions.envelope_id), admitted_at = excluded.admitted_at",
-            params![submission, o.run_id, rt.runtime_id, invocation, door, origin["envelopeId"].as_str(), now],
-        ).map_err(anyhow::Error::from)?;
         // A reply that lands after the run completed from its own events
         // records its admission but never reopens or restates the run.
-        let open = db::run(&db.sqlite, o.run_id)?.is_some_and(|r| r.completed_at.is_none());
-        if response["admission"] == "rejected" && open {
+        let open = db::run(&tx, o.run_id)?.is_some_and(|r| r.completed_at.is_none());
+        if response["admission"] == "rejected" {
             let reason = response["reason"]
                 .as_str()
                 .unwrap_or("broker rejected submission");
-            db::mark_run_completed(
-                &db.sqlite,
-                o.run_id,
-                db::Completion {
-                    status: "failed",
-                    completed_at: &now,
-                    updated_at: &now,
-                    error_code: None,
-                    error_message: Some(reason),
+            crate::server::projection::submissions::settle(
+                &tx,
+                &crate::server::projection::submissions::Settle {
+                    submission_id: &submission,
+                    disposition: "rejected",
+                    reason: Some(reason),
+                    author: "broker",
+                    at: &now,
+                    now: &now,
+                    only_if_open: true,
+                    proven_not_written: true,
+                    runtime_id: Some(&rt.runtime_id),
+                    invocation_id: Some(&invocation),
+                    run_id: Some(o.run_id),
+                    landed_run_id: None,
+                    turn_id: None,
+                    door: Some(door),
+                    admission_class: Some(class),
+                    origin: Some(&origin),
+                    envelope_id: origin["envelopeId"].as_str(),
+                    admitted_at: Some(&now),
+                    session_ctx: None,
+                },
+            )?;
+            if open {
+                db::mark_run_completed(
+                    &tx,
+                    o.run_id,
+                    db::Completion {
+                        status: "failed",
+                        completed_at: &now,
+                        updated_at: &now,
+                        error_code: None,
+                        error_message: Some(reason),
+                    },
+                )?;
+            }
+        } else {
+            crate::server::projection::submissions::upsert_admission(
+                &tx,
+                &crate::server::projection::submissions::Admission {
+                    submission_id: &submission,
+                    run_id: Some(o.run_id),
+                    runtime_id: Some(&rt.runtime_id),
+                    invocation_id: Some(&invocation),
+                    door: Some(door),
+                    envelope_id: origin["envelopeId"].as_str(),
+                    admitted_at: &now,
+                    input_id: Some(input_id),
+                    admission_class: Some(class),
+                    origin: Some(&origin),
                 },
             )?;
         }
+        tx.commit().map_err(anyhow::Error::from)?;
         Ok(())
     })?;
     server.ledger_committed();
@@ -518,14 +566,15 @@ async fn wait_run(
         };
         if let Some(r) = run.filter(|r| !run_active(&r.status)) {
             if !interactive {
-                server.write(|db| -> Result<(), ApiError> {
-                    if db::runtime(&db.sqlite, runtime_id)?
-                        .is_some_and(|x| x.active_run_id.as_deref() == Some(run_id))
+                let changed = server.write(|db| -> Result<bool, ApiError> {
+                    let tx = db.sqlite.transaction().map_err(anyhow::Error::from)?;
+                    if let Some(rt) = db::runtime(&tx, runtime_id)?
+                        .filter(|x| x.active_run_id.as_deref() == Some(run_id))
                     {
                         let now = hrc_store::timestamp();
-                        db.sqlite.execute("UPDATE runtimes SET active_run_id = NULL, updated_at = ? WHERE runtime_id = ?", params![now, runtime_id]).map_err(anyhow::Error::from)?;
+                        tx.execute("UPDATE runtimes SET active_run_id = NULL, updated_at = ? WHERE runtime_id = ?", params![now, runtime_id]).map_err(anyhow::Error::from)?;
                         db::update_runtime(
-                            &db.sqlite,
+                            &tx,
                             runtime_id,
                             &[
                                 ("status", db::text("ready")),
@@ -536,9 +585,30 @@ async fn wait_run(
                                 ("updated_at", db::text(now.as_str())),
                             ],
                         )?;
+                        let ev = events::Ev {
+                            ts: now,
+                            host_session_id: rt.host_session_id,
+                            scope_ref: rt.scope_ref,
+                            lane_ref: rt.lane_ref,
+                            generation: rt.generation,
+                            runtime_id: Some(runtime_id.to_owned()),
+                            run_id: Some(run_id.to_owned()),
+                            ..Default::default()
+                        };
+                        events::append(
+                            &tx,
+                            "session.changed",
+                            &ev,
+                            &json!({"cause":"run_completed_cleanup","runId":run_id,"runtimeId":runtime_id}),
+                        )?;
+                        tx.commit().map_err(anyhow::Error::from)?;
+                        return Ok(true);
                     }
-                    Ok(())
+                    Ok(false)
                 })?;
+                if changed {
+                    server.ledger_committed();
+                }
             }
             if r.status != "completed" {
                 let row = {
@@ -586,9 +656,10 @@ fn input_failure(
     let timeout = error.code.ends_with("_timeout");
     let binding_missing = error.code == controller::submit::NOT_ACTIVE;
     let result: anyhow::Result<bool> = server.write(|db| {
+        let tx = db.sqlite.transaction()?;
         let now = hrc_store::timestamp();
-        let inv_state = db::invocation(&db.sqlite, invocation)?.map(|i| i.invocation_state);
-        let current = db::runtime(&db.sqlite, &rt.runtime_id)?;
+        let inv_state = db::invocation(&tx, invocation)?.map(|i| i.invocation_state);
+        let current = db::runtime(&tx, &rt.runtime_id)?;
         let reaped = current
             .as_ref()
             .is_some_and(|c| lease::unavailable(&c.status));
@@ -601,10 +672,18 @@ fn input_failure(
             )
             || timeout;
         if timeout {
-            db.sqlite.execute("UPDATE runs SET broker_input_fenced_at=?, broker_input_fence_reason=?, updated_at=? WHERE run_id=?", params![now, error.code, now, run_id])?;
+            tx.execute("UPDATE runs SET broker_input_fenced_at=?, broker_input_fence_reason=?, updated_at=? WHERE run_id=?", params![now, error.code, now, run_id])?;
         }
+        hrc_store::turn_endings::reap_run_open_turns(
+            &tx,
+            run_id,
+            &now,
+            &error.code,
+            "broker-input-failure",
+            Some("runtime_unavailable"),
+        )?;
         db::mark_run_completed(
-            &db.sqlite,
+            &tx,
             run_id,
             db::Completion {
                 status: "failed",
@@ -615,7 +694,7 @@ fn input_failure(
             },
         )?;
         if timeout {
-            db.sqlite.execute(
+            tx.execute(
                 "UPDATE runtimes SET active_run_id = NULL, updated_at = ? WHERE runtime_id = ?",
                 params![now, rt.runtime_id],
             )?;
@@ -627,7 +706,7 @@ fn input_failure(
             ),
             ("status_changed_at", db::text(now.as_str())),
         ];
-        cols.extend(db::activity_cols(&db.sqlite, &rt.runtime_id, &now, &now)?);
+        cols.extend(db::activity_cols(&tx, &rt.runtime_id, &now, &now)?);
         if reprovision {
             let mut state = current.as_ref().unwrap_or(rt).state_object();
             state["status"] = "stale".into();
@@ -639,7 +718,41 @@ fn input_failure(
             state["terminalInvocation"] = terminal;
             cols.push(("runtime_state_json", db::text(state.to_string())));
         }
-        db::update_runtime(&db.sqlite, &rt.runtime_id, &cols)?;
+        db::update_runtime(&tx, &rt.runtime_id, &cols)?;
+        let ev = events::Ev {
+            ts: now.clone(),
+            host_session_id: rt.host_session_id.clone(),
+            scope_ref: rt.scope_ref.clone(),
+            lane_ref: rt.lane_ref.clone(),
+            generation: rt.generation,
+            runtime_id: Some(rt.runtime_id.clone()),
+            run_id: Some(run_id.to_owned()),
+            ..Default::default()
+        };
+        if reprovision {
+            hrc_store::turn_endings::reap_runtime_open_turns(
+                &tx,
+                &rt.runtime_id,
+                &now,
+                &error.code,
+                "broker-input-failure",
+                Some("runtime_unavailable"),
+            )?;
+            events::append(
+                &tx,
+                "runtime.stale",
+                &ev,
+                &json!({"runtimeId":rt.runtime_id,"invocationId":invocation,"reason":error.code,"message":message}),
+            )?;
+        } else {
+            events::append(
+                &tx,
+                "session.changed",
+                &ev,
+                &json!({"cause":"broker_input_failed","runtimeId":rt.runtime_id,"runId":run_id,"reason":error.code}),
+            )?;
+        }
+        tx.commit()?;
         Ok(reprovision)
     });
     server.ledger_committed();
@@ -684,11 +797,32 @@ fn submission_timeout(
     error: controller::submit::BrokerError,
 ) -> Option<ApiError> {
     let result: anyhow::Result<usize> = server.write(|db| {
+        let tx = db.sqlite.transaction()?;
         let now = hrc_store::timestamp();
-        Ok(db.sqlite.execute(
+        let changed = tx.execute(
             "UPDATE runs SET broker_input_fenced_at=?1, broker_input_fence_reason=?2, status='failed', completed_at=?1, updated_at=?1, error_code='runtime_unavailable', error_message=?3 WHERE run_id=?4 AND completed_at IS NULL",
             params![now, error.code, error.message, run_id],
-        )?)
+        )?;
+        if changed > 0 {
+            let ev = events::Ev {
+                ts: now,
+                host_session_id: rt.host_session_id.clone(),
+                scope_ref: rt.scope_ref.clone(),
+                lane_ref: rt.lane_ref.clone(),
+                generation: rt.generation,
+                runtime_id: Some(rt.runtime_id.clone()),
+                run_id: Some(run_id.to_owned()),
+                ..Default::default()
+            };
+            events::append(
+                &tx,
+                "session.changed",
+                &ev,
+                &json!({"cause":"submission_timeout","runId":run_id,"runtimeId":rt.runtime_id,"reason":error.code}),
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed)
     });
     server.ledger_committed();
     match result {
@@ -868,6 +1002,8 @@ pub async fn execute(server: &Shared, plan: &Plan, o: &Options<'_>) -> Result<Va
                     run_id: o.run_id,
                     idempotency: o.idempotency_key.map(Value::from).as_ref(),
                     origin: o.origin,
+                    submission_origin: o.submission_origin,
+                    door: Some(plan.effective_door.as_str()),
                     response_format: o.response_format,
                     first_turn_timeout_ms: o.first_turn_timeout_ms,
                     attach: o.attach.and_then(|g| g.lock().unwrap().take()),

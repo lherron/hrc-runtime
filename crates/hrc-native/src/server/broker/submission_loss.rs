@@ -69,13 +69,19 @@ fn settle_open_submissions(
     now: &str,
     trigger: &str,
 ) -> Result<()> {
-    // Start from the mirrors, including requests whose RPC never replied.
+    use crate::server::projection::submissions;
+    use std::collections::HashSet;
+
+    let mut seen: HashSet<String> = HashSet::new();
+
+    // 1. Start from the mirrors, including requests whose RPC never replied.
     let mut stmt = tx.prepare(&format!(
         "SELECT DISTINCT {REQUEST_SUBMISSION} AS admitted_submission,
                 request.time, request.run_id, admission.run_id,
                 json_extract(request.broker_event_json,'$.class'),
                 json_extract(request.broker_event_json,'$.origin.envelopeId'),
-                json_extract(request.broker_event_json,'$.origin.principalRef')
+                json_extract(request.broker_event_json,'$.origin.principalRef'),
+                json_extract(request.broker_event_json,'$.origin')
          FROM broker_invocation_events AS request
          LEFT JOIN submission_admissions AS admission ON admission.submission_id=admitted_submission
          WHERE request.invocation_id=?1 AND request.runtime_id=?2
@@ -92,7 +98,7 @@ fn settle_open_submissions(
                  AND terminal.type IN ({SUBMISSION_TERMINALS})
            )"
     ))?;
-    let rows = stmt
+    let mirrored_rows = stmt
         .query_map(params![invocation, runtime], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -102,76 +108,187 @@ fn settle_open_submissions(
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<String>>(5)?,
                 r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (submission, admitted_at, mirror_run, recorded_run, class, envelope, principal) in rows {
-        let door = match class.as_deref() {
-            Some("queue") => Some("enqueue"),
-            Some("exclusive") => Some("invoke"),
-            Some("preempt") => Some("preempt"),
-            Some("steer") => Some("steer"),
-            _ => None,
-        };
-        let candidate = match db::run_for_input(tx, &submission)? {
-            Some(run) => Some(run),
-            None => match recorded_run.as_deref().or(mirror_run.as_deref()) {
-                Some(id) => db::run(tx, id)?,
-                None => None,
-            },
-        };
-        let run = candidate.filter(|run| {
-            run.runtime_id.as_deref() == Some(runtime)
-                && run.invocation_id.as_deref() == Some(invocation)
-                && match run
-                    .broker_submission_id
-                    .as_deref()
-                    .or(run.dispatched_input_id.as_deref())
-                {
-                    Some(id) => id == submission,
-                    None => {
-                        recorded_run.as_deref() == Some(&run.run_id)
-                            || (principal.as_deref() == Some("legacy:invocation.input")
-                                && run.launch_carried_invoke())
-                    }
-                }
-        });
-        let changed = tx.execute(
-            "INSERT INTO submission_admissions
-                (submission_id, runtime_id, invocation_id, run_id, door, envelope_id, admitted_at,
-                 disposition, disposition_reason, disposition_author, disposed_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'submission.lost', ?, 'hrc', ?)
-             ON CONFLICT(submission_id) DO UPDATE SET
-                runtime_id=excluded.runtime_id, invocation_id=excluded.invocation_id,
-                run_id=COALESCE(submission_admissions.run_id, excluded.run_id),
-                door=COALESCE(submission_admissions.door, excluded.door),
-                envelope_id=COALESCE(submission_admissions.envelope_id, excluded.envelope_id),
-                admitted_at=COALESCE(submission_admissions.admitted_at, excluded.admitted_at),
-                disposition=excluded.disposition, disposition_reason=excluded.disposition_reason,
-                disposition_author=excluded.disposition_author, disposed_at=excluded.disposed_at
-             WHERE submission_admissions.disposition IS NULL
-               AND (submission_admissions.runtime_id IS NULL OR submission_admissions.runtime_id=excluded.runtime_id)
-               AND (submission_admissions.invocation_id IS NULL OR submission_admissions.invocation_id=excluded.invocation_id)",
-            params![submission, runtime, invocation, run.as_ref().map(|r| r.run_id.as_str()), door, envelope, admitted_at, BROKER_GONE, now],
+    for (
+        submission,
+        admitted_at,
+        mirror_run,
+        recorded_run,
+        class,
+        envelope,
+        principal,
+        origin_raw,
+    ) in mirrored_rows
+    {
+        seen.insert(submission.clone());
+        let door = class.as_deref().and_then(submissions::door_for_class);
+        let origin = origin_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+        settle_one_lost(
+            tx,
+            runtime,
+            invocation,
+            &submission,
+            &admitted_at,
+            mirror_run.as_deref(),
+            recorded_run.as_deref(),
+            door,
+            class.as_deref(),
+            envelope.as_deref(),
+            principal.as_deref(),
+            origin.as_ref(),
+            now,
+            trigger,
         )?;
-        if changed == 0 {
+    }
+
+    // 2. Also settle open admissions HRC recorded directly when the broker
+    // accepted (live send or start), even if the broker died before mirroring
+    // `admission.requested` (T-18593 item 3 / Daedalus flaw 3).
+    let mut open_stmt = tx.prepare(&format!(
+        "SELECT submission_id, admitted_at, run_id, door, envelope_id, admission_class, origin_json
+         FROM submission_admissions INDEXED BY idx_submission_admissions_runtime_open
+         WHERE runtime_id=?1 AND invocation_id=?2 AND disposition IS NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM broker_invocation_events AS terminal
+                    INDEXED BY idx_broker_invocation_events_submission_disposition
+               WHERE terminal.runtime_id=?1
+                 AND terminal.invocation_id=?2
+                 AND CASE WHEN json_valid(terminal.broker_event_json)
+                     THEN json_extract(terminal.broker_event_json, '$.submissionId') END=submission_admissions.submission_id
+                 AND terminal.type IN ({SUBMISSION_TERMINALS})
+           )"
+    ))?;
+    let open_rows = open_stmt
+        .query_map(params![runtime, invocation], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (submission, admitted_at, recorded_run, door, envelope, class, origin_raw) in open_rows {
+        if !seen.insert(submission.clone()) {
             continue;
         }
-        if let Some(run) = run {
-            turns::complete_submission_terminal(tx, &run, "lost", Some(BROKER_GONE), now, now)?;
-        }
-        controller::log(
-            "info",
-            "broker.submission.settled",
-            json!({
-                "runtimeId":runtime,"invocationId":invocation,"submissionId":submission,"trigger":trigger
-            }),
-        );
+        let origin = origin_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+        let principal = origin
+            .as_ref()
+            .and_then(|o| o["principalRef"].as_str())
+            .map(str::to_owned);
+        settle_one_lost(
+            tx,
+            runtime,
+            invocation,
+            &submission,
+            admitted_at.as_deref().unwrap_or(now),
+            None,
+            recorded_run.as_deref(),
+            door.as_deref(),
+            class.as_deref(),
+            envelope.as_deref(),
+            principal.as_deref(),
+            origin.as_ref(),
+            now,
+            trigger,
+        )?;
     }
     Ok(())
 }
 
-/// Dead owned broker runtimes that still mirror an undisposed admission.
+#[allow(clippy::too_many_arguments)]
+fn settle_one_lost(
+    tx: &Transaction<'_>,
+    runtime: &str,
+    invocation: &str,
+    submission: &str,
+    admitted_at: &str,
+    mirror_run: Option<&str>,
+    recorded_run: Option<&str>,
+    door: Option<&str>,
+    class: Option<&str>,
+    envelope: Option<&str>,
+    principal: Option<&str>,
+    origin: Option<&serde_json::Value>,
+    now: &str,
+    trigger: &str,
+) -> Result<()> {
+    let candidate = match db::run_for_input(tx, submission)? {
+        Some(run) => Some(run),
+        None => match recorded_run.or(mirror_run) {
+            Some(id) => db::run(tx, id)?,
+            None => None,
+        },
+    };
+    let run = candidate.filter(|run| {
+        run.runtime_id.as_deref() == Some(runtime)
+            && run.invocation_id.as_deref() == Some(invocation)
+            && match run
+                .broker_submission_id
+                .as_deref()
+                .or(run.dispatched_input_id.as_deref())
+            {
+                Some(id) => id == submission,
+                None => {
+                    recorded_run == Some(run.run_id.as_str())
+                        || (principal == Some("legacy:invocation.input")
+                            && run.launch_carried_invoke())
+                }
+            }
+    });
+    let changed = crate::server::projection::submissions::settle(
+        tx,
+        &crate::server::projection::submissions::Settle {
+            submission_id: submission,
+            disposition: "submission.lost",
+            reason: Some(BROKER_GONE),
+            author: "hrc",
+            at: now,
+            now,
+            only_if_open: true,
+            proven_not_written: false,
+            runtime_id: Some(runtime),
+            invocation_id: Some(invocation),
+            run_id: run.as_ref().map(|r| r.run_id.as_str()),
+            landed_run_id: None,
+            turn_id: None,
+            door,
+            admission_class: class,
+            origin,
+            envelope_id: envelope,
+            admitted_at: Some(admitted_at),
+            session_ctx: None,
+        },
+    )?;
+    if !changed {
+        return Ok(());
+    }
+    if let Some(run) = run {
+        turns::complete_submission_terminal(tx, &run, "lost", Some(BROKER_GONE), now, now)?;
+    }
+    controller::log(
+        "info",
+        "broker.submission.settled",
+        json!({
+            "runtimeId":runtime,"invocationId":invocation,"submissionId":submission,"trigger":trigger
+        }),
+    );
+    Ok(())
+}
+
+/// Dead owned broker runtimes that still mirror an undisposed admission or
+/// carry an open HRC-recorded `submission_admissions` row.
 /// Reconcile runs this under the store lock every sweep, so the invocation
 /// lookup is pinned to the runtime index. Without `sqlite_stat1` the planner
 /// prefers `idx_broker_invocations_execution_format`, which walks every
@@ -181,16 +298,23 @@ fn unavailable_sql() -> String {
     format!(
         "SELECT runtime_id FROM runtimes
          WHERE controller_kind='harness-broker' AND status IN ({statuses},'failed','stopped','disposed','exited')
-           AND EXISTS (
-               SELECT 1 FROM broker_invocations AS invocation
-                    INDEXED BY idx_broker_invocations_runtime_id
-               JOIN broker_invocation_events AS request
-                    INDEXED BY idx_broker_invocation_events_invocation_type_seq
-                    ON request.invocation_id=invocation.invocation_id
-               LEFT JOIN submission_admissions AS admission
-                    ON admission.submission_id={REQUEST_SUBMISSION}
-               WHERE invocation.runtime_id=runtimes.runtime_id AND invocation.execution_format='format1'
-                 AND request.type='admission.requested' AND admission.disposition IS NULL
+           AND (
+             EXISTS (
+                 SELECT 1 FROM broker_invocations AS invocation
+                      INDEXED BY idx_broker_invocations_runtime_id
+                 JOIN broker_invocation_events AS request
+                      INDEXED BY idx_broker_invocation_events_invocation_type_seq
+                      ON request.invocation_id=invocation.invocation_id
+                 LEFT JOIN submission_admissions AS admission
+                      ON admission.submission_id={REQUEST_SUBMISSION}
+                 WHERE invocation.runtime_id=runtimes.runtime_id AND invocation.execution_format='format1'
+                   AND request.type='admission.requested' AND admission.disposition IS NULL
+             )
+             OR EXISTS (
+                 SELECT 1 FROM submission_admissions AS open_adm
+                      INDEXED BY idx_submission_admissions_runtime_open
+                 WHERE open_adm.runtime_id=runtimes.runtime_id AND open_adm.disposition IS NULL
+             )
            )"
     )
 }

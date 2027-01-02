@@ -69,9 +69,11 @@ pub struct Submission<'a> {
     pub runtime_id: &'a str,
     pub invocation_id: &'a str,
     pub submission_id: &'a str,
+    pub input_id: Option<&'a str>,
     pub run_id: Option<&'a str>,
     pub door: &'a str,
     pub admission_class: Option<&'a str>,
+    pub origin: Option<&'a Value>,
     pub observed_at: &'a str,
 }
 /// updateSubmission: merge one milestone patch into the bounded record and
@@ -140,6 +142,11 @@ pub fn update_submission(
         return Ok(());
     }
     let mut fields = json!({"runtimeId":s.runtime_id,"invocationId":s.invocation_id,"submissionId":s.submission_id,"runId":milestone["runId"],"door":milestone["door"],"admissionClass":milestone["admissionClass"],"milestone":applied,"observedAt":s.observed_at});
+    if applied == "accepted" {
+        fields["inputId"] = s.input_id.map_or(Value::Null, Value::from);
+        fields["class"] = milestone["admissionClass"].clone();
+        fields["origin"] = s.origin.cloned().unwrap_or(Value::Null);
+    }
     if let Some(reason) = reason {
         fields["reason"] = reason;
     }
@@ -181,9 +188,11 @@ pub fn record(
             runtime_id,
             invocation_id,
             submission_id,
+            input_id: None,
             run_id,
             door: "unknown",
             admission_class: None,
+            origin: None,
             observed_at,
         }
     }

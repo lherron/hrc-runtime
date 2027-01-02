@@ -109,7 +109,25 @@ fn settle_absorbed_where(
             entry["invocation_id"].as_str().unwrap_or("")
         );
         if run["status"] == "accepted" || run["status"] == "completed" {
-            db.execute("UPDATE runs SET status='failed',completed_at=COALESCE(completed_at,?),updated_at=?,error_code='runtime_unavailable',error_message=? WHERE run_id=?",params![now,now,detail,run["run_id"].as_str()])?;
+            let changed = db.execute("UPDATE runs SET status='failed',completed_at=COALESCE(completed_at,?),updated_at=?,error_code='runtime_unavailable',error_message=? WHERE run_id=?",params![now,now,detail,run["run_id"].as_str()])?;
+            if changed > 0 {
+                let _ = crate::append_event(
+                    db,
+                    &crate::EventWrite {
+                        ts: now,
+                        host_session_id: run["host_session_id"].as_str(),
+                        scope_ref: run["scope_ref"].as_str(),
+                        lane_ref: run["lane_ref"].as_str(),
+                        generation: run["generation"].as_i64(),
+                        runtime_id: Some(runtime),
+                        run_id: run["run_id"].as_str(),
+                        category: "session",
+                        event_kind: "session.changed",
+                        payload_json: &json!({"cause":"unresolved_absorbed_failed","runId":run["run_id"],"runtimeId":runtime}).to_string(),
+                        ..Default::default()
+                    },
+                );
+            }
         } else {
             let message = run["error_message"]
                 .as_str()
@@ -223,6 +241,16 @@ impl Store {
                 json!({"invocationId":id,"eventType":"hrc.runtime.stale"});
         }
         tx.execute("UPDATE runtimes SET status='stale',updated_at=?,runtime_state_json=? WHERE runtime_id=?",params![now,state.to_string(),r["runtimeId"].as_str()])?;
+        if let Some(rt_id) = r["runtimeId"].as_str() {
+            crate::turn_endings::reap_runtime_open_turns(
+                &tx,
+                rt_id,
+                &now,
+                reason,
+                "runtime-aging",
+                Some("runtime_unavailable"),
+            )?;
+        }
         runtime_event(
             &tx,
             &session,

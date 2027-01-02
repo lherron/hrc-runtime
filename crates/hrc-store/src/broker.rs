@@ -209,6 +209,9 @@ impl Store {
         started: &Value,
         snapshot: &Value,
         submission: Option<&str>,
+        submission_door: Option<&str>,
+        submission_class: Option<&str>,
+        submission_origin: Option<&Value>,
         operator_attach_pending: bool,
         launch_execution: Option<&Value>,
     ) -> Result<()> {
@@ -270,18 +273,95 @@ impl Store {
             .or_else(|| snapshot.get("capabilities"))
             .cloned()
             .unwrap_or(json!({}));
-        let state = json!({"schemaVersion":"runtime-state/v1","kind":"harness-broker","runtimeId":id["runtimeId"],"hostSessionId":id["hostSessionId"],"generation":id["generation"],"status":status,"executionRelease":release,"selection":plan["selection"],"hosting":hosting_state(execution),"hrcPolicy":{},"createdAt":now,"updatedAt":now,"compile":{"compileId":plan["compileId"],"planHash":plan["planHash"],"selectedProfileId":execution["profile"]["profileId"],"selectedProfileHash":execution["profile"]["profileHash"],"specHash":record["admission"]["specHash"],"startRequestHash":execution["profile"]["startRequestHash"],"selection":plan["selection"]},"broker":broker,"control":{"mode":"broker-ipc","brokerAttached":true},"tmux":tmux,"invocation":{"invocationId":id["invocationId"],"state":snapshot["state"],"driver":execution["driver"],"harnessRuntime":plan["selection"]["harness"],"capabilities":capabilities},"permission":{"negotiated":true,"pending":[]},"input":{"pendingDepth":0}});
+        let mut state = json!({"schemaVersion":"runtime-state/v1","kind":"harness-broker","runtimeId":id["runtimeId"],"hostSessionId":id["hostSessionId"],"generation":id["generation"],"status":status,"executionRelease":release,"selection":plan["selection"],"hosting":hosting_state(execution),"hrcPolicy":{},"createdAt":now,"updatedAt":now,"compile":{"compileId":plan["compileId"],"planHash":plan["planHash"],"selectedProfileId":execution["profile"]["profileId"],"selectedProfileHash":execution["profile"]["profileHash"],"specHash":record["admission"]["specHash"],"startRequestHash":execution["profile"]["startRequestHash"],"selection":plan["selection"]},"broker":broker,"control":{"mode":"broker-ipc","brokerAttached":true},"tmux":tmux,"invocation":{"invocationId":id["invocationId"],"state":snapshot["state"],"driver":execution["driver"],"harnessRuntime":plan["selection"]["harness"],"capabilities":capabilities},"permission":{"negotiated":true,"pending":[]},"input":{"pendingDepth":0}});
+        let sub_door = submission_door.unwrap_or("invoke");
+        let sub_class = submission_class.unwrap_or(match sub_door {
+            "steer" => "steer",
+            "enqueue" => "queue",
+            "preempt" => "preempt",
+            _ => "exclusive",
+        });
+        if let Some(sub) = submission {
+            state["brokerDispatchDiagnostics"] = json!({
+                "submissions": [{
+                    "submissionId": sub,
+                    "runId": id["runId"],
+                    "door": sub_door,
+                    "admissionClass": sub_class,
+                    "acceptedAt": now,
+                    "handedToHarnessAt": Value::Null,
+                    "turnStartedAt": Value::Null,
+                    "turnId": Value::Null,
+                    "absorbedAt": Value::Null,
+                    "absorbedTurnId": Value::Null,
+                    "lastMilestone": "accepted"
+                }]
+            });
+        }
         // An operator attaching through the attached door needs no viewer window.
         let presentation = json!({"operatorAttachable":allocation.get("tuiWindow").is_some() || hrcpty.is_some(),"viewerRequested":plan["selection"]["presentation"] == true && !operator_attach_pending});
         let tx = self.sqlite.transaction()?;
         tx.execute("UPDATE runtimes SET status=?,status_changed_at=?,runtime_state_json=?,presentation_json=?,execution_json=?,updated_at=? WHERE runtime_id=?",params![status,now,state.to_string(),presentation.to_string(),launch_execution.map(Value::to_string),now,s(id,"runtimeId")?])?;
         tx.execute("UPDATE broker_invocations SET invocation_state=?,capabilities_json=?,broker_pid=?,updated_at=? WHERE invocation_id=?",params![snapshot["state"].as_str().unwrap_or("ready"),capabilities.to_string(),allocation["brokerPid"].as_i64(),now,s(id,"invocationId")?])?;
         tx.execute("UPDATE runtime_operations SET status='completed',completed_at=?,updated_at=?,capability_resolution_json=? WHERE operation_id=?",params![now,now,json!({"brokerHello":hello["capabilities"],"invocation":capabilities,"result":{"status":"started"}}).to_string(),s(id,"operationId")?])?;
+        let mut announced = false;
         if let Some(submission) = submission {
             tx.execute(
                 "UPDATE runs SET broker_submission_id=? WHERE run_id=?",
                 params![submission, id["runId"].as_str()],
             )?;
+            let envelope_id = submission_origin.and_then(|o| o["envelopeId"].as_str());
+            let origin_json = submission_origin.map(Value::to_string);
+            tx.execute(
+                "INSERT INTO submission_admissions
+                    (submission_id, run_id, runtime_id, invocation_id, door, envelope_id, admitted_at, input_id, admission_class, origin_json)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(submission_id) DO UPDATE SET
+                    run_id = COALESCE(excluded.run_id, submission_admissions.run_id),
+                    runtime_id = COALESCE(excluded.runtime_id, submission_admissions.runtime_id),
+                    invocation_id = COALESCE(excluded.invocation_id, submission_admissions.invocation_id),
+                    door = COALESCE(excluded.door, submission_admissions.door),
+                    envelope_id = COALESCE(excluded.envelope_id, submission_admissions.envelope_id),
+                    admitted_at = COALESCE(submission_admissions.admitted_at, excluded.admitted_at),
+                    input_id = COALESCE(excluded.input_id, submission_admissions.input_id),
+                    admission_class = COALESCE(excluded.admission_class, submission_admissions.admission_class),
+                    origin_json = COALESCE(excluded.origin_json, submission_admissions.origin_json)",
+                params![
+                    submission,
+                    id["runId"].as_str(),
+                    s(id, "runtimeId")?,
+                    s(id, "invocationId")?,
+                    sub_door,
+                    envelope_id,
+                    now,
+                    submission,
+                    sub_class,
+                    origin_json
+                ],
+            )?;
+            let milestone_payload = json!({
+                "runtimeId": id["runtimeId"],
+                "invocationId": id["invocationId"],
+                "submissionId": submission,
+                "inputId": submission,
+                "runId": id["runId"],
+                "door": sub_door,
+                "admissionClass": sub_class,
+                "class": sub_class,
+                "origin": submission_origin.cloned().unwrap_or(Value::Null),
+                "milestone": "accepted",
+                "observedAt": now
+            });
+            event(
+                &tx,
+                &session,
+                id,
+                None,
+                "input",
+                "broker.submission.milestone",
+                &milestone_payload,
+            )?;
+            announced = true;
         }
         tx.execute(
             "UPDATE sessions SET last_applied_intent_json=?,updated_at=? WHERE host_session_id=?",
@@ -304,6 +384,7 @@ impl Store {
                 "runtime.presentation",
                 &json!({"invocation":{"operatorAttachPending":operator_attach_pending},"presentation":presentation,"tmux":{"socketPath":paths["btmuxSocketPath"],"attachTarget":format!("{}:tui",s(paths,"sessionName")?)}}),
             )?;
+            announced = true;
         } else if let Some(h) = hrcpty {
             let mut runtime_only = id.clone();
             runtime_only["runId"] = Value::Null;
@@ -315,6 +396,20 @@ impl Store {
                 "runtime",
                 "runtime.presentation",
                 &json!({"invocation":{"operatorAttachPending":operator_attach_pending},"presentation":presentation,"hrcpty":{"socketPath":h["socketPath"],"attachCommand":h["attachCommand"]}}),
+            )?;
+            announced = true;
+        }
+        if !announced {
+            let mut runtime_only = id.clone();
+            runtime_only["runId"] = Value::Null;
+            event(
+                &tx,
+                &session,
+                &runtime_only,
+                None,
+                "session",
+                "session.changed",
+                &json!({"cause":"runtime_started","runtimeId":id["runtimeId"],"status":status}),
             )?;
         }
         tx.commit()?;

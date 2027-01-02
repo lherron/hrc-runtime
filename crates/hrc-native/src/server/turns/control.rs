@@ -413,6 +413,14 @@ async fn interrupt_headless(server: &Shared, rt: &db::Rt) -> Result<Response, Ap
     let now = hrc_store::timestamp();
     commit(server, |db| {
         if !broker {
+            hrc_store::turn_endings::reap_run_open_turns(
+                db,
+                &run_id,
+                &now,
+                "runtime_interrupted",
+                "operator-interrupt",
+                None,
+            )?;
             db::mark_run_completed(
                 db,
                 &run_id,
@@ -524,7 +532,15 @@ pub async fn terminate_for(
                     ("status_changed_at", db::text(now.as_str())),
                     ("updated_at", db::text(now.as_str())),
                 ],
-            )
+            )?;
+            let ev = session_event(db, &rt, &now).map_err(|e| anyhow::anyhow!(e.message))?;
+            events::append(
+                db,
+                "session.changed",
+                &ev,
+                &json!({"cause":"runtime_stopping","runtimeId":rt.runtime_id,"status":"stopping"}),
+            )?;
+            Ok(())
         })?;
     }
     terminate_runtime(server, &rt, options).await
@@ -1020,16 +1036,38 @@ pub async fn dispose(
         Ok(Ok(())) => {
             let now = hrc_store::timestamp();
             server
-                .write(|db| {
+                .write(|db| -> anyhow::Result<()> {
+                    let tx = db.sqlite.transaction()?;
+                    let rt = db::runtime(&tx, runtime_id)?;
                     db::update_runtime(
-                        &db.sqlite,
+                        &tx,
                         runtime_id,
                         &[
                             ("status", db::text("disposed")),
                             ("status_changed_at", db::text(now.as_str())),
                             ("updated_at", db::text(now.as_str())),
                         ],
-                    )
+                    )?;
+                    if let Some(rt) = rt {
+                        let ev = events::Ev {
+                            ts: now.clone(),
+                            host_session_id: rt.host_session_id,
+                            scope_ref: rt.scope_ref,
+                            lane_ref: rt.lane_ref,
+                            generation: rt.generation,
+                            runtime_id: Some(rt.runtime_id.clone()),
+                            transport: Some(rt.transport),
+                            ..Default::default()
+                        };
+                        events::append(
+                            &tx,
+                            "session.changed",
+                            &ev,
+                            &json!({"cause":"runtime_disposed","runtimeId":rt.runtime_id,"reason":reason}),
+                        )?;
+                    }
+                    tx.commit()?;
+                    Ok(())
                 })
                 .map_err(|e| BrokerError {
                     code: "broker_dispose_failed".into(),

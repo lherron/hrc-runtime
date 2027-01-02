@@ -388,7 +388,20 @@ fn zombie(db: &Connection, c: &Candidate, threshold: i64, live: bool) -> anyhow:
             )? > 0;
         }
     }
+    let open_turn = hrc_store::turn_endings::open_turns_for_run(db, &c.run.run_id)?
+        .into_iter()
+        .next();
     let mut payload = json!({"runId":c.run.run_id});
+    if let Some(tid) = open_turn.as_ref().and_then(|t| t.turn_id.as_deref()) {
+        payload["turnId"] = tid.into();
+    }
+    if let Some(inv) = open_turn
+        .as_ref()
+        .and_then(|t| t.invocation_id.as_deref())
+        .or(c.run.invocation_id.as_deref())
+    {
+        payload["invocationId"] = inv.into();
+    }
     if let Some(id) = &c.run.runtime_id {
         payload["runtimeId"] = id.as_str().into();
     }
@@ -419,6 +432,20 @@ fn zombie(db: &Connection, c: &Candidate, threshold: i64, live: bool) -> anyhow:
         ..Default::default()
     };
     events::append(db, "turn.zombied", &ev, &payload)?;
+    if open_turn
+        .as_ref()
+        .and_then(|t| t.turn_id.as_deref())
+        .is_none()
+    {
+        let mut ch_ev = ev;
+        ch_ev.error_code = None;
+        events::append(
+            db,
+            "session.changed",
+            &ch_ev,
+            &json!({"cause":"run_zombied","runId":c.run.run_id,"runtimeId":c.run.runtime_id}),
+        )?;
+    }
     let mut r = result(c, "zombied");
     r["runtimeOwnershipCleared"] = cleared.into();
     if let Some(s) = runtime_status {
@@ -730,15 +757,41 @@ pub fn archive_idle_sessions(server: &Shared, days: f64) -> anyhow::Result<Value
         0
     } else {
         server.write(|db| -> anyhow::Result<usize> {
-            let mut archive = db.sqlite.prepare(&format!(
+            let tx = db.sqlite.unchecked_transaction()?;
+            let mut archive = tx.prepare(&format!(
                 "UPDATE sessions AS s SET status='archived', updated_at=? \
                  WHERE host_session_id=? AND scope_ref=? AND status='active' AND continuation_json=? \
                  AND {SESSION_RECENCY} < ? AND NOT {SESSION_HOLDS_RUNTIME}"
             ))?;
             let mut archived = 0;
             for (host, scope, continuation) in candidates {
-                archived += archive.execute(params![now, host, scope, continuation, since])?;
+                let changed = archive.execute(params![now, host, scope, continuation, since])?;
+                if changed > 0 {
+                    archived += changed;
+                    if let Ok((lane, generation)) = tx.query_row(
+                        "SELECT lane_ref, generation FROM sessions WHERE host_session_id=?",
+                        [&host],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+                    ) {
+                        let ev = events::Ev {
+                            ts: now.clone(),
+                            host_session_id: host,
+                            scope_ref: scope,
+                            lane_ref: lane,
+                            generation,
+                            ..Default::default()
+                        };
+                        events::append(
+                            &tx,
+                            "session.archived",
+                            &ev,
+                            &json!({"reason":"idle_retention_sweep"}),
+                        )?;
+                    }
+                }
             }
+            drop(archive);
+            tx.commit()?;
             Ok(archived)
         })?
     };

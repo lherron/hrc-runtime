@@ -970,70 +970,65 @@ struct LastTurnRow {
 }
 
 fn project_last_turn(db: &Store, host: &str, generation: i64) -> Result<Option<Value>, ApiError> {
-    let row: Option<LastTurnRow> = db
+    let mut stmt = db
         .sqlite
-        .query_row(
+        .prepare_cached(
             "SELECT hrc_seq, event_kind, ts, run_id, payload_json
              FROM hrc_events INDEXED BY idx_hrc_events_host_session_generation_seq
              WHERE host_session_id = ?1 AND generation = ?2
                AND evidence_origin IS NULL
                AND event_kind IN (?3, ?4, ?5)
-             ORDER BY hrc_seq DESC LIMIT 1",
-            params![
-                host,
-                generation,
-                TURN_ENDED_RAW_KINDS[0],
-                TURN_ENDED_RAW_KINDS[1],
-                TURN_ENDED_RAW_KINDS[2]
-            ],
-            |r| {
-                Ok(LastTurnRow {
-                    hrc_seq: r.get(0)?,
-                    kind: r.get(1)?,
-                    ended_at: r.get(2)?,
-                    run_id_col: r.get(3)?,
-                    raw_payload: r.get(4)?,
-                })
-            },
+             ORDER BY hrc_seq DESC",
         )
-        .optional()
         .map_err(anyhow::Error::from)?;
-    let Some(LastTurnRow {
-        hrc_seq,
-        kind,
-        ended_at,
-        run_id_col,
-        raw_payload,
-    }) = row
-    else {
-        return Ok(None);
-    };
-    let payload: Value = raw_payload
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or(Value::Null);
-    let outcome = semantic::turn_ended_outcome(&kind, &payload).unwrap_or("failed");
-    let turn_id = payload["turnId"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let run_id = run_id_col.or_else(|| {
-        payload["runId"]
+    let mut rows = stmt
+        .query(params![
+            host,
+            generation,
+            TURN_ENDED_RAW_KINDS[0],
+            TURN_ENDED_RAW_KINDS[1],
+            TURN_ENDED_RAW_KINDS[2]
+        ])
+        .map_err(anyhow::Error::from)?;
+    while let Some(r) = rows.next().map_err(anyhow::Error::from)? {
+        let row = LastTurnRow {
+            hrc_seq: r.get(0).map_err(anyhow::Error::from)?,
+            kind: r.get(1).map_err(anyhow::Error::from)?,
+            ended_at: r.get(2).map_err(anyhow::Error::from)?,
+            run_id_col: r.get(3).map_err(anyhow::Error::from)?,
+            raw_payload: r.get(4).map_err(anyhow::Error::from)?,
+        };
+        let payload: Value = row
+            .raw_payload
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or(Value::Null);
+        let Some(outcome) = semantic::turn_ended_outcome(&row.kind, &payload) else {
+            continue;
+        };
+        let turn_id = payload["turnId"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    });
-    let invocation_id = payload["invocationId"].as_str().filter(|s| !s.is_empty());
-    let submission_ids =
-        turn_submission_ids(db, invocation_id, turn_id.as_deref(), run_id.as_deref())?;
-    Ok(Some(json!({
-        "turnId": turn_id,
-        "runId": run_id,
-        "outcome": outcome,
-        "endedAt": ended_at,
-        "hrcSeq": hrc_seq,
-        "submissionIds": submission_ids,
-    })))
+            .map(str::to_owned);
+        let run_id = row.run_id_col.or_else(|| {
+            payload["runId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        });
+        let invocation_id = payload["invocationId"].as_str().filter(|s| !s.is_empty());
+        let submission_ids =
+            turn_submission_ids(db, invocation_id, turn_id.as_deref(), run_id.as_deref())?;
+        return Ok(Some(json!({
+            "turnId": turn_id,
+            "runId": run_id,
+            "outcome": outcome,
+            "endedAt": row.ended_at,
+            "hrcSeq": row.hrc_seq,
+            "submissionIds": submission_ids,
+        })));
+    }
+    Ok(None)
 }
 
 fn turn_submission_ids(
@@ -1572,9 +1567,6 @@ fn project_capabilities(
         })
     };
 
-    if server.lifecycle.admission.is_closed() {
-        return Ok(blocked("server_draining", false, false));
-    }
     if let Some(place) = federation::ledger_row(&db.sqlite, scope) {
         if place.state == "retired" {
             return Ok(blocked("session_retired", false, false));
@@ -1935,6 +1927,111 @@ mod tests {
         // lastActivityAt is turn.started (newest semantic event with counts_as_activity == true),
         // NOT session.continuation_changed (counts_as_activity == false) or retained turn.completed!
         assert_eq!(seat["lastActivityAt"], "2027-01-02T10:01:00.000Z");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unstarted_reaped_and_zombied_do_not_replace_last_turn_and_draining_does_not_alter_capabilities()
+    -> anyhow::Result<()> {
+        let (_scratch, server) = server_on_node("node-a")?;
+        let scope = "agent:neon:project:p:task:T-00011";
+        server.write(|db| -> anyhow::Result<()> {
+            let (s, _) = db.create_session(scope, "main")?;
+            let host = s["hostSessionId"].as_str().unwrap().to_owned();
+            db.sqlite.execute(
+                "UPDATE sessions SET last_applied_intent_json=? WHERE host_session_id=?",
+                params![json!({"placement":{"node":"node-a"}}).to_string(), host],
+            )?;
+            let push = |ts: &str, kind: &'static str, payload: Value| -> anyhow::Result<i64> {
+                append_event(
+                    &db.sqlite,
+                    &EventWrite {
+                        ts,
+                        host_session_id: Some(&host),
+                        scope_ref: Some(scope),
+                        lane_ref: Some("main"),
+                        generation: Some(1),
+                        category: "turn",
+                        event_kind: kind,
+                        payload_json: &payload.to_string(),
+                        ..Default::default()
+                    },
+                )
+            };
+            push(
+                "2027-01-02T10:00:00.000Z",
+                "turn.completed",
+                json!({"success":true,"turnId":"t-real"}),
+            )?;
+            // Unstarted runs closed without a turnId must neither replace lastTurn
+            // nor advance asOfHrcSeq.
+            push(
+                "2027-01-02T10:01:00.000Z",
+                "turn.reaped",
+                json!({"runId":"run-unstarted-1","reason":"runtime_unavailable"}),
+            )?;
+            push(
+                "2027-01-02T10:02:00.000Z",
+                "turn.zombied",
+                json!({"runId":"run-unstarted-2","reason":"run_zombie_timeout"}),
+            )?;
+            Ok(())
+        })?;
+
+        let (_, before_drain) = get_seat(&server, scope).await;
+        assert_eq!(before_drain["seat"]["lastTurn"]["turnId"], "t-real");
+        assert_eq!(before_drain["seat"]["lastTurn"]["outcome"], "completed");
+        assert_eq!(
+            before_drain["seat"]["asOfHrcSeq"],
+            before_drain["seat"]["lastTurn"]["hrcSeq"]
+        );
+        assert_eq!(before_drain["seat"]["capabilities"]["steer"], true);
+        assert_eq!(before_drain["seat"]["capabilities"]["reason"], Value::Null);
+
+        // Draining is a fact about the node, not the seat: capabilities stay unchanged.
+        server
+            .lifecycle
+            .admission
+            .close(&json!({"operationId":"op-drain","reason":"shutdown"}))
+            .await
+            .expect("close admission");
+        let (_, during_drain) = get_seat(&server, scope).await;
+        assert_eq!(
+            during_drain["seat"]["capabilities"],
+            before_drain["seat"]["capabilities"]
+        );
+
+        // A started turn that IS reaped with a turnId DOES become lastTurn.
+        server.write(|db| -> anyhow::Result<()> {
+            let host: String = db.sqlite.query_row(
+                "SELECT host_session_id FROM sessions WHERE scope_ref=?",
+                [scope],
+                |r| r.get(0),
+            )?;
+            append_event(
+                &db.sqlite,
+                &EventWrite {
+                    ts: "2027-01-02T10:03:00.000Z",
+                    host_session_id: Some(&host),
+                    scope_ref: Some(scope),
+                    lane_ref: Some("main"),
+                    generation: Some(1),
+                    category: "turn",
+                    event_kind: "turn.reaped",
+                    payload_json:
+                        &json!({"turnId":"t-started-reaped","reason":"runtime_terminated"})
+                            .to_string(),
+                    ..Default::default()
+                },
+            )?;
+            Ok(())
+        })?;
+        let (_, after_started_reap) = get_seat(&server, scope).await;
+        assert_eq!(
+            after_started_reap["seat"]["lastTurn"]["turnId"],
+            "t-started-reaped"
+        );
+        assert_eq!(after_started_reap["seat"]["lastTurn"]["outcome"], "reaped");
         Ok(())
     }
 }

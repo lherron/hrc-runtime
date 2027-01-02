@@ -48,22 +48,29 @@ pub(super) fn mark_terminal(
         cols.extend(db::activity_cols(&tx, runtime_id, occurred, &now)?);
         cols.push(("runtime_state_json", db::text(state.to_string())));
         db::update_runtime(&tx, runtime_id, &cols)?;
+        let ev = projection::events::Ev {
+            ts: now.clone(),
+            host_session_id: rt.host_session_id,
+            scope_ref: rt.scope_ref,
+            lane_ref: rt.lane_ref,
+            generation: rt.generation,
+            runtime_id: Some(runtime_id.to_owned()),
+            transport: Some("headless".to_owned()),
+            ..Default::default()
+        };
         if !idempotent {
-            let ev = projection::events::Ev {
-                ts: now.clone(),
-                host_session_id: rt.host_session_id,
-                scope_ref: rt.scope_ref,
-                lane_ref: rt.lane_ref,
-                generation: rt.generation,
-                runtime_id: Some(runtime_id.to_owned()),
-                transport: Some("headless".to_owned()),
-                ..Default::default()
-            };
             projection::events::append(
                 &tx,
                 "runtime.terminated",
                 &ev,
                 &json!({"reason":"external_participant_exit","invocationId":invocation,"seq":envelope["seq"]}),
+            )?;
+        } else {
+            projection::events::append(
+                &tx,
+                "session.changed",
+                &ev,
+                &json!({"cause":"participant_exit_idempotent","runtimeId":runtime_id,"invocationId":invocation}),
             )?;
         }
         tx.commit()?;

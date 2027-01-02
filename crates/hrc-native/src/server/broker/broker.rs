@@ -140,6 +140,8 @@ pub struct Birth<'a> {
     pub run_id: &'a str,
     pub idempotency: Option<&'a Value>,
     pub origin: Option<&'a Value>,
+    pub submission_origin: Option<&'a Value>,
+    pub door: Option<&'a str>,
     pub response_format: Option<&'a Value>,
     pub first_turn_timeout_ms: Option<i64>,
     /// The attached door's gate (attachBeforeInvocationStart).
@@ -683,9 +685,28 @@ async fn birth_impl(
         Ok::<_, ApiError>((client, events, hello, allocation, started, attach_pending))
     }
     .await;
+    let sub_door = birth.door.unwrap_or("invoke");
+    let sub_class = crate::server::projection::submissions::class_for_door(sub_door);
+    let sub_origin = birth.submission_origin.cloned().unwrap_or_else(|| {
+        json!({
+            "principalRef": birth.origin.and_then(|o| o["actor"].as_str()).unwrap_or("system:hrc"),
+            "scopeRef": birth.session["scopeRef"].as_str().unwrap_or(""),
+        })
+    });
     let (client, events, hello, allocation, started, attach_pending) = match launched {
         Ok(launched) => launched,
-        Err(error) => return Err(failed_start(server, &record, &attempt, error).await),
+        Err(error) => {
+            return Err(failed_start(
+                server,
+                &record,
+                &attempt,
+                sub_door,
+                sub_class,
+                &sub_origin,
+                error,
+            )
+            .await);
+        }
     };
     let execution = &record["admission"]["execution"];
     // An argv-carried prompt has no initialInput: the broker names that turn
@@ -718,10 +739,14 @@ async fn birth_impl(
             &started,
             &snapshot,
             submission.as_deref(),
+            Some(sub_door),
+            Some(sub_class),
+            Some(&sub_origin),
             attach_pending,
             launch_execution.as_ref(),
         )
     })?;
+    server.ledger_committed();
     let runtime_id = string(&identity, "runtimeId")?.to_owned();
     let invocation_id = string(&identity, "invocationId")?.to_owned();
     controller::bind(server, &runtime_id, &invocation_id, client.clone());
@@ -831,19 +856,33 @@ fn start_refusal_not_written(refusal: &Value) -> bool {
 /// `invocation.start` or the broker's error carries `data.deliveryEvidence:
 /// "not_written"` (T-18577). Settling the failed start itself still runs on
 /// any error reply from `invocation.start`.
+#[allow(clippy::too_many_arguments)]
 async fn failed_start(
     server: &Shared,
     record: &Value,
     attempt: &StartAttempt,
+    door: &str,
+    class: &str,
+    origin: &Value,
     error: ApiError,
 ) -> ApiError {
-    release_failed_start(server, record, attempt, &error).await;
-    if !attempt.start_sent
+    let proven_not_written = !attempt.start_sent
         || attempt
             .refusal
             .as_ref()
-            .is_some_and(start_refusal_not_written)
-    {
+            .is_some_and(start_refusal_not_written);
+    release_failed_start(
+        server,
+        record,
+        attempt,
+        door,
+        class,
+        origin,
+        proven_not_written,
+        &error,
+    )
+    .await;
+    if proven_not_written {
         crate::server::turns::admission::not_written(error)
     } else {
         error
@@ -856,10 +895,15 @@ async fn failed_start(
 /// Once invocation.start was sent the outcome is recorded (markAspdStartOutcome);
 /// an uncertain start keeps its lease. An error reply settles this attempt's
 /// graph and reclaims its lease, but may have produced durable broker evidence.
+#[allow(clippy::too_many_arguments)]
 async fn release_failed_start(
     server: &Shared,
     record: &Value,
     attempt: &StartAttempt,
+    door: &str,
+    class: &str,
+    origin: &Value,
+    proven_not_written: bool,
     error: &ApiError,
 ) {
     let operation = record["operationId"].as_str().unwrap_or_default();
@@ -881,10 +925,40 @@ async fn release_failed_start(
             );
         }
         if attempt.refusal.is_none() {
+            if attempt.graph_committed {
+                // Broker died or dropped connection during `invocation.start`:
+                // keep the lease (uncertain) and settle the submission as `lost`.
+                match settle_failed_start_submission(
+                    server,
+                    record,
+                    door,
+                    class,
+                    origin,
+                    false,
+                    "broker-invocation-start",
+                ) {
+                    Ok(true) => server.ledger_committed(),
+                    Ok(false) => {}
+                    Err(e) => controller::log(
+                        "warn",
+                        "broker uncertain start submission settlement failed",
+                        json!({"operationId":operation,"error":e.to_string()}),
+                    ),
+                }
+            }
             return;
         }
         if attempt.graph_committed {
-            match settle_refused_start(server, record, attempt.refusal.as_ref().unwrap(), error) {
+            match settle_refused_start(
+                server,
+                record,
+                attempt.refusal.as_ref().unwrap(),
+                door,
+                class,
+                origin,
+                proven_not_written,
+                error,
+            ) {
                 Ok(true) => server.ledger_committed(),
                 Ok(false) => return,
                 Err(error) => {
@@ -897,7 +971,27 @@ async fn release_failed_start(
                 }
             }
         }
-    } else if !attempt.graph_committed {
+    } else if attempt.graph_committed {
+        // Failed after start graph committed but before `invocation.start` was
+        // sent (e.g. attached resume cancelled): proven `not_written`.
+        match settle_failed_start_submission(
+            server,
+            record,
+            door,
+            class,
+            origin,
+            true,
+            "broker-start-before-invocation",
+        ) {
+            Ok(true) => server.ledger_committed(),
+            Ok(false) => {}
+            Err(e) => controller::log(
+                "warn",
+                "broker pre-invocation start submission settlement failed",
+                json!({"operationId":operation,"error":e.to_string()}),
+            ),
+        }
+    } else {
         let status = server.read().and_then(|db| db.operation_status(operation));
         if !matches!(status, Ok(Some(ref s)) if s == "prepared") {
             return;
@@ -959,17 +1053,106 @@ async fn release_failed_start(
     );
 }
 
+fn start_submission_id(record: &Value) -> Option<String> {
+    record["admission"]["execution"]["dispatchRequest"]["startRequest"]["initialInput"]["inputId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            record["admission"]["identity"]["initialInputId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+}
+
+fn settle_failed_start_submission(
+    server: &Shared,
+    record: &Value,
+    door: &str,
+    class: &str,
+    origin: &Value,
+    proven_not_written: bool,
+    phase: &str,
+) -> Result<bool> {
+    use crate::server::projection::{db, submissions};
+    let id = &record["admission"]["identity"];
+    let Some(run) = id["runId"].as_str() else {
+        return Ok(false);
+    };
+    let runtime = string(id, "runtimeId")?;
+    let invocation = string(id, "invocationId")?;
+    server.write(|store| {
+        let tx = store.sqlite.unchecked_transaction()?;
+        let sub = start_submission_id(record)
+            .or_else(|| {
+                tx.query_row(
+                    "SELECT submission_id FROM steer_admissions WHERE run_id = ?",
+                    [run],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+            })
+            .unwrap_or_else(|| run.to_owned());
+        let Some(rt) = db::runtime(&tx, runtime)? else {
+            return Ok(false);
+        };
+        let now = hrc_store::timestamp();
+        let disposition = if proven_not_written {
+            "submission.rejected"
+        } else {
+            "submission.lost"
+        };
+        let settled = submissions::settle(
+            &tx,
+            &submissions::Settle {
+                submission_id: &sub,
+                disposition,
+                reason: Some(phase),
+                author: "hrc",
+                at: &now,
+                now: &now,
+                only_if_open: true,
+                proven_not_written,
+                runtime_id: Some(runtime),
+                invocation_id: Some(invocation),
+                run_id: Some(run),
+                landed_run_id: None,
+                turn_id: None,
+                door: Some(door),
+                admission_class: Some(class),
+                origin: Some(origin),
+                envelope_id: origin["envelopeId"].as_str(),
+                admitted_at: Some(&now),
+                session_ctx: Some(submissions::SessionCtx {
+                    host_session_id: &rt.host_session_id,
+                    scope_ref: &rt.scope_ref,
+                    lane_ref: &rt.lane_ref,
+                    generation: rt.generation,
+                }),
+            },
+        )?;
+        tx.commit()?;
+        Ok(settled)
+    })
+}
+
 /// A positive start refusal owns only the exact graph this birth committed.
 /// No controller consumer was installed; buffered events cannot race this
 /// transaction. Keep their ledger and frozen reader identity for retained
 /// recovery, which cannot reopen this run's terminal.
+#[allow(clippy::too_many_arguments)]
 fn settle_refused_start(
     server: &Shared,
     record: &Value,
     refusal: &Value,
+    door: &str,
+    class: &str,
+    origin: &Value,
+    proven_not_written: bool,
     error: &ApiError,
 ) -> Result<bool> {
-    use crate::server::projection::{db, events, turns};
+    use crate::server::projection::{db, events, submissions, turns};
     use rusqlite::params;
     let id = &record["admission"]["identity"];
     let runtime = string(id, "runtimeId")?;
@@ -1022,6 +1205,49 @@ fn settle_refused_start(
             if changed > 0 {
                 events::append(&tx, "turn.failed", &ev, &payload)?;
             }
+            let sub = start_submission_id(record)
+                .or_else(|| {
+                    tx.query_row(
+                        "SELECT submission_id FROM steer_admissions WHERE run_id = ?",
+                        [run],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+                })
+                .unwrap_or_else(|| run.to_owned());
+            submissions::settle(
+                &tx,
+                &submissions::Settle {
+                    submission_id: &sub,
+                    disposition: if proven_not_written {
+                        "submission.rejected"
+                    } else {
+                        "submission.lost"
+                    },
+                    reason: Some("broker-invocation-start"),
+                    author: "hrc",
+                    at: &now,
+                    now: &now,
+                    only_if_open: true,
+                    proven_not_written,
+                    runtime_id: Some(runtime),
+                    invocation_id: Some(invocation),
+                    run_id: Some(run),
+                    landed_run_id: None,
+                    turn_id: None,
+                    door: Some(door),
+                    admission_class: Some(class),
+                    origin: Some(origin),
+                    envelope_id: origin["envelopeId"].as_str(),
+                    admitted_at: Some(&now),
+                    session_ctx: Some(submissions::SessionCtx {
+                        host_session_id: &rt.host_session_id,
+                        scope_ref: &rt.scope_ref,
+                        lane_ref: &rt.lane_ref,
+                        generation: rt.generation,
+                    }),
+                },
+            )?;
         }
         tx.execute("UPDATE broker_invocations SET invocation_state='disposed',lifecycle_terminal_reason=?,updated_at=? WHERE invocation_id=?",params![reason,now,invocation])?;
         tx.execute("UPDATE runtime_operations SET status='failed',completed_at=?,updated_at=?,error_code=?,error_message=? WHERE operation_id=?",params![now,now,code,message,operation])?;

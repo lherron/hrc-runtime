@@ -91,24 +91,38 @@ pub fn project_retained(
         return Ok(());
     }
     let at = envelope["time"].as_str().unwrap_or(now);
-    let dispose = |disposition: &str| -> Result<()> {
+    let dispose = |disposition: &str, landed_run_id: Option<&str>| -> Result<()> {
         if let Some(sub) = owners::payload_submission_id(p) {
-            turns::record_disposition(db, &sub, disposition, p["reason"].as_str(), at, true)?;
+            let _ = turns::record_disposition(
+                db,
+                ctx,
+                envelope,
+                &sub,
+                disposition,
+                p["reason"].as_str(),
+                at,
+                now,
+                true,
+                false,
+                landed_run_id,
+            )?;
         }
         Ok(())
     };
     match kind {
         "submission.executed" | "turn.attributed" => {
+            let owner = owners::exact_turn_owner(db, envelope)?;
             if kind == "submission.executed" {
-                dispose("executed")?;
+                dispose("executed", owner.as_deref().or(ctx.run_id.as_deref()))?;
             }
-            if let Some(owner) = owners::exact_turn_owner(db, envelope)? {
+            if let Some(owner) = owner {
                 owners::settle_prior_absorbed(db, envelope, &owner, now)?;
             }
         }
         "submission.absorbed" => {
-            dispose("absorbed")?;
-            if let Some(owner) = owners::exact_turn_owner(db, envelope)? {
+            let owner = owners::exact_turn_owner(db, envelope)?;
+            dispose("absorbed", owner.as_deref())?;
+            if let Some(owner) = owner {
                 owners::settle_absorbed(db, envelope, &owner, now)?;
             }
         }
@@ -120,7 +134,7 @@ pub fn project_retained(
             turns::project_submission_terminal(db, envelope, ctx, now)?;
         }
         "queue.withdrawn" | "queue.expired" | "queue.cancelled" => {
-            turns::project_queue_disposition(db, envelope, now)?;
+            turns::project_queue_disposition(db, ctx, envelope, now)?;
         }
         "turn.completed" | "turn.failed" | "turn.interrupted" => {
             retained_run_terminal(db, mem, envelope, ctx, now)?;
@@ -220,11 +234,13 @@ pub fn project(
     let time = envelope["time"].as_str().unwrap_or(now);
     match kind {
         "invocation.started" => {
-            if db::runtime(db, &ctx.runtime_id)?
-                .is_some_and(|rt| hrc_store::status::LISTED_TERMINAL.contains(&rt.status.as_str()))
-            {
+            let Some(rt) = db::runtime(db, &ctx.runtime_id)? else {
+                return Ok(());
+            };
+            if hrc_store::status::LISTED_TERMINAL.contains(&rt.status.as_str()) {
                 return Ok(());
             }
+            let inv_changed = rt.active_invocation_id.as_deref() != Some(invocation);
             let mut cols = vec![
                 ("active_invocation_id", text(invocation)),
                 ("active_operation_id", text(ctx.operation_id.as_str())),
@@ -239,6 +255,14 @@ pub fn project(
                     ("updated_at", text(now)),
                 ],
             )?;
+            if inv_changed {
+                super::events::append(
+                    db,
+                    "session.changed",
+                    &ctx.ev(now),
+                    &json!({"cause":"invocation_started","invocationId":invocation}),
+                )?;
+            }
         }
         "invocation.ready" | "invocation.stopping" => {
             let state = if kind == "invocation.ready" {
@@ -370,8 +394,49 @@ pub fn project(
                 ],
             )?;
         }
+        "admission.admitted" => {
+            if let (Some(sub), Some(r)) = (owners::payload_submission_id(p), ctx.run_id.as_deref())
+                && let Some(row) = db::run(db, r)?
+                && row.launch_carried_invoke()
+            {
+                if row.broker_submission_id.is_none() {
+                    db::update_run(
+                        db,
+                        r,
+                        &[
+                            ("broker_submission_id", text(sub.as_str())),
+                            ("updated_at", text(now)),
+                        ],
+                    )?;
+                }
+                let origin = db
+                    .query_row(
+                        "SELECT json_extract(broker_event_json, '$.origin')
+                         FROM broker_invocation_events
+                         INDEXED BY idx_broker_invocation_events_invocation_type_seq
+                         WHERE invocation_id = ?1 AND type = 'admission.requested'
+                           AND json_valid(broker_event_json)
+                           AND json_extract(broker_event_json, '$.submissionId') = ?2
+                         ORDER BY seq ASC LIMIT 1",
+                        params![invocation, sub],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+                turns::ensure_launch_submission_admitted(
+                    db,
+                    ctx,
+                    invocation,
+                    r,
+                    &sub,
+                    origin.as_ref(),
+                    now,
+                )?;
+            }
+        }
         "queue.withdrawn" | "queue.expired" | "queue.cancelled" => {
-            turns::project_queue_disposition(db, envelope, now)?;
+            turns::project_queue_disposition(db, ctx, envelope, now)?;
         }
         "input.accepted"
         | "input.rejected"
@@ -614,7 +679,14 @@ fn usage_model(db: &Connection, ctx: &Ctx, p: &Value, now: &str) -> Result<()> {
         return Ok(());
     }
     state["reportedModel"] = json!({"id":model["id"],"source":model["source"],"updatedAt":now});
-    db::update_runtime_state(db, &ctx.runtime_id, &state, now)
+    db::update_runtime_state(db, &ctx.runtime_id, &state, now)?;
+    super::events::append(
+        db,
+        "session.changed",
+        &ctx.ev(now),
+        &json!({"cause":"usage_model_updated","model":state["reportedModel"]}),
+    )?;
+    Ok(())
 }
 
 fn append_buffer(

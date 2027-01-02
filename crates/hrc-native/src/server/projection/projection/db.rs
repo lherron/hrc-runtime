@@ -401,14 +401,23 @@ pub fn exists(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result
     Ok(db.query_row(sql, args, |_| Ok(())).optional()?.is_some())
 }
 
-/// settleTerminalRuntimeRuns: fail every open run of the runtime and clear its
-/// active run. Returns the failed run ids.
+/// settleTerminalRuntimeRuns: fail every open run of the runtime, reap any open
+/// started turns (with or without a run), and clear its active run. Returns the
+/// failed run ids.
 pub fn settle_terminal_runtime_runs(
     db: &Connection,
     runtime: &str,
     now: &str,
     message: &str,
 ) -> Result<Vec<String>> {
+    hrc_store::turn_endings::reap_runtime_open_turns(
+        db,
+        runtime,
+        now,
+        message,
+        "runtime-terminal",
+        Some("runtime_unavailable"),
+    )?;
     let open: Vec<String> = {
         let mut stmt = db.prepare("SELECT run_id FROM runs WHERE runtime_id = ? AND completed_at IS NULL AND status IN ('accepted', 'started', 'running', 'queued') ORDER BY accepted_at ASC, run_id ASC")?;
         stmt.query_map([runtime], |r| r.get(0))?

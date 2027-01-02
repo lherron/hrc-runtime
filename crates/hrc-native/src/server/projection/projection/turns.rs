@@ -4,7 +4,7 @@ use super::{
     Ctx, Memory,
     db::{self, Completion, Rt, int, opt_text, run, text},
     events::{self, Ev},
-    owners,
+    observe, owners, submissions,
 };
 use anyhow::Result;
 use rusqlite::{Connection, params};
@@ -205,26 +205,53 @@ pub fn mark_terminal(
         _ => "cancelled",
     };
     let mut ended = Vec::new();
-    for superseded in owners::superseded_runs(db, envelope)? {
-        if Some(superseded.as_str()) == run_id {
-            continue;
+    let target_turn_id = owners::turn_id(envelope);
+    for (superseded_turn_id, superseded_run_id) in owners::superseded_turns(db, envelope)? {
+        let closed_run = superseded_run_id
+            .as_deref()
+            .filter(|id| Some(*id) != run_id);
+        if let Some(superseded) = closed_run {
+            db::mark_run_completed(
+                db,
+                superseded,
+                Completion {
+                    status,
+                    completed_at: occurred_at,
+                    updated_at: now,
+                    error_code: None,
+                    error_message: None,
+                },
+            )?;
+            log(
+                "broker.event_mapper.superseded_turn_run_ended",
+                json!({"invocationId":invocation,"seq":seq,"supersededRunId":superseded,"supersededTurnId":superseded_turn_id,"terminalRunId":run_id,"status":status}),
+            );
+            ended.push(superseded.to_owned());
         }
-        db::mark_run_completed(
+        if !hrc_store::turn_endings::turn_has_ending(
             db,
-            &superseded,
-            Completion {
-                status,
-                completed_at: occurred_at,
-                updated_at: now,
-                error_code: None,
-                error_message: None,
-            },
-        )?;
-        log(
-            "broker.event_mapper.superseded_turn_run_ended",
-            json!({"invocationId":invocation,"seq":seq,"supersededRunId":superseded,"terminalRunId":run_id,"status":status}),
-        );
-        ended.push(superseded);
+            Some(&ctx.runtime_id),
+            closed_run,
+            Some(&superseded_turn_id),
+            0,
+        )? {
+            let mut ev = ctx.ev(now);
+            ev.run_id = closed_run.map(str::to_owned);
+            let mut reap_payload = json!({
+                "turnId": superseded_turn_id,
+                "invocationId": invocation,
+                "runtimeId": ctx.runtime_id,
+                "reason": "superseded_by_later_turn",
+                "source": "superseded-turn",
+            });
+            if let Some(rid) = closed_run {
+                reap_payload["runId"] = rid.into();
+            }
+            if let Some(by) = &target_turn_id {
+                reap_payload["supersededByTurnId"] = by.as_str().into();
+            }
+            events::append(db, "turn.reaped", &ev, &reap_payload)?;
+        }
     }
     if newer_turn_active {
         return Ok(());
@@ -262,6 +289,14 @@ pub fn mark_terminal(
                     "run {run_id} reached its turn terminal (seq {seq}) while this run still owned runtime {}; this run's own turn terminal was never projected",
                     ctx.runtime_id
                 );
+                hrc_store::turn_endings::reap_run_open_turns(
+                    db,
+                    &active,
+                    now,
+                    "run_mismatch",
+                    "run-mismatch",
+                    Some("run_mismatch"),
+                )?;
                 db::mark_run_completed(
                     db,
                     &active,
@@ -369,19 +404,51 @@ fn late_start(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn record_disposition(
     db: &Connection,
+    ctx: &Ctx,
+    envelope: &Value,
     submission: &str,
     disposition: &str,
     reason: Option<&str>,
     at: &str,
+    now: &str,
     only_if_open: bool,
-) -> Result<()> {
-    db.execute(
-        "INSERT INTO submission_admissions (submission_id, disposition, disposition_reason, disposition_author, disposed_at) VALUES (?, ?, ?, 'broker', ?) ON CONFLICT(submission_id) DO UPDATE SET disposition = excluded.disposition, disposition_reason = excluded.disposition_reason, disposition_author = excluded.disposition_author, disposed_at = excluded.disposed_at WHERE NOT ? OR submission_admissions.disposition IS NULL",
-        params![submission, disposition, reason, at, only_if_open],
-    )?;
-    Ok(())
+    proven_not_written: bool,
+    landed_run_id: Option<&str>,
+) -> Result<bool> {
+    let invocation = envelope["invocationId"].as_str().filter(|s| !s.is_empty());
+    let turn_id = owners::turn_id(envelope);
+    submissions::settle(
+        db,
+        &submissions::Settle {
+            submission_id: submission,
+            disposition,
+            reason,
+            author: "broker",
+            at,
+            now,
+            only_if_open,
+            proven_not_written,
+            runtime_id: Some(&ctx.runtime_id),
+            invocation_id: invocation,
+            run_id: ctx.run_id.as_deref(),
+            landed_run_id,
+            turn_id: turn_id.as_deref(),
+            door: None,
+            admission_class: None,
+            origin: None,
+            envelope_id: None,
+            admitted_at: None,
+            session_ctx: Some(submissions::SessionCtx {
+                host_session_id: &ctx.host_session_id,
+                scope_ref: &ctx.scope_ref,
+                lane_ref: &ctx.lane_ref,
+                generation: ctx.generation,
+            }),
+        },
+    )
 }
 fn upsert_admission(
     db: &Connection,
@@ -391,9 +458,84 @@ fn upsert_admission(
     invocation: &str,
     at: &str,
 ) -> Result<()> {
-    db.execute(
-        "INSERT INTO submission_admissions (submission_id, run_id, runtime_id, invocation_id, door, envelope_id, admitted_at) VALUES (?, ?, ?, ?, NULL, NULL, ?) ON CONFLICT(submission_id) DO UPDATE SET run_id = excluded.run_id, runtime_id = excluded.runtime_id, invocation_id = excluded.invocation_id, door = COALESCE(excluded.door, submission_admissions.door), envelope_id = COALESCE(excluded.envelope_id, submission_admissions.envelope_id), admitted_at = excluded.admitted_at",
-        params![submission, run_id, ctx.runtime_id, invocation, at],
+    submissions::upsert_admission(
+        db,
+        &submissions::Admission {
+            submission_id: submission,
+            run_id: Some(run_id),
+            runtime_id: Some(&ctx.runtime_id),
+            invocation_id: Some(invocation),
+            door: None,
+            envelope_id: None,
+            admitted_at: at,
+            input_id: None,
+            admission_class: None,
+            origin: None,
+        },
+    )
+}
+/// Ensure a launch-carried start submission (whose broker submissionId was
+/// unknown at `finish_broker_start`) has an `accepted` milestone and
+/// `submission_admissions` row before its first disposition settles it.
+pub(super) fn ensure_launch_submission_admitted(
+    db: &Connection,
+    ctx: &Ctx,
+    invocation: &str,
+    run_id: &str,
+    submission_id: &str,
+    origin: Option<&Value>,
+    now: &str,
+) -> Result<()> {
+    let exists = db::exists(
+        db,
+        "SELECT 1 FROM submission_admissions WHERE submission_id = ?",
+        [submission_id],
+    )?;
+    if exists {
+        return Ok(());
+    }
+    let fallback_origin = if origin.is_none() {
+        db.query_row(
+            "SELECT origin_actor FROM runs WHERE run_id = ?",
+            [run_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .map(|actor| json!({"principalRef": actor, "scopeRef": ctx.scope_ref}))
+    } else {
+        None
+    };
+    let effective_origin = origin.or(fallback_origin.as_ref());
+    submissions::upsert_admission(
+        db,
+        &submissions::Admission {
+            submission_id,
+            run_id: Some(run_id),
+            runtime_id: Some(&ctx.runtime_id),
+            invocation_id: Some(invocation),
+            door: Some("invoke"),
+            envelope_id: effective_origin.and_then(|o| o["envelopeId"].as_str()),
+            admitted_at: now,
+            input_id: None,
+            admission_class: Some("exclusive"),
+            origin: effective_origin,
+        },
+    )?;
+    observe::update_submission(
+        db,
+        &observe::Submission {
+            runtime_id: &ctx.runtime_id,
+            invocation_id: invocation,
+            submission_id,
+            input_id: None,
+            run_id: Some(run_id),
+            door: "invoke",
+            admission_class: Some("exclusive"),
+            origin: effective_origin,
+            observed_at: now,
+        },
+        |_| json!({"admissionClass":"exclusive","acceptedAt":now,"lastMilestone":"accepted"}),
     )?;
     Ok(())
 }
@@ -422,13 +564,19 @@ pub(super) fn project_submission_terminal(
         return Ok(());
     };
     let time = envelope["time"].as_str().unwrap_or(now);
-    record_disposition(
+    let proven_not_written = payload["deliveryEvidence"].as_str() == Some("not_written");
+    let settled_new = record_disposition(
         db,
+        ctx,
+        envelope,
         &submission,
         disposition,
         payload["reason"].as_str(),
         time,
+        now,
         ctx.evidence_origin.is_some(),
+        proven_not_written,
+        None,
     )?;
     let Some(run_id) = ctx.run_id.as_deref() else {
         return Ok(());
@@ -464,15 +612,37 @@ pub(super) fn project_submission_terminal(
         return Ok(());
     }
     let reason = payload["reason"].as_str();
-    if complete_submission_terminal(db, &row, disposition, reason, time, now)? {
+    let reaped_started = hrc_store::turn_endings::reap_run_open_turns(
+        db,
+        run_id,
+        now,
+        reason.unwrap_or(disposition),
+        "submission-terminal",
+        None,
+    )?;
+    let never_started = complete_submission_terminal(db, &row, disposition, reason, time, now)?;
+    if never_started {
         db.execute("UPDATE runtimes SET active_run_id = NULL, updated_at = ? WHERE runtime_id = ? AND active_run_id = ?", params![now, ctx.runtime_id, run_id])?;
-        let mut ev = ctx.ev(now);
-        ev.error_code = reason.map(str::to_owned);
+        if reaped_started == 0 {
+            let mut ev = ctx.ev(now);
+            ev.error_code = reason.map(str::to_owned);
+            events::append(
+                db,
+                "turn.reaped",
+                &ev,
+                &json!({"runId":run_id,"runtimeId":ctx.runtime_id,"invocationId":invocation,"submissionId":submission,"reason":reason,"finalizedRunStatus":"failed","source":"accepted-run-recovery"}),
+            )?;
+        }
+    }
+    if !settled_new && reaped_started == 0 {
+        // The run closed on a later broker terminal (e.g. submission.withdrawn
+        // after queue.withdrawn already emitted submission.settled), or closed
+        // an unstarted run whose turn.reaped carries no turnId.
         events::append(
             db,
-            "turn.reaped",
-            &ev,
-            &json!({"runId":run_id,"runtimeId":ctx.runtime_id,"invocationId":invocation,"submissionId":submission,"reason":reason,"finalizedRunStatus":"failed","source":"accepted-run-recovery"}),
+            "session.changed",
+            &ctx.ev(now),
+            &json!({"cause":"submission_run_closed","runId":run_id,"submissionId":submission,"disposition":disposition}),
         )?;
     }
     Ok(())
@@ -525,6 +695,7 @@ pub(in crate::server) fn complete_submission_terminal(
 
 pub(super) fn project_queue_disposition(
     db: &Connection,
+    ctx: &Ctx,
     envelope: &Value,
     now: &str,
 ) -> Result<()> {
@@ -535,13 +706,21 @@ pub(super) fn project_queue_disposition(
             .and_then(|s| s.strip_prefix("queue.")),
     ) {
         let at = envelope["time"].as_str().unwrap_or(now);
+        // `queue.cancelled`, `queue.withdrawn`, and `queue.expired` are emitted
+        // only for a message the broker still held in its queue: typed proof of
+        // `not_written`.
         record_disposition(
             db,
+            ctx,
+            envelope,
             &submission,
             disposition,
             envelope["payload"]["reason"].as_str(),
             at,
+            now,
             true,
+            true,
+            None,
         )?;
     }
     Ok(())
@@ -612,16 +791,7 @@ pub fn project(
         "submission.executed" | "submission.absorbed" => {
             let executed = kind == "submission.executed";
             let sub = owners::payload_submission_id(payload);
-            if let Some(sub) = &sub {
-                record_disposition(
-                    db,
-                    sub,
-                    if executed { "executed" } else { "absorbed" },
-                    payload["reason"].as_str(),
-                    time,
-                    false,
-                )?;
-            }
+            let turn_owner = owners::exact_turn_owner(db, envelope)?;
             if let Some(r) = run_id {
                 let row = run(db, r)?;
                 let launch = row.as_ref().is_some_and(db::Run::launch_carried_invoke);
@@ -634,6 +804,7 @@ pub fn project(
                     && let Some(sub) = &sub
                 {
                     cols.push(("broker_submission_id", text(sub.as_str())));
+                    ensure_launch_submission_admitted(db, ctx, invocation, r, sub, None, now)?;
                 }
                 db::update_run(db, r, &cols)?;
                 if let Some(sub) = &sub {
@@ -645,13 +816,33 @@ pub fn project(
                         invocation,
                         &[("run_id", text(r)), ("updated_at", text(now))],
                     )?;
-                    if let Some(owner) = owners::exact_turn_owner(db, envelope)? {
-                        owners::settle_prior_absorbed(db, envelope, &owner, now)?;
+                    if let Some(owner) = &turn_owner {
+                        owners::settle_prior_absorbed(db, envelope, owner, now)?;
                     }
                 }
             }
-            if !executed && let Some(owner) = owners::exact_turn_owner(db, envelope)? {
-                owners::settle_absorbed(db, envelope, &owner, now)?;
+            if !executed && let Some(owner) = &turn_owner {
+                owners::settle_absorbed(db, envelope, owner, now)?;
+            }
+            if let Some(sub) = &sub {
+                let landed_run = if executed {
+                    turn_owner.as_deref().or(run_id)
+                } else {
+                    turn_owner.as_deref()
+                };
+                record_disposition(
+                    db,
+                    ctx,
+                    envelope,
+                    sub,
+                    if executed { "executed" } else { "absorbed" },
+                    payload["reason"].as_str(),
+                    time,
+                    now,
+                    false,
+                    false,
+                    landed_run,
+                )?;
             }
         }
         "submission.rejected"
@@ -728,6 +919,14 @@ pub fn project(
                             ("invocation_state", text("turn_active")),
                             ("updated_at", text(now)),
                         ],
+                    )?;
+                    let mut ev = ctx.ev(now);
+                    ev.run_id = Some(owner.clone());
+                    events::append(
+                        db,
+                        "session.changed",
+                        &ev,
+                        &json!({"cause":"turn_attributed","runId":owner,"turnId":owners::turn_id(envelope)}),
                     )?;
                 }
             }

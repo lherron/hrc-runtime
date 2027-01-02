@@ -48,11 +48,33 @@ impl Store {
         }))
     }
     pub fn update_session_intent(&self, host: &str, intent: &Value) -> Result<Value> {
-        self.sqlite.execute(
+        let now = timestamp();
+        let tx = self.sqlite.unchecked_transaction()?;
+        let changed = tx.execute(
             "UPDATE sessions SET last_applied_intent_json=?,updated_at=? WHERE host_session_id=?",
-            [stored_intent(intent), timestamp(), host.to_owned()],
+            [stored_intent(intent), now.clone(), host.to_owned()],
         )?;
-        self.session(host)?
-            .context("target session disappeared after intent update")
+        let session = self
+            .session(host)?
+            .context("target session disappeared after intent update")?;
+        if changed > 0 {
+            crate::append_event(
+                &tx,
+                &crate::EventWrite {
+                    ts: &now,
+                    host_session_id: session["hostSessionId"].as_str(),
+                    scope_ref: session["scopeRef"].as_str(),
+                    lane_ref: session["laneRef"].as_str().map(crate::storage_lane),
+                    generation: session["generation"].as_i64(),
+                    category: "session",
+                    event_kind: "session.changed",
+                    payload_json: &serde_json::json!({"cause":"session_intent_updated"})
+                        .to_string(),
+                    ..Default::default()
+                },
+            )?;
+        }
+        tx.commit()?;
+        Ok(session)
     }
 }

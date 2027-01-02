@@ -370,6 +370,14 @@ pub(super) async fn rotate_checked(
             .sqlite
             .unchecked_transaction()
             .map_err(anyhow::Error::from)?;
+        hrc_store::turn_endings::reap_host_session_open_turns(
+            &tx,
+            &host,
+            &now,
+            &reason,
+            "generation-replaced",
+            Some("runtime_unavailable"),
+        )?;
         tx.execute(
             "UPDATE sessions SET status='archived', updated_at=? WHERE host_session_id=?",
             params![now, host],

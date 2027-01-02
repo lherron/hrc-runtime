@@ -569,3 +569,35 @@ pub(super) fn m0152_runs_seat_idempotency_key(db: &Connection) -> anyhow::Result
     )?;
     Ok(())
 }
+
+/// T-18605: submission_admissions stores input_id, admission_class and whole
+/// origin_json so submission.settled carries them even when a broker dies
+/// before mirroring admission.requested, and indexes open admissions per runtime.
+pub(super) fn m0153_submission_admissions_metadata(db: &Connection) -> anyhow::Result<()> {
+    for (col, ty) in [
+        ("input_id", "TEXT"),
+        ("admission_class", "TEXT"),
+        ("origin_json", "TEXT"),
+    ] {
+        let present = db
+            .query_row(
+                "SELECT 1 FROM pragma_table_info('submission_admissions') WHERE name = ?",
+                [col],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !present {
+            db.execute(
+                &format!("ALTER TABLE submission_admissions ADD COLUMN {col} {ty}"),
+                [],
+            )?;
+        }
+    }
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_submission_admissions_runtime_open
+           ON submission_admissions(runtime_id, invocation_id)
+           WHERE disposition IS NULL;",
+    )?;
+    Ok(())
+}

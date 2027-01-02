@@ -310,6 +310,16 @@ pub(super) fn mint_as(
             .cloned()
             .map(omit_selection)
     });
+    if let Some(prior_host) = prior["hostSessionId"].as_str() {
+        hrc_store::turn_endings::reap_host_session_open_turns(
+            tx,
+            prior_host,
+            &now,
+            "generation_replaced",
+            "generation-replaced",
+            Some("runtime_unavailable"),
+        )?;
+    }
     tx.execute(
         "UPDATE sessions SET status='archived', updated_at=? WHERE host_session_id=?",
         params![now, prior["hostSessionId"].as_str()],
@@ -317,6 +327,20 @@ pub(super) fn mint_as(
     .map_err(anyhow::Error::from)?;
     // A branch from an older generation displaces the continuity's current
     // session; it is retired with the prior so one generation stays active.
+    if let Ok(displaced) = tx.query_row(
+        "SELECT active_host_session_id FROM continuities WHERE scope_ref=? AND lane_ref=?",
+        params![scope, lane],
+        |r| r.get::<_, String>(0),
+    ) {
+        hrc_store::turn_endings::reap_host_session_open_turns(
+            tx,
+            &displaced,
+            &now,
+            "generation_replaced",
+            "generation-replaced",
+            Some("runtime_unavailable"),
+        )?;
+    }
     tx.execute(
         "UPDATE sessions SET status='archived', updated_at=? WHERE status='active' AND host_session_id=(SELECT active_host_session_id FROM continuities WHERE scope_ref=? AND lane_ref=?)",
         params![now, scope, lane],

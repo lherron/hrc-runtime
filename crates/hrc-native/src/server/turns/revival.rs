@@ -954,6 +954,8 @@ async fn launch(
         run_id: &run,
         idempotency: None,
         origin: (!prompt.is_empty()).then_some(&origin),
+        submission_origin: None,
+        door: Some("invoke"),
         response_format: None,
         first_turn_timeout_ms: None,
         early_steer: None,

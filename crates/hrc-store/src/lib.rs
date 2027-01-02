@@ -52,6 +52,7 @@ mod targets;
 mod turn_attention;
 pub use turn_attention::TurnAttention;
 pub mod transcript_index;
+pub mod turn_endings;
 pub use metadata::{MetadataWrite, validate_metadata};
 pub use monitor_read::{MonitorFilters, escape_like, event_row, parse_task_id};
 pub use participants::{
@@ -554,6 +555,8 @@ pub fn counts_as_activity<'a>(
     }
     match event_kind {
         "session.continuation_changed"
+        | "session.changed"
+        | "session.archived"
         | "runtime.detached"
         | "runtime.attached"
         | "participant.address_released"
@@ -849,8 +852,22 @@ mod event_classification_tests {
 
         assert!(counts_as_activity("turn.completed", None, "{}"));
         assert!(counts_as_turn("turn.completed", None));
+        assert!(counts_as_activity("turn.reaped", None, "{}"));
+        assert!(counts_as_turn("turn.reaped", None));
         assert!(counts_as_activity("turn.zombied", None, "{}"));
         assert!(!counts_as_turn("turn.zombied", None));
+        assert!(counts_as_activity("submission.settled", None, "{}"));
+        assert!(!counts_as_turn("submission.settled", None));
+        assert!(!counts_as_activity(
+            "session.changed",
+            None,
+            r#"{"cause":"runtime_stopping"}"#
+        ));
+        assert!(!counts_as_activity(
+            "session.archived",
+            None,
+            r#"{"reason":"idle_retention_sweep"}"#
+        ));
 
         // Recovered history counts as neither activity nor turn.
         assert!(!counts_as_activity(

@@ -6,7 +6,7 @@ use super::{
     projection::{db, events},
 };
 use anyhow::Result;
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, Transaction};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::process::Command;
@@ -172,25 +172,7 @@ fn settle(db: &Connection, rt: &db::Rt, now: &str, state: &str, message: &str) -
             }
         }
     }
-    if let Some(run) = &rt.active_run_id {
-        db.execute(
-            "UPDATE runtimes SET active_run_id = NULL, updated_at = ? WHERE runtime_id = ?",
-            params![now, rt.runtime_id],
-        )?;
-        if db::run(db, run)?.is_some_and(|row| row.completed_at.is_none()) {
-            db::mark_run_completed(
-                db,
-                run,
-                db::Completion {
-                    status: "failed",
-                    completed_at: now,
-                    updated_at: now,
-                    error_code: Some("runtime_unavailable"),
-                    error_message: Some(message),
-                },
-            )?;
-        }
-    }
+    db::settle_terminal_runtime_runs(db, &rt.runtime_id, now, message)?;
     Ok(())
 }
 fn ev(db: &Connection, rt: &db::Rt, now: &str) -> events::Ev {

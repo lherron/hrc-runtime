@@ -379,8 +379,13 @@ pub fn other_open_turn(db: &Connection, envelope: &Value) -> Result<bool> {
             && !closed(&events, s)
     }))
 }
-/// runsSupersededByTerminal
-pub fn superseded_runs(db: &Connection, envelope: &Value) -> Result<Vec<String>> {
+/// Earlier started turns in this invocation that never received their own
+/// broker terminal before a later turn completed: returns `(turn_id, run_id)`
+/// for both run-owned and runless turns (T-18605).
+pub fn superseded_turns(
+    db: &Connection,
+    envelope: &Value,
+) -> Result<Vec<(String, Option<String>)>> {
     let Some(target) = coord(envelope) else {
         return Ok(vec![]);
     };
@@ -394,9 +399,12 @@ pub fn superseded_runs(db: &Connection, envelope: &Value) -> Result<Vec<String>>
     else {
         return Ok(vec![]);
     };
-    let mut out = Vec::new();
+    let mut out: Vec<(String, Option<String>)> = Vec::new();
     for s in &events {
         if s.kind != "turn.started" || s.seq >= target_started || closed(&events, s) {
+            continue;
+        }
+        if out.iter().any(|(tid, _)| tid == &s.turn_id) {
             continue;
         }
         // A launch turn names no input; its row still names the run it opened.
@@ -405,15 +413,11 @@ pub fn superseded_runs(db: &Connection, envelope: &Value) -> Result<Vec<String>>
             (None, Some(id)) => run(db, id)?,
             (None, None) => None,
         };
-        let Some(r) = owner else { continue };
-        if r.completed_at.is_some() {
-            continue;
-        }
-        if let Some(id) = valid_candidate(db, invocation, &r.run_id)?
-            && !out.contains(&id)
-        {
-            out.push(id);
-        }
+        let valid_run = match owner {
+            Some(r) if r.completed_at.is_none() => valid_candidate(db, invocation, &r.run_id)?,
+            _ => None,
+        };
+        out.push((s.turn_id.clone(), valid_run));
     }
     Ok(out)
 }

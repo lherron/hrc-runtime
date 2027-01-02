@@ -107,6 +107,21 @@ fn close(server: &Shared, rt: &db::Rt) -> anyhow::Result<bool> {
                 ],
             )?;
         }
+        let ev = crate::server::projection::events::Ev {
+            ts: now,
+            host_session_id: rt.host_session_id.clone(),
+            scope_ref: rt.scope_ref.clone(),
+            lane_ref: rt.lane_ref.clone(),
+            generation: rt.generation,
+            runtime_id: Some(rt.runtime_id.clone()),
+            ..Default::default()
+        };
+        crate::server::projection::events::append(
+            &tx,
+            "session.changed",
+            &ev,
+            &json!({"cause":"runtime_stopping","runtimeId":rt.runtime_id,"status":"stopping"}),
+        )?;
         tx.commit()?;
         Ok(true)
     })
